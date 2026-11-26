@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Outline cold error paths in `HttpResponse::from_error` and `HttpResponseBuilder` with `#[cold]` to reduce hot-path code size and response build latency.
 - Add `Route::app_data` to override application data for a single route.
 
 ## 4.22.0
