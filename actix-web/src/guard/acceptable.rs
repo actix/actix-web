@@ -84,6 +84,7 @@ impl Guard for Acceptable {
                     if self.match_structured_suffix
                         && typ == target_type
                         && subtype
+                            .as_str()
                             .strip_suffix(&target_suffix)
                             .is_some_and(|prefix| !prefix.is_empty()) =>
                 {
