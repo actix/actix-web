@@ -600,6 +600,21 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "local")]
+    async fn service_debug_shows_configuration() {
+        let service = Files::new("/", "./tests")
+            .index_file("home.html")
+            .follow_symlinks(false)
+            .new_service(())
+            .await
+            .unwrap();
+
+        let debug = format!("{service:?}");
+        assert!(debug.starts_with("FilesService {"));
+        assert!(debug.contains(r#"index: Some("home.html")"#));
+        assert!(debug.contains("follow_symlinks: false"));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn custom_files_listing_renderer() {
         let srv = test::init_service(
             App::new().service(
