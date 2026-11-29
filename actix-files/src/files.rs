@@ -51,6 +51,7 @@ pub struct Files {
     file_flags: named::Flags,
     use_guards: Option<Rc<dyn Guard>>,
     guards: Vec<Rc<dyn Guard>>,
+    follow_symlinks: bool,
     hidden_files: bool,
     try_compressed: bool,
     read_mode_threshold: u64,
@@ -78,6 +79,7 @@ impl Clone for Files {
             path_filter: self.path_filter.clone(),
             use_guards: self.use_guards.clone(),
             guards: self.guards.clone(),
+            follow_symlinks: self.follow_symlinks,
             hidden_files: self.hidden_files,
             try_compressed: self.try_compressed,
             read_mode_threshold: self.read_mode_threshold,
@@ -256,6 +258,7 @@ impl Files {
             file_flags: named::Flags::default(),
             use_guards: None,
             guards: Vec::new(),
+            follow_symlinks: true,
             hidden_files: false,
             try_compressed: false,
             read_mode_threshold: 0,
@@ -311,6 +314,30 @@ impl Files {
         self
     }
 
+    /// Sets whether to follow symbolic links.
+    ///
+    /// When disabled, a symbolic link in any path component below a configured root makes
+    /// that file or directory unavailable. This also applies to index files and precompressed
+    /// variants. Lookup continues in later roots as it would for a missing file.
+    /// Directory listings can still show link names.
+    ///
+    /// The service checks paths before opening them. Use serving directories that untrusted
+    /// processes cannot modify during a request.
+    ///
+    /// Defaults to `true`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_files::Files;
+    ///
+    /// let files = Files::new("/", "./static").follow_symlinks(false);
+    /// ```
+    pub fn follow_symlinks(mut self, follow: bool) -> Self {
+        self.follow_symlinks = follow;
+        self
+    }
+
     /// Sets path filtering closure.
     ///
     /// The path provided to the closure is relative to `serve_from` path.
@@ -322,18 +349,11 @@ impl Files {
     ///
     /// # Examples
     /// ```
-    /// use std::path::Path;
     /// use actix_files::Files;
     ///
-    /// // prevent searching subdirectories and following symlinks
-    /// let files_service = Files::new("/", "./static").path_filter(|path, _| {
-    ///     path.components().count() == 1
-    ///         && Path::new("./static")
-    ///             .join(path)
-    ///             .symlink_metadata()
-    ///             .map(|m| !m.file_type().is_symlink())
-    ///             .unwrap_or(false)
-    /// });
+    /// // Accept only request paths with the .png extension.
+    /// let images = Files::new("/images", "./static")
+    ///     .path_filter(|path, _| path.extension().is_some_and(|ext| ext == "png"));
     /// ```
     pub fn path_filter<F>(mut self, f: F) -> Self
     where
@@ -545,6 +565,7 @@ impl ServiceFactory<ServiceRequest> for Files {
             path_filter: self.path_filter.clone(),
             file_flags: self.file_flags,
             guards: self.use_guards.clone(),
+            follow_symlinks: self.follow_symlinks,
             hidden_files: self.hidden_files,
             try_compressed: self.try_compressed,
             size_threshold: self.read_mode_threshold,

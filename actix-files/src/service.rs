@@ -1,6 +1,5 @@
 use std::{
     fmt, io,
-    ops::Deref,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -24,11 +23,11 @@ use crate::{
 #[derive(Clone)]
 pub struct FilesService(pub(crate) Rc<FilesServiceInner>);
 
-impl Deref for FilesService {
-    type Target = FilesServiceInner;
+impl_more::impl_deref!(FilesService => FilesServiceInner);
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl fmt::Debug for FilesService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FilesService")
     }
 }
 
@@ -43,6 +42,7 @@ pub struct FilesServiceInner {
     pub(crate) path_filter: Option<Rc<PathFilter>>,
     pub(crate) file_flags: named::Flags,
     pub(crate) guards: Option<Rc<dyn Guard>>,
+    pub(crate) follow_symlinks: bool,
     pub(crate) hidden_files: bool,
     pub(crate) try_compressed: bool,
     pub(crate) size_threshold: u64,
@@ -56,12 +56,42 @@ impl fmt::Debug for FilesServiceInner {
 }
 
 impl FilesService {
-    /// Opens a file after applying the hidden-file policy to its resolved path.
+    /// Checks a path for symbolic links below the serving root.
+    ///
+    /// Skips the check when link following is enabled. Otherwise, checks each component
+    /// of `path` after `directory`, including the final entry.
+    ///
+    /// Returns [`io::ErrorKind::NotFound`] if `path` does not start with `directory` or
+    /// if a checked component is a symbolic link. Returns any error from reading metadata.
+    fn check_symlinks(&self, directory: &Path, path: &Path) -> io::Result<()> {
+        if self.follow_symlinks {
+            return Ok(());
+        }
+
+        let mut current = directory.to_owned();
+        let relative = path
+            .strip_prefix(directory)
+            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Symbolic link disabled"))?;
+
+        for component in relative.components() {
+            current.push(component);
+
+            if current.symlink_metadata()?.is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Symbolic link disabled",
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Opens a file after checking its path.
     ///
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
         self.canonicalize_path(directory, path)?;
-
         NamedFile::open(path)
     }
 
@@ -74,6 +104,8 @@ impl FilesService {
     /// Returns [`io::ErrorKind::NotFound`] for a disallowed hidden path, or an error from
     /// [`Path::canonicalize`] if the path cannot be resolved.
     fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
+        self.check_symlinks(directory, path)?;
+
         let resolved = path.canonicalize()?;
 
         if !self.hidden_files {
@@ -158,12 +190,6 @@ impl FilesService {
     }
 }
 
-impl fmt::Debug for FilesService {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FilesService")
-    }
-}
-
 impl Service<ServiceRequest> for FilesService {
     type Response = ServiceResponse<BoxBody>;
     type Error = Error;
@@ -215,9 +241,12 @@ impl Service<ServiceRequest> for FilesService {
                 // full file path
                 let path = directory.join(&path_on_disk);
 
+                let resolved = this.canonicalize_path(directory, &path);
+                let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
+
                 // Try serving pre-compressed file even if the uncompressed file doesn't exist yet.
                 // Still handle directories (index/listing) through the normal branch below.
-                if this.try_compressed && !path.is_dir() {
+                if this.try_compressed && !is_dir {
                     if let Some((named_file, encoding)) =
                         find_compressed(&req, &path, &this, directory).await
                     {
@@ -225,7 +254,7 @@ impl Service<ServiceRequest> for FilesService {
                     }
                 }
 
-                if let Err(err) = this.canonicalize_path(directory, &path) {
+                if let Err(err) = resolved {
                     if matches!(
                         err.kind(),
                         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
@@ -237,7 +266,7 @@ impl Service<ServiceRequest> for FilesService {
                     return this.handle_err(err, req).await;
                 }
 
-                if path.is_dir() {
+                if is_dir {
                     if this.redirect_to_slash
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
