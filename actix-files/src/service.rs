@@ -27,7 +27,37 @@ impl_more::impl_deref!(FilesService => FilesServiceInner);
 
 impl fmt::Debug for FilesService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FilesService")
+        let Self(inner) = self;
+        let FilesServiceInner {
+            directories,
+            index,
+            show_index,
+            redirect_to_slash,
+            default: _,
+            renderer: _,
+            mime_override: _,
+            path_filter: _,
+            file_flags,
+            guards: _,
+            follow_symlinks,
+            hidden_files,
+            try_compressed,
+            size_threshold,
+            with_permanent_redirect,
+        } = inner.as_ref();
+
+        f.debug_struct("FilesService")
+            .field("directories", directories)
+            .field("index", index)
+            .field("show_index", show_index)
+            .field("redirect_to_slash", redirect_to_slash)
+            .field("with_permanent_redirect", with_permanent_redirect)
+            .field("file_flags", file_flags)
+            .field("follow_symlinks", follow_symlinks)
+            .field("hidden_files", hidden_files)
+            .field("try_compressed", try_compressed)
+            .field("size_threshold", size_threshold)
+            .finish_non_exhaustive()
     }
 }
 
