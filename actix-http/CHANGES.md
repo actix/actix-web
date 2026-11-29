@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Return 413 for payload overflow and 400 for other payload errors when converting `actix_http::Error` into an HTTP response.
 - Reject an empty HTTP/1.1 `Host` when the request target supplies no authority.
 - Reject HTTP/1 requests with userinfo, path, query, or fragment delimiters in `Host`.
 - Reject HTTP/1 request targets with a fragment.

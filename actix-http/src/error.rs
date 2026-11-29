@@ -71,6 +71,13 @@ impl From<Error> for Response<BoxBody> {
         // TODO: more appropriate error status codes, usage assessment needed
         let status_code = match err.inner.kind {
             Kind::Parse => StatusCode::BAD_REQUEST,
+            Kind::Payload => match err
+                .source()
+                .and_then(|cause| cause.downcast_ref::<PayloadError>())
+            {
+                Some(PayloadError::Overflow) => StatusCode::PAYLOAD_TOO_LARGE,
+                _ => StatusCode::BAD_REQUEST,
+            },
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
@@ -410,6 +417,12 @@ mod tests {
     #[test]
     fn test_into_response() {
         let resp: Response<BoxBody> = ParseError::Incomplete.into();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let resp = Response::from(Error::from(PayloadError::Overflow));
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let resp = Response::from(Error::from(PayloadError::EncodingCorrupted));
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         let err: HttpError = StatusCode::from_u16(10000).err().unwrap().into();
