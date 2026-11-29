@@ -323,6 +323,14 @@ impl Files {
     ///
     /// The service checks paths before opening them. Use serving directories that untrusted
     /// processes cannot modify during a request.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_files::Files;
+    ///
+    /// let files = Files::new("/", "./static").follow_symlinks(false);
+    /// ```
     pub fn follow_symlinks(mut self, follow: bool) -> Self {
         self.follow_symlinks = follow;
         self
@@ -339,18 +347,11 @@ impl Files {
     ///
     /// # Examples
     /// ```
-    /// use std::path::Path;
     /// use actix_files::Files;
     ///
-    /// // prevent searching subdirectories and following symlinks
-    /// let files_service = Files::new("/", "./static").path_filter(|path, _| {
-    ///     path.components().count() == 1
-    ///         && Path::new("./static")
-    ///             .join(path)
-    ///             .symlink_metadata()
-    ///             .map(|m| !m.file_type().is_symlink())
-    ///             .unwrap_or(false)
-    /// });
+    /// // Accept only request paths with the .png extension.
+    /// let images = Files::new("/images", "./static")
+    ///     .path_filter(|path, _| path.extension().is_some_and(|ext| ext == "png"));
     /// ```
     pub fn path_filter<F>(mut self, f: F) -> Self
     where
