@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Return 413 when the line reader receives a payload overflow error.
+- Return 415 when the JSON extractor rejects the content type, a payload has a different media type from the one configured, or a text extractor rejects an unknown charset.
+- Return 500 when a `web::Form` response fails to serialize.
 - Add opt-in `Acceptable::match_structured_suffix(bool)` so structured syntax suffixes such as `application/problem+json` can match an `application/json` guard.
 
 ## 4.21.0
