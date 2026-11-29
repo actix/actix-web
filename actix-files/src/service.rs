@@ -24,11 +24,11 @@ use crate::{
 #[derive(Clone)]
 pub struct FilesService(pub(crate) Rc<FilesServiceInner>);
 
-impl Deref for FilesService {
-    type Target = FilesServiceInner;
+impl_more::impl_deref!(FilesService => FilesServiceInner);
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl fmt::Debug for FilesService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FilesService")
     }
 }
 
@@ -62,14 +62,19 @@ impl FilesService {
             return Ok(());
         }
 
-        let missing = || io::Error::new(io::ErrorKind::NotFound, "symbolic link disabled");
-        let relative = path.strip_prefix(directory).map_err(|_| missing())?;
         let mut current = directory.to_owned();
+        let relative = path
+            .strip_prefix(directory)
+            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Symbolic link disabled"))?;
 
         for component in relative.components() {
             current.push(component);
+
             if current.symlink_metadata()?.is_symlink() {
-                return Err(missing());
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Symbolic link disabled",
+                ));
             }
         }
 
@@ -81,7 +86,6 @@ impl FilesService {
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
         self.canonicalize_path(directory, path)?;
-
         NamedFile::open(path)
     }
 
@@ -95,6 +99,7 @@ impl FilesService {
     /// [`Path::canonicalize`] if the path cannot be resolved.
     fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
         self.check_symlinks(directory, path)?;
+
         let resolved = path.canonicalize()?;
 
         if !self.hidden_files {
@@ -176,12 +181,6 @@ impl FilesService {
         let (req, _) = req.into_parts();
 
         (self.renderer)(&dir, &req).unwrap_or_else(|err| ServiceResponse::from_err(err, req))
-    }
-}
-
-impl fmt::Debug for FilesService {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FilesService")
     }
 }
 

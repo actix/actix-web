@@ -314,7 +314,7 @@ impl Files {
         self
     }
 
-    /// Sets whether to follow symbolic links (defaults to `true`).
+    /// Sets whether to follow symbolic links.
     ///
     /// When disabled, a symbolic link in any path component below a configured root makes
     /// that file or directory unavailable. This also applies to index files and precompressed
@@ -323,6 +323,8 @@ impl Files {
     ///
     /// The service checks paths before opening them. Use serving directories that untrusted
     /// processes cannot modify during a request.
+    ///
+    /// Defaults to `true`.
     ///
     /// # Examples
     ///
