@@ -11,6 +11,7 @@
 - Enable signed and private cookies for cookie (v0.18) when both `cookies-0_18` and `secure-cookies` are enabled.
 - Fix `guard::Acceptable` matching media ranges that the `Accept` header marks as not acceptable (`q=0`); the most specific matching media range now decides the outcome.
 - List each method once in the `Allow` header of a 405 response when multiple routes match the request path.
+- Add `Logger::format_log()` method. [#3634]
 
 ## 4.20.0
 
