@@ -1,6 +1,5 @@
 use std::{
     fmt, io,
-    ops::Deref,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -24,13 +23,7 @@ use crate::{
 #[derive(Clone)]
 pub struct FilesService(pub(crate) Rc<FilesServiceInner>);
 
-impl Deref for FilesService {
-    type Target = FilesServiceInner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
+impl_more::impl_deref!(FilesService => FilesServiceInner);
 
 pub struct FilesServiceInner {
     pub(crate) directories: Vec<PathBuf>,

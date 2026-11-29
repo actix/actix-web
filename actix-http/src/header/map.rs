@@ -1,6 +1,6 @@
 //! A multi-value [`HeaderMap`] and its iterators.
 
-use std::{borrow::Cow, collections::hash_map, iter, ops};
+use std::{borrow::Cow, collections::hash_map, iter};
 
 use foldhash::{HashMap as FoldHashMap, HashMapExt as _};
 use http::header::{HeaderName, HeaderValue};
@@ -56,6 +56,8 @@ pub(crate) struct Value {
     inner: SmallVec<[HeaderValue; 2]>,
 }
 
+impl_more::impl_deref!(Value => inner: SmallVec<[HeaderValue; 2]>);
+
 impl Value {
     fn one(val: HeaderValue) -> Self {
         Self {
@@ -73,14 +75,6 @@ impl Value {
 
     fn append(&mut self, new_val: HeaderValue) {
         self.inner.push(new_val)
-    }
-}
-
-impl ops::Deref for Value {
-    type Target = SmallVec<[HeaderValue; 2]>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
     }
 }
 

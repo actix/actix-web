@@ -158,6 +158,8 @@ pub enum RequestHeadType {
     Rc(Rc<RequestHead>, Option<HeaderMap>),
 }
 
+impl_more::impl_enum_from!(RequestHead => RequestHeadType::Owned);
+
 impl RequestHeadType {
     pub fn extra_headers(&self) -> Option<&HeaderMap> {
         match self {
@@ -173,11 +175,5 @@ impl AsRef<RequestHead> for RequestHeadType {
             RequestHeadType::Owned(head) => head,
             RequestHeadType::Rc(head, _) => head.as_ref(),
         }
-    }
-}
-
-impl From<RequestHead> for RequestHeadType {
-    fn from(head: RequestHead) -> Self {
-        RequestHeadType::Owned(head)
     }
 }

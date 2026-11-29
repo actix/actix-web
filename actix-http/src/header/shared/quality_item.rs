@@ -297,20 +297,16 @@ mod tests {
         EncodingExt(String),
     }
 
-    impl fmt::Display for Encoding {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            use Encoding::*;
-            f.write_str(match *self {
-                Chunked => "chunked",
-                Brotli => "br",
-                Gzip => "gzip",
-                Deflate => "deflate",
-                Compress => "compress",
-                Identity => "identity",
-                Trailers => "trailers",
-                EncodingExt(ref s) => s.as_ref(),
-            })
-        }
+    impl_more::impl_display_enum! {
+        Encoding:
+        Chunked => "chunked",
+        Brotli => "br",
+        Gzip => "gzip",
+        Deflate => "deflate",
+        Compress => "compress",
+        Identity => "identity",
+        Trailers => "trailers",
+        EncodingExt(s) => "{s}",
     }
 
     impl str::FromStr for Encoding {
