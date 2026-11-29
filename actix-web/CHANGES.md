@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Return 413 when the line reader receives a payload overflow error.
+- Return 415 when the JSON extractor rejects the content type, a payload has a different media type from the one configured, or a text extractor rejects an unknown charset.
+- Return 500 when a `web::Form` response fails to serialize.
 - Add the `cookies-0_18` crate feature and re-export cookie (v0.18) as `actix_web::cookie_0_18`. This feature can be enabled alongside `cookies`.
 - Add `HttpRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` and `ServiceRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` for reading request cookies.
 - Add `HttpResponse::{cookies_0_18,add_cookie_0_18,add_removal_cookie_0_18}` for reading and appending response cookies.

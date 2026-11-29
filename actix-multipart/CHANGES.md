@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return 415 when a JSON or text form field rejects the part's content type.
+
 ## 0.8.9
 
 - Respond with `413 Payload Too Large` for `MultipartError::Payload(PayloadError::Overflow)` errors.

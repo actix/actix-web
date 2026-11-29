@@ -108,6 +108,7 @@ impl ResponseError for UrlencodedError {
             }
             Self::UnknownLength => StatusCode::LENGTH_REQUIRED,
             Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Serialize(err) => err.status_code(),
             Self::Payload(err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
         }
@@ -161,6 +162,7 @@ impl ResponseError for JsonPayloadError {
                 limit: _,
             } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Overflow { limit: _ } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Serialize(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Payload(err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
@@ -224,6 +226,8 @@ impl ResponseError for ReadlinesError {
     fn status_code(&self) -> StatusCode {
         match *self {
             ReadlinesError::LimitOverflow => StatusCode::PAYLOAD_TOO_LARGE,
+            ReadlinesError::Payload(ref err) => err.status_code(),
+            ReadlinesError::ContentTypeError(ref err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -254,7 +258,7 @@ mod tests {
         let resp = JsonPayloadError::Overflow { limit: 0 }.error_response();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let resp = JsonPayloadError::ContentType.error_response();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     #[test]
@@ -268,6 +272,15 @@ mod tests {
 
     #[test]
     fn test_readlines_error() {
+        let resp = ReadlinesError::from(PayloadError::Overflow).error_response();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let resp = ReadlinesError::from(ContentTypeError::UnknownEncoding).error_response();
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        let resp = ReadlinesError::from(ContentTypeError::ParseError).error_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
         let resp = ReadlinesError::LimitOverflow.error_response();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let resp = ReadlinesError::EncodingError.error_response();
