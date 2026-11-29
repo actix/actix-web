@@ -2,7 +2,7 @@
 
 use std::hint::black_box;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use divan::Bencher;
 
 macro_rules! register {
     (colon) => {{
@@ -165,34 +165,35 @@ fn call() -> impl Iterator<Item = &'static str> {
     IntoIterator::into_iter(arr)
 }
 
-fn compare_routers(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Compare Routers");
-
-    let mut actix = actix_router::Router::<bool>::build();
+#[divan::bench]
+fn actix(b: Bencher<'_, '_>) {
+    let mut router = actix_router::Router::<bool>::build();
     for route in register!(brackets) {
-        actix.path(route, true);
+        router.path(route, true);
     }
-    let actix = actix.finish();
-    group.bench_function("actix", |b| {
-        b.iter(|| {
-            for route in call() {
-                let mut path = actix_router::Path::new(route);
-                black_box(actix.recognize(&mut path).unwrap());
-            }
-        });
-    });
+    let router = router.finish();
 
-    let regex_set = regex::RegexSet::new(register!(regex)).unwrap();
-    group.bench_function("regex", |b| {
-        b.iter(|| {
-            for route in call() {
-                black_box(regex_set.matches(route));
-            }
-        });
+    b.bench_local(|| {
+        for route in call() {
+            let mut path = actix_router::Path::new(route);
+            black_box(router.recognize(&mut path).unwrap());
+        }
     });
-
-    group.finish();
 }
 
-criterion_group!(benches, compare_routers);
-criterion_main!(benches);
+#[divan::bench]
+fn regex(b: Bencher<'_, '_>) {
+    let regex_set = regex::RegexSet::new(register!(regex)).unwrap();
+    b.bench_local(|| {
+        for route in call() {
+            black_box(regex_set.matches(route));
+        }
+    });
+}
+
+#[global_allocator]
+static ALLOC: divan::AllocProfiler = divan::AllocProfiler::system();
+
+fn main() {
+    divan::main();
+}
