@@ -1656,6 +1656,31 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn symlink_to_hidden_target_outside_root() {
+        let temp = tempfile::Builder::new()
+            .prefix("actix-files-")
+            .tempdir()
+            .unwrap();
+        let root = temp.path().join("www");
+        let hidden = temp.path().join(".hidden");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        let target = hidden.join("secret.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link.txt")).unwrap();
+
+        for (files, expected) in [
+            (Files::new("/", &root), StatusCode::NOT_FOUND),
+            (Files::new("/", &root).use_hidden_files(), StatusCode::OK),
+        ] {
+            let app = test::init_service(App::new().service(files)).await;
+            let req = TestRequest::with_uri("/link.txt").to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_index_with_show_files_listing() {
         let service = Files::new(".", ".")
