@@ -56,35 +56,27 @@ impl fmt::Debug for FilesServiceInner {
 }
 
 impl FilesService {
-    /// Opens a file after checking its resolved path on Windows.
+    /// Opens a file after applying the hidden-file policy to its resolved path.
     ///
-    /// `directory` is the canonical path of the configured serving root. On Windows, returns
-    /// errors from [`Self::canonicalize_path`]. On all platforms, returns file-open errors.
+    /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        #[cfg(windows)]
         self.canonicalize_path(directory, path)?;
-
-        #[cfg(not(windows))]
-        let _ = directory;
 
         NamedFile::open(path)
     }
 
-    /// Resolves a path and applies the hidden-file policy to the resolved names on Windows.
+    /// Resolves a path and applies the hidden-file policy to the resolved names.
     ///
     /// `directory` must be the canonical path of the configured serving root. When hidden files
     /// are disabled, checks components below that root for a leading dot. If the resolved path
     /// is outside the root, checks all of its components instead.
     ///
-    /// Returns [`io::ErrorKind::NotFound`] for a hidden path on Windows, or an error from
+    /// Returns [`io::ErrorKind::NotFound`] for a disallowed hidden path, or an error from
     /// [`Path::canonicalize`] if the path cannot be resolved.
     fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
         let resolved = path.canonicalize()?;
 
-        #[cfg(windows)]
         if !self.hidden_files {
-            // Windows short names can hide a leading dot. Check the resolved names, excluding
-            // the configured root. For symlinks outside the root, check the full target path.
             let relative = resolved.strip_prefix(directory).unwrap_or(&resolved);
 
             if relative.components().any(|component| {
@@ -96,9 +88,6 @@ impl FilesService {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "hidden file"));
             }
         }
-
-        #[cfg(not(windows))]
-        let _ = directory;
 
         Ok(resolved)
     }
