@@ -1,6 +1,5 @@
 use std::{
     fmt, io,
-    ops::Deref,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -57,6 +56,13 @@ impl fmt::Debug for FilesServiceInner {
 }
 
 impl FilesService {
+    /// Checks a path for symbolic links below the serving root.
+    ///
+    /// Skips the check when link following is enabled. Otherwise, checks each component
+    /// of `path` after `directory`, including the final entry.
+    ///
+    /// Returns [`io::ErrorKind::NotFound`] if `path` does not start with `directory` or
+    /// if a checked component is a symbolic link. Returns any error from reading metadata.
     fn check_symlinks(&self, directory: &Path, path: &Path) -> io::Result<()> {
         if self.follow_symlinks {
             return Ok(());
