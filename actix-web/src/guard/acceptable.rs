@@ -72,7 +72,6 @@ impl Guard for Acceptable {
 
         let target_type = self.mime.type_();
         let target_subtype = self.mime.subtype();
-        let target_suffix = format!("+{target_subtype}");
 
         // The most specific matching media range decides the outcome, so that, for example,
         // `application/json;q=0` takes precedence over `application/*` (RFC 9110 §12.5.1).
@@ -83,10 +82,8 @@ impl Guard for Acceptable {
                 (typ, subtype)
                     if self.match_structured_suffix
                         && typ == target_type
-                        && subtype
-                            .as_str()
-                            .strip_suffix(&target_suffix)
-                            .is_some_and(|prefix| !prefix.is_empty()) =>
+                        && subtype != target_subtype
+                        && item.item.suffix() == Some(target_subtype) =>
                 {
                     2
                 }
