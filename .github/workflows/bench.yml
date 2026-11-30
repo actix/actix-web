@@ -29,11 +29,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: nightly
+          cache: true
 
-      - name: Install cargo-codspeed
+      - name: Install cargo-codspeed and cargo-ci-cache-clean
         uses: taiki-e/install-action@v2.90.11
         with:
-          tool: cargo-codspeed
+          tool: cargo-codspeed,cargo-ci-cache-clean
 
       - name: Build benchmarks
         run: >-
@@ -51,6 +52,9 @@ jobs:
           archive: false
           path: benchmarks.tar.zst
           if-no-files-found: error
+
+      - name: CI cache clean
+        run: cargo-ci-cache-clean
 
   benchmarks:
     name: Run benchmarks
