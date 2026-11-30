@@ -41,7 +41,7 @@ impl Responder for StringResponder {
 const BATCH_SIZE: usize = 100_000;
 
 #[divan::bench(sample_size = 1)]
-fn future_responder(b: Bencher<'_, '_>) {
+fn actix_web_string_responder_future_batch(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let req = TestRequest::default().to_http_request();
 
@@ -56,7 +56,7 @@ fn future_responder(b: Bencher<'_, '_>) {
 }
 
 #[divan::bench(sample_size = 1)]
-fn responder(b: Bencher<'_, '_>) {
+fn actix_web_string_responder_sync_batch(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let req = TestRequest::default().to_http_request();
 

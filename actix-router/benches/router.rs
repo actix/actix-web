@@ -166,7 +166,7 @@ fn call() -> impl Iterator<Item = &'static str> {
 }
 
 #[divan::bench]
-fn actix(b: Bencher<'_, '_>) {
+fn actix_router_recognize_routes(b: Bencher<'_, '_>) {
     let mut router = actix_router::Router::<bool>::build();
     for route in register!(brackets) {
         router.path(route, true);
@@ -182,7 +182,7 @@ fn actix(b: Bencher<'_, '_>) {
 }
 
 #[divan::bench]
-fn regex(b: Bencher<'_, '_>) {
+fn actix_router_match_routes_with_regex_set(b: Bencher<'_, '_>) {
     let regex_set = regex::RegexSet::new(register!(regex)).unwrap();
     b.bench_local(|| {
         for route in call() {

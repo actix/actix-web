@@ -7,7 +7,7 @@ use divan::Bencher;
 static BODY: &[u8] = include_bytes!("../Cargo.toml");
 
 #[divan::bench(args = [ContentEncoding::Identity, ContentEncoding::Gzip, ContentEncoding::Brotli, ContentEncoding::Zstd])]
-fn compression_responses(b: Bencher<'_, '_>, encoding: ContentEncoding) {
+fn actix_http_build_encoded_response(b: Bencher<'_, '_>, encoding: ContentEncoding) {
     let rt = actix_rt::Runtime::new().unwrap();
     let service = fn_service(move |_: Request| async move {
         let mut response = Response::with_body(StatusCode::OK, ());
