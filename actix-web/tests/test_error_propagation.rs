@@ -17,13 +17,9 @@ use futures_util::lock::Mutex;
 #[derive(Debug, Clone)]
 pub struct MyError;
 
-impl ResponseError for MyError {}
+impl_more::impl_display!(MyError: "A custom error");
 
-impl std::fmt::Display for MyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "A custom error")
-    }
-}
+impl ResponseError for MyError {}
 
 #[get("/test")]
 async fn test() -> Result<actix_web::HttpResponse, actix_web::error::Error> {

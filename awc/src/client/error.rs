@@ -49,7 +49,7 @@ pub enum ConnectError {
     Io(io::Error),
 }
 
-impl std::error::Error for ConnectError {}
+impl_more::impl_leaf_error!(ConnectError);
 
 impl From<actix_tls::connect::ConnectError> for ConnectError {
     fn from(err: actix_tls::connect::ConnectError) -> ConnectError {
@@ -79,7 +79,7 @@ pub enum InvalidUrl {
     HttpError(http::Error),
 }
 
-impl std::error::Error for InvalidUrl {}
+impl_more::impl_leaf_error!(InvalidUrl);
 
 /// A set of errors that can occur during request sending and response reading
 #[derive(Debug, Display, From)]
@@ -123,7 +123,7 @@ pub enum SendRequestError {
     Custom(BoxError, Box<dyn fmt::Debug>),
 }
 
-impl std::error::Error for SendRequestError {}
+impl_more::impl_leaf_error!(SendRequestError);
 
 /// A set of errors that can occur during freezing a request
 #[derive(Debug, Display, From)]
@@ -142,7 +142,7 @@ pub enum FreezeRequestError {
     Custom(BoxError, Box<dyn fmt::Debug>),
 }
 
-impl std::error::Error for FreezeRequestError {}
+impl_more::impl_leaf_error!(FreezeRequestError);
 
 impl From<FreezeRequestError> for SendRequestError {
     fn from(err: FreezeRequestError) -> Self {

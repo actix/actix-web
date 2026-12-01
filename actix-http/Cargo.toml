@@ -106,6 +106,7 @@ futures-core = { version = "0.3.17", default-features = false, features = ["allo
 http = "0.2.7"
 httparse = "1.5.1"
 httpdate = "1.0.1"
+impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 mime = "0.3.4"

@@ -1,5 +1,3 @@
-use std::fmt;
-
 use base64::prelude::*;
 
 /// Operation codes defined in [RFC 6455 §11.8].
@@ -29,20 +27,15 @@ pub enum OpCode {
     Bad,
 }
 
-impl fmt::Display for OpCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use OpCode::*;
-
-        f.write_str(match self {
-            Continue => "CONTINUE",
-            Text => "TEXT",
-            Binary => "BINARY",
-            Close => "CLOSE",
-            Ping => "PING",
-            Pong => "PONG",
-            Bad => "BAD",
-        })
-    }
+impl_more::impl_display_enum! {
+    OpCode:
+    Continue => "CONTINUE",
+    Text => "TEXT",
+    Binary => "BINARY",
+    Close => "CLOSE",
+    Ping => "PING",
+    Pong => "PONG",
+    Bad => "BAD",
 }
 
 impl From<OpCode> for u8 {

@@ -1,4 +1,4 @@
-use std::{fmt, str};
+use std::str;
 
 use super::common_header;
 use crate::http::header;
@@ -128,32 +128,22 @@ pub enum CacheDirective {
     Extension(String, Option<String>),
 }
 
-impl fmt::Display for CacheDirective {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use self::CacheDirective::*;
-
-        let dir_str = match self {
-            NoCache => "no-cache",
-            NoStore => "no-store",
-            NoTransform => "no-transform",
-            OnlyIfCached => "only-if-cached",
-
-            MaxAge(secs) => return write!(f, "max-age={}", secs),
-            MaxStale(secs) => return write!(f, "max-stale={}", secs),
-            MinFresh(secs) => return write!(f, "min-fresh={}", secs),
-
-            MustRevalidate => "must-revalidate",
-            Public => "public",
-            Private => "private",
-            ProxyRevalidate => "proxy-revalidate",
-            SMaxAge(secs) => return write!(f, "s-maxage={}", secs),
-
-            Extension(name, None) => name.as_str(),
-            Extension(name, Some(arg)) => return write!(f, "{}={}", name, arg),
-        };
-
-        f.write_str(dir_str)
-    }
+impl_more::impl_display_enum! {
+    CacheDirective:
+    NoCache => "no-cache",
+    NoStore => "no-store",
+    NoTransform => "no-transform",
+    OnlyIfCached => "only-if-cached",
+    MaxAge(secs) => "max-age={secs}",
+    MaxStale(secs) => "max-stale={secs}",
+    MinFresh(secs) => "min-fresh={secs}",
+    MustRevalidate => "must-revalidate",
+    Public => "public",
+    Private => "private",
+    ProxyRevalidate => "proxy-revalidate",
+    SMaxAge(secs) => "s-maxage={secs}",
+    Extension(name, None) => "{name}",
+    Extension(name, Some(arg)) => "{name}={arg}",
 }
 
 impl str::FromStr for CacheDirective {

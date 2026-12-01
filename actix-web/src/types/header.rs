@@ -1,7 +1,5 @@
 //! For header extractor helper documentation, see [`Header`](crate::types::Header).
 
-use std::{fmt, ops};
-
 #[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
 
@@ -27,33 +25,13 @@ use crate::{
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Header<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Header<T> => T);
+impl_more::forward_display!(<T> in Header<T>);
+
 impl<T> Header<T> {
     /// Unwrap into the inner `T` value.
     pub fn into_inner(self) -> T {
         self.0
-    }
-}
-
-impl<T> ops::Deref for Header<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Header<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T> fmt::Display for Header<T>
-where
-    T: fmt::Display,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
     }
 }
 
