@@ -25,6 +25,7 @@ bytes = "1"
 derive_more = { version = "2", features = ["deref", "deref_mut", "display", "error", "from"] }
 futures-core = { version = "0.3.17", default-features = false, features = ["alloc"] }
 http-range = "0.1.6"
+impl-more = "0.3"
 log = "0.4"
 mime = "0.3.9"
 mime_guess = "2.0.1"
