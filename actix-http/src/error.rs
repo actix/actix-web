@@ -167,6 +167,10 @@ pub enum ParseError {
     #[display("URI error: {}", _0)]
     Uri(InvalidUri),
 
+    /// The request target uses a form that HTTP does not allow for this request.
+    #[display("Invalid request target")]
+    RequestTarget,
+
     /// An invalid `HttpVersion`, such as `HTP/1.1`
     #[display("Invalid HTTP version specified")]
     Version,
@@ -201,23 +205,9 @@ pub enum ParseError {
     Utf8(Utf8Error),
 }
 
-impl From<io::Error> for ParseError {
-    fn from(err: io::Error) -> ParseError {
-        ParseError::Io(err)
-    }
-}
-
-impl From<InvalidUri> for ParseError {
-    fn from(err: InvalidUri) -> ParseError {
-        ParseError::Uri(err)
-    }
-}
-
-impl From<Utf8Error> for ParseError {
-    fn from(err: Utf8Error) -> ParseError {
-        ParseError::Utf8(err)
-    }
-}
+impl_more::impl_enum_from!(io::Error => ParseError::Io);
+impl_more::impl_enum_from!(InvalidUri => ParseError::Uri);
+impl_more::impl_enum_from!(Utf8Error => ParseError::Utf8);
 
 impl From<FromUtf8Error> for ParseError {
     fn from(err: FromUtf8Error) -> ParseError {
@@ -281,6 +271,10 @@ pub enum PayloadError {
     Io(io::Error),
 }
 
+#[cfg(feature = "http2")]
+impl_more::impl_enum_from!(::h2::Error => PayloadError::Http2Payload);
+impl_more::impl_enum_from!(Option<io::Error> => PayloadError::Incomplete);
+
 impl std::error::Error for PayloadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -293,19 +287,6 @@ impl std::error::Error for PayloadError {
             PayloadError::Http2Payload(err) => Some(err),
             PayloadError::Io(err) => Some(err),
         }
-    }
-}
-
-#[cfg(feature = "http2")]
-impl From<::h2::Error> for PayloadError {
-    fn from(err: ::h2::Error) -> Self {
-        PayloadError::Http2Payload(err)
-    }
-}
-
-impl From<Option<io::Error>> for PayloadError {
-    fn from(err: Option<io::Error>) -> Self {
-        PayloadError::Incomplete(err)
     }
 }
 

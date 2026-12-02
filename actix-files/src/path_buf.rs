@@ -16,6 +16,8 @@ use crate::error::UriSegmentError;
 #[derive(Debug, PartialEq, Eq)]
 pub struct PathBufWrap(PathBuf);
 
+impl_more::impl_as_ref!(PathBufWrap => Path);
+
 impl FromStr for PathBufWrap {
     type Err = UriSegmentError;
 
@@ -117,12 +119,6 @@ impl PathBufWrap {
         }
 
         Ok(PathBufWrap(buf))
-    }
-}
-
-impl AsRef<Path> for PathBufWrap {
-    fn as_ref(&self) -> &Path {
-        self.0.as_ref()
     }
 }
 

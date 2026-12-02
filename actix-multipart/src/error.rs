@@ -38,7 +38,7 @@ pub enum Error {
     /// As per [RFC 7578 §4.2], a "multipart/form-data" field's Content-Disposition header must
     /// always be present and have a disposition type of "form-data".
     ///
-    /// [RFC 7578 §4.2]: https://datatracker.ietf.org/doc/html/rfc7578#section-4.2
+    /// [RFC 7578 §4.2]: https://www.rfc-editor.org/info/rfc7578/#section-4.2
     #[display("Content-Disposition header was not found when parsing a \"form-data\" field")]
     ContentDispositionMissing,
 
@@ -47,7 +47,7 @@ pub enum Error {
     /// As per [RFC 7578 §4.2], a "multipart/form-data" field's Content-Disposition header must
     /// always include a "name" parameter.
     ///
-    /// [RFC 7578 §4.2]: https://datatracker.ietf.org/doc/html/rfc7578#section-4.2
+    /// [RFC 7578 §4.2]: https://www.rfc-editor.org/info/rfc7578/#section-4.2
     #[display(
         "Content-Disposition 'name' parameter was not found when parsing a \"form-data\" field"
     )]
@@ -104,6 +104,7 @@ impl ResponseError for Error {
     fn status_code(&self) -> StatusCode {
         match &self {
             Error::Field { source, .. } => source.as_response_error().status_code(),
+            Error::Payload(err) => err.status_code(),
             Error::ContentTypeIncompatible => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             _ => StatusCode::BAD_REQUEST,
         }
@@ -126,6 +127,8 @@ mod tests {
             Report::new(&err).to_string(),
             "Payload error: Payload reached size limit",
         );
+        assert_eq!(err.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(err.error_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         let err = Error::Parse(ParseError::Incomplete);
         assert_eq!(

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add the `cookies-0_18` crate feature and re-export cookie (v0.18) as `actix_web::cookie_0_18`. This feature can be enabled alongside `cookies`.
+- Add `HttpRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` and `ServiceRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` for reading request cookies.
+- Add `HttpResponse::{cookies_0_18,add_cookie_0_18,add_removal_cookie_0_18}` for reading and appending response cookies.
+- Add `HttpResponseBuilder::cookie_0_18()` and `CustomizeResponder::add_cookie_0_18()` for appending response cookies.
+- Add `TestRequest::cookie_0_18()` for setting a cookie on a test request.
+- Make `HttpResponse::del_cookie()` available with either cookie feature.
+- Enable signed and private cookies for cookie (v0.18) when both `cookies-0_18` and `secure-cookies` are enabled.
+- Fix `guard::Acceptable` matching media ranges that the `Accept` header marks as not acceptable (`q=0`); the most specific matching media range now decides the outcome.
+- List each method once in the `Allow` header of a 405 response when multiple routes match the request path.
+- Fix `middleware::Logger` panicking on construction when the format string contains a `%{..}a` sequence other than `%{r}a`; such sequences are now logged as literal text.
+
+## 4.20.0
+
+- Add `guard_obj` parameter to all route attribute macros where `guard` is allowed, allowing any expressions to be used where it returns a `Guard`.
+
 ## 4.19.0
 
 - Enable `TCP_NODELAY` by default.

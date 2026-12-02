@@ -147,11 +147,7 @@ pub enum JsonPayloadError {
     Payload(PayloadError),
 }
 
-impl From<PayloadError> for JsonPayloadError {
-    fn from(err: PayloadError) -> Self {
-        Self::Payload(err)
-    }
-}
+impl_more::impl_enum_from!(PayloadError => JsonPayloadError::Payload);
 
 impl ResponseError for JsonPayloadError {
     fn status_code(&self) -> StatusCode {

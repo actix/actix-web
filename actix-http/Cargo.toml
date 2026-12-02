@@ -1,6 +1,6 @@
 [package]
 name = "actix-http"
-version = "3.21.0"
+version = "3.22.2"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 description = "HTTP types and services for the Actix ecosystem"
 keywords = ["actix", "http", "framework", "async", "futures"]
@@ -55,7 +55,7 @@ allowed_external_types = [
 default = []
 
 # HTTP/2 protocol support
-http2 = ["dep:h2"]
+http2 = ["dep:h2", "tokio-util/time"]
 
 # WebSocket protocol implementation
 ws = ["dep:local-channel", "dep:base64", "dep:rand", "dep:sha1"]
@@ -106,6 +106,7 @@ futures-core = { version = "0.3.17", default-features = false, features = ["allo
 http = "0.2.7"
 httparse = "1.5.1"
 httpdate = "1.0.1"
+impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 mime = "0.3.4"
@@ -161,6 +162,7 @@ tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls_023 = { package = "rustls", version = "0.23" }
 tokio = { version = "1.51", features = ["net", "rt", "macros", "sync", "time"] }
 tokio-test = "0.4"
+tokio-util = { version = "0.7", features = ["io", "codec", "time"] }
 
 [lints]
 workspace = true
