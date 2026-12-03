@@ -265,8 +265,8 @@ pub struct Http2Error {
 
 #[cfg(feature = "http2-native")]
 impl Http2Error {
-    #[cfg(not(feature = "http2"))]
-    pub(crate) fn from_backend(inner: h2_04::Error) -> Self {
+    #[doc(hidden)]
+    pub fn __from_backend(inner: h2_04::Error) -> Self {
         Self { inner }
     }
 
