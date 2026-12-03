@@ -1,6 +1,8 @@
 //! HTTP client errors
 
 // TODO: figure out how best to expose http::Error vs actix_http::Error
+#[cfg(feature = "http2-native")]
+pub use actix_http::error::Http2Error;
 pub use actix_http::{
     error::{HttpError, PayloadError},
     header::HeaderValue,

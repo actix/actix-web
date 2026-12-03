@@ -24,6 +24,8 @@ use wire::{header::HeaderValue, request::Request, Version};
 
 pub(super) use self::backend::client::{Connection, SendRequest};
 use self::backend::{client::Builder, SendStream};
+#[cfg(not(feature = "http2"))]
+use super::h2convert::{append_header, conversion_error, converted_response_head, request_head};
 use super::{
     config::ConnectorConfig,
     connection::{ConnectionIo, H2Connection},
@@ -64,30 +66,6 @@ fn request_head(head: &RequestHeadType) -> Result<Request<()>, SendRequestError>
     Ok(req)
 }
 
-#[cfg(not(feature = "http2"))]
-fn request_head(head: &RequestHeadType) -> Result<Request<()>, SendRequestError> {
-    let mut req = Request::new(());
-    *req.uri_mut() = head
-        .as_ref()
-        .uri
-        .to_string()
-        .parse()
-        .map_err(|err: wire::uri::InvalidUri| conversion_error(err))?;
-    *req.method_mut() = head
-        .as_ref()
-        .method
-        .as_str()
-        .parse()
-        .map_err(|err: wire::method::InvalidMethod| conversion_error(err))?;
-    *req.version_mut() = Version::HTTP_2;
-    Ok(req)
-}
-
-#[cfg(not(feature = "http2"))]
-fn conversion_error<E: Into<BoxError>>(err: E) -> SendRequestError {
-    SendRequestError::Custom(err.into(), Box::new("HTTP/2 message conversion"))
-}
-
 #[cfg(feature = "http2")]
 fn append_header(
     headers: &mut wire::HeaderMap,
@@ -95,21 +73,6 @@ fn append_header(
     value: &http::header::HeaderValue,
 ) -> Result<(), SendRequestError> {
     headers.append(key, value.clone());
-    Ok(())
-}
-
-#[cfg(not(feature = "http2"))]
-fn append_header(
-    headers: &mut wire::HeaderMap,
-    key: &http::header::HeaderName,
-    value: &http::header::HeaderValue,
-) -> Result<(), SendRequestError> {
-    let name =
-        wire::header::HeaderName::from_bytes(key.as_str().as_bytes()).map_err(conversion_error)?;
-    let mut converted =
-        wire::header::HeaderValue::from_bytes(value.as_bytes()).map_err(conversion_error)?;
-    converted.set_sensitive(value.is_sensitive());
-    headers.append(name, converted);
     Ok(())
 }
 
@@ -141,18 +104,7 @@ fn response_head(
         }
     };
 
-    let status = http::StatusCode::from_u16(parts.status.as_u16()).map_err(conversion_error)?;
-    let mut head = ResponseHead::new(status);
-    head.version = http::Version::HTTP_2;
-
-    for (name, value) in &parts.headers {
-        let name = http::header::HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(conversion_error)?;
-        let mut converted =
-            http::header::HeaderValue::from_bytes(value.as_bytes()).map_err(conversion_error)?;
-        converted.set_sensitive(value.is_sensitive());
-        head.headers.append(name, converted);
-    }
+    let head = converted_response_head(&parts)?;
 
     Ok((head, payload))
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `http2` (enabled by default) and `http2-native` features. `http2` retains the `h2` 0.3 client and the `ConnectError::H2` and `SendRequestError::H2` variants. Disabling default features and enabling only `http2-native` uses `h2` 0.4 and omits `h2` 0.3 from the dependency graph; it takes effect only if no other crate in the build enables `http2` on `awc` or `actix-http`.
+- Add `ConnectError::Http2` and `SendRequestError::Http2`, containing the opaque `Http2Error` (re-exported as `awc::error::Http2Error`), and report HTTP/2 response body failures as `PayloadError::Http2` when only `http2-native` is enabled.
+- `dangerous-h2c` now enables `http2-native`.
+- Builds with `default-features = false` no longer include HTTP/2 support unless `http2` or `http2-native` is enabled.
 - Parse all `Connection` header options when validating WebSocket handshakes.
 
 ## 3.9.0

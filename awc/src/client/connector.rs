@@ -741,11 +741,15 @@ where
 }
 
 fn default_alpn_protocols() -> Vec<Vec<u8>> {
-    let mut protocols = Vec::new();
     #[cfg(feature = "http2-native")]
-    protocols.push(b"h2".to_vec());
-    protocols.push(b"http/1.1".to_vec());
-    protocols
+    {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    }
+
+    #[cfg(not(feature = "http2-native"))]
+    {
+        vec![b"http/1.1".to_vec()]
+    }
 }
 
 /// service for establish tcp connection and do client tls handshake.
