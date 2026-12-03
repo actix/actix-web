@@ -25,11 +25,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
     config::ConnectorConfig,
-    connection::{ConnectionInnerType, ConnectionIo, ConnectionType, H2ConnectionInner},
+    connection::{ConnectionInnerType, ConnectionIo, ConnectionType},
     error::ConnectError,
-    h2proto::handshake,
     Connect,
 };
+#[cfg(feature = "http2-native")]
+use super::{connection::H2ConnectionInner, h2proto::handshake};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -73,6 +74,7 @@ where
     }
 
     /// Spawns a graceful shutdown task for the underlying I/O with a timeout.
+    #[cfg_attr(not(feature = "http2-native"), allow(irrefutable_let_patterns))]
     fn close(&self, conn: ConnectionInnerType<Io>) {
         if let Some(timeout) = self.config.disconnect_timeout {
             if let ConnectionInnerType::H1(io) = conn {
@@ -163,6 +165,7 @@ where
 
     actix_service::forward_ready!(connector);
 
+    #[cfg_attr(not(feature = "http2-native"), allow(irrefutable_let_patterns))]
     fn call(&self, req: Connect) -> Self::Future {
         let connector = self.connector.clone();
         let inner = self.inner.clone();
@@ -245,10 +248,22 @@ where
                     if proto == Protocol::Http1 {
                         Ok(ConnectionType::from_h1(io, Instant::now(), acquired))
                     } else {
-                        let config = &acquired.inner.config;
-                        let (sender, connection) = handshake(io, config).await?;
-                        let inner = H2ConnectionInner::new(sender, connection);
-                        Ok(ConnectionType::from_h2(inner, Instant::now(), acquired))
+                        #[cfg(feature = "http2-native")]
+                        {
+                            let config = &acquired.inner.config;
+                            let (sender, connection) = handshake(io, config).await?;
+                            let inner = H2ConnectionInner::new(sender, connection);
+                            Ok(ConnectionType::from_h2(inner, Instant::now(), acquired))
+                        }
+
+                        #[cfg(not(feature = "http2-native"))]
+                        {
+                            drop((io, acquired));
+                            Err(ConnectError::Io(io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                "HTTP/2 support is disabled",
+                            )))
+                        }
                     }
                 }
             }

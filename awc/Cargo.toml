@@ -50,7 +50,13 @@ allowed_external_types = [
 ]
 
 [features]
-default = ["compress-brotli", "compress-gzip", "compress-zstd", "cookies"]
+default = ["compress-brotli", "compress-gzip", "compress-zstd", "cookies", "http2"]
+
+# HTTP/2 support with the existing h2 0.3 compatibility API.
+http2 = ["http2-native", "dep:h2", "actix-http/http2"]
+
+# HTTP/2 support without the h2 0.3 compatibility API.
+http2-native = ["dep:h2-04", "dep:http-1", "actix-http/http2-native"]
 
 # TLS via OpenSSL
 openssl = ["tls-openssl", "actix-tls/openssl"]
@@ -94,11 +100,11 @@ __compress = []
 # Enable dangerous feature for testing and local network usage:
 # - HTTP/2 over TCP(No Tls).
 # DO NOT enable this over any internet use case.
-dangerous-h2c = []
+dangerous-h2c = ["http2-native"]
 
 [dependencies]
 actix-codec = "0.5"
-actix-http = { version = "3.13.1", features = ["http2", "ws"] }
+actix-http = { version = "3.13.1", features = ["ws"] }
 actix-rt = { version = "2.1", default-features = false }
 actix-service = "2"
 actix-tls = { version = "3.4", features = ["connect", "uri"] }
@@ -110,8 +116,10 @@ cfg-if = "1"
 derive_more = { version = "2", features = ["display", "error", "from"] }
 futures-core = { version = "0.3.17", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc", "sink"] }
-h2 = "0.3.27"
+h2 = { version = "0.3.27", optional = true }
+h2-04 = { package = "h2", version = "0.4.20", optional = true }
 http = "0.2.7"
+http-1 = { package = "http", version = "1", optional = true }
 itoa = "1"
 log = "0.4"
 mime = "0.3"

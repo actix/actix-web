@@ -1,5 +1,7 @@
 use std::{fmt, io};
 
+#[cfg(feature = "http2-native")]
+use actix_http::error::Http2Error;
 use actix_http::error::{HttpError, ParseError};
 #[cfg(feature = "openssl")]
 use actix_tls::accept::openssl::reexports::Error as OpensslError;
@@ -29,8 +31,14 @@ pub enum ConnectError {
     NoRecords,
 
     /// Http2 error
+    #[cfg(feature = "http2")]
     #[display("{}", _0)]
     H2(h2::Error),
+
+    /// HTTP/2 error when the legacy `http2` feature is disabled.
+    #[cfg(feature = "http2-native")]
+    #[display("{}", _0)]
+    Http2(Http2Error),
 
     /// Connecting took too long
     #[display("Timeout while establishing connection")]
@@ -104,8 +112,14 @@ pub enum SendRequestError {
     Http(HttpError),
 
     /// Http2 error
+    #[cfg(feature = "http2")]
     #[display("{}", _0)]
     H2(h2::Error),
+
+    /// HTTP/2 error when the legacy `http2` feature is disabled.
+    #[cfg(feature = "http2-native")]
+    #[display("{}", _0)]
+    Http2(Http2Error),
 
     /// Response took too long
     #[display("Timeout while waiting for response")]
