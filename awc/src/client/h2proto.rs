@@ -20,12 +20,12 @@ use http::{
 #[cfg(not(feature = "http2"))]
 use http_1 as wire;
 use log::trace;
-use wire::{header::HeaderValue, request::Request, Version};
+use wire::{header::HeaderValue, request::Request};
 
 pub(super) use self::backend::client::{Connection, SendRequest};
 use self::backend::{client::Builder, SendStream};
 #[cfg(not(feature = "http2"))]
-use super::h2convert::{append_header, conversion_error, converted_response_head, request_head};
+use super::h2convert::{append_header, converted_response_head, request_head};
 use super::{
     config::ConnectorConfig,
     connection::{ConnectionIo, H2Connection},
@@ -59,6 +59,8 @@ pub(super) fn empty_request() -> Request<()> {
 
 #[cfg(feature = "http2")]
 fn request_head(head: &RequestHeadType) -> Result<Request<()>, SendRequestError> {
+    use wire::Version;
+
     let mut req = Request::new(());
     *req.uri_mut() = head.as_ref().uri.clone();
     *req.method_mut() = head.as_ref().method.clone();

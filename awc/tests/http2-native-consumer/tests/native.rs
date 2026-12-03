@@ -120,7 +120,9 @@ async fn native_reset_during_body_uses_opaque_actix_error() {
     let addr = raw_server(|mut respond| async move {
         let response = http::Response::builder().status(200).body(()).unwrap();
         let mut stream = respond.send_response(response, false).unwrap();
-        stream.send_data(Bytes::from_static(b"partial"), false).unwrap();
+        stream
+            .send_data(Bytes::from_static(b"partial"), false)
+            .unwrap();
         actix_rt::time::sleep(Duration::from_millis(100)).await;
         stream.send_reset(h2::Reason::CANCEL);
     })
