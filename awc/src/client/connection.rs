@@ -1,6 +1,7 @@
+#[cfg(feature = "http2")]
+use std::ops::{Deref, DerefMut};
 use std::{
     io,
-    ops::{Deref, DerefMut},
     pin::Pin,
     task::{Context, Poll},
     time,
@@ -8,12 +9,15 @@ use std::{
 
 use actix_codec::{AsyncRead, AsyncWrite, Framed, ReadBuf};
 use actix_http::{body::MessageBody, h1::ClientCodec, Payload, RequestHeadType, ResponseHead};
+#[cfg(feature = "http2-native")]
 use actix_rt::task::JoinHandle;
+#[cfg(feature = "http2-native")]
 use bytes::Bytes;
 use futures_core::future::LocalBoxFuture;
-use h2::client::SendRequest;
 
-use super::{error::SendRequestError, h1proto, h2proto, pool::Acquired};
+#[cfg(feature = "http2-native")]
+use super::h2proto::{self, Connection as H2Driver, SendRequest};
+use super::{error::SendRequestError, h1proto, pool::Acquired};
 use crate::BoxError;
 
 /// Trait alias for types impl [tokio::io::AsyncRead] and [tokio::io::AsyncWrite].
@@ -103,6 +107,7 @@ pub struct H2Connection<Io: ConnectionIo> {
     acquired: Acquired<Io>,
 }
 
+#[cfg(feature = "http2")]
 impl<Io: ConnectionIo> Deref for H2Connection<Io> {
     type Target = SendRequest<Bytes>;
 
@@ -111,13 +116,23 @@ impl<Io: ConnectionIo> Deref for H2Connection<Io> {
     }
 }
 
+#[cfg(feature = "http2")]
 impl<Io: ConnectionIo> DerefMut for H2Connection<Io> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.io.as_mut().unwrap().sender
     }
 }
 
+#[cfg_attr(
+    not(feature = "http2-native"),
+    allow(dead_code, unreachable_code, unused_variables)
+)]
 impl<Io: ConnectionIo> H2Connection<Io> {
+    #[cfg(feature = "http2-native")]
+    pub(super) fn sender_mut(&mut self) -> &mut SendRequest<Bytes> {
+        &mut self.io.as_mut().unwrap().sender
+    }
+
     /// close or release the connection to pool based on flag input
     pub(super) fn on_release(&mut self, close: bool) {
         if close {
@@ -145,15 +160,20 @@ impl<Io: ConnectionIo> H2Connection<Io> {
 ///
 /// `Connection` is spawned as an async task on runtime and `H2ConnectionInner` holds a handle
 /// for this task. Therefore, it can wake up and quit the task when SendRequest is dropped.
+#[cfg(feature = "http2-native")]
 pub(super) struct H2ConnectionInner {
     handle: JoinHandle<()>,
     sender: SendRequest<Bytes>,
 }
 
+#[cfg(not(feature = "http2-native"))]
+pub(super) enum H2ConnectionInner {}
+
+#[cfg(feature = "http2-native")]
 impl H2ConnectionInner {
     pub(super) fn new<Io: ConnectionIo>(
         sender: SendRequest<Bytes>,
-        connection: h2::client::Connection<Io>,
+        connection: H2Driver<Io>,
     ) -> Self {
         let handle = actix_rt::spawn(async move {
             let _ = connection.await;
@@ -164,12 +184,13 @@ impl H2ConnectionInner {
 }
 
 /// Cancel spawned connection task on drop.
+#[cfg(feature = "http2-native")]
 impl Drop for H2ConnectionInner {
     fn drop(&mut self) {
         // TODO: this can end up sending extraneous requests; see if there is a better way to handle
         if self
             .sender
-            .send_request(http::Request::new(()), true)
+            .send_request(h2proto::empty_request(), true)
             .is_err()
         {
             self.handle.abort();
@@ -257,9 +278,12 @@ where
                 Connection::Tls(ConnectionType::H1(conn)) => {
                     h1proto::send_request(conn, head.into(), body).await
                 }
+                #[cfg(feature = "http2-native")]
                 Connection::Tls(ConnectionType::H2(conn)) => {
                     h2proto::send_request(conn, head.into(), body).await
                 }
+                #[cfg(not(feature = "http2-native"))]
+                Connection::Tls(ConnectionType::H2(conn)) => match conn.io.unwrap() {},
                 _ => {
                     unreachable!("Plain TCP connection can be used only with HTTP/1.1 protocol")
                 }
@@ -375,7 +399,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "http2"))]
 mod test {
     use std::{
         future::Future,

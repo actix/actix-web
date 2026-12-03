@@ -16,6 +16,9 @@ mod connection;
 mod connector;
 mod error;
 mod h1proto;
+#[cfg(all(feature = "http2-native", any(not(feature = "http2"), test)))]
+mod h2convert;
+#[cfg(feature = "http2-native")]
 mod h2proto;
 mod pool;
 

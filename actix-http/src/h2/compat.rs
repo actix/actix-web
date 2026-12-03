@@ -13,7 +13,7 @@ pub(super) fn payload_error(err: h2_04::Error) -> PayloadError {
 
     #[cfg(not(feature = "http2"))]
     {
-        PayloadError::Http2(crate::error::Http2Error::from_backend(err))
+        PayloadError::Http2(crate::error::Http2Error::__from_backend(err))
     }
 }
 
@@ -25,7 +25,7 @@ pub(super) fn dispatch_error(err: h2_04::Error) -> DispatchError {
 
     #[cfg(not(feature = "http2"))]
     {
-        DispatchError::Http2(crate::error::Http2Error::from_backend(err))
+        DispatchError::Http2(crate::error::Http2Error::__from_backend(err))
     }
 }
 

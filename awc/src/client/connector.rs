@@ -103,7 +103,7 @@ impl Connector<()> {
         Connector {
             connector: TcpConnector::new(resolver::resolver()).service(),
             config: ConnectorConfig::default(),
-            tls: Self::build_tls(vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
+            tls: Self::build_tls(default_alpn_protocols()),
         }
     }
 
@@ -336,7 +336,7 @@ where
     pub fn max_http_version(mut self, val: http::Version) -> Self {
         let versions = match val {
             http::Version::HTTP_11 => vec![b"http/1.1".to_vec()],
-            http::Version::HTTP_2 => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            http::Version::HTTP_2 => default_alpn_protocols(),
             _ => {
                 unimplemented!("actix-http client only supports versions http/1.1 & http/2")
             }
@@ -737,6 +737,18 @@ where
             .fut
             .poll(cx)
             .map_ok(|res| (res.into_parts().0, Protocol::Http1))
+    }
+}
+
+fn default_alpn_protocols() -> Vec<Vec<u8>> {
+    #[cfg(feature = "http2-native")]
+    {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    }
+
+    #[cfg(not(feature = "http2-native"))]
+    {
+        vec![b"http/1.1".to_vec()]
     }
 }
 

@@ -79,6 +79,16 @@
 //!
 //! [iana-encodings]: https://www.iana.org/assignments/http-parameters/http-parameters.xhtml#content-coding
 //!
+//! # HTTP/2
+//! The `http2` feature is enabled by default. It uses `h2` 0.3 and reports failures through
+//! `ConnectError::H2` and `SendRequestError::H2`.
+//!
+//! Disable default features and enable `http2-native` to use `h2` 0.4 without the `h2` 0.3
+//! dependency. In that mode failures use the opaque [`error::Http2Error`] in the `Http2` variants
+//! of [`error::ConnectError`], [`error::SendRequestError`] and [`error::PayloadError`]. Cargo
+//! features are additive: any dependency that enables `http2` on `awc` or `actix-http` restores
+//! `h2` 0.3 and the legacy variants.
+//!
 //! # WebSockets
 //! ```no_run
 //! # #[actix_rt::main]

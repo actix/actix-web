@@ -1,0 +1,23 @@
+[package]
+name = "awc-http2-native-consumer"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+actix-web = { path = "../../../actix-web", default-features = false, features = ["http2-native"] }
+awc = { path = "../..", default-features = false, features = ["http2-native", "dangerous-h2c"] }
+
+[dev-dependencies]
+actix-rt = "2"
+bytes = "1"
+h2 = "0.4.20"
+http = "1"
+tokio = { version = "1", features = ["net", "sync"] }
+
+[patch.crates-io]
+actix-http = { path = "../../../actix-http" }
