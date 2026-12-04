@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Outline cold percent-decoding and UTF-8 conversion paths in `Quoter::requote` and `Quoter::requote_str_lossy` to improve unquoted path performance.
+- Compile each distinct route pattern once per process instead of once per worker.
 
 ## 0.5.5
 
