@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return a payload error when an HTTP/1 response ends before its `Content-Length` or chunked body is finished.
+
 ## 3.22.2
 
 - Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
