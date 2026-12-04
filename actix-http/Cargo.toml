@@ -114,7 +114,7 @@ percent-encoding = "2.1"
 pin-project-lite = "0.2"
 smallvec = "1.6.1"
 tokio = { version = "1.38.2", features = ["net", "rt", "time"] }
-tokio-util = { version = "0.7", features = ["io", "codec"] }
+tokio-util = { version = "0.7.16", features = ["io", "codec"] }
 tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 
 # http2
@@ -161,7 +161,7 @@ tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls_023 = { package = "rustls", version = "0.23" }
 tokio = { version = "1.51", features = ["net", "rt", "macros", "sync", "time"] }
 tokio-test = "0.4"
-tokio-util = { version = "0.7", features = ["io", "codec", "time"] }
+tokio-util = { version = "0.7.16", features = ["io", "codec", "time"] }
 
 [lints]
 workspace = true
