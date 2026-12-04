@@ -1,43 +1,43 @@
-A-files:
+C-files:
   - changed-files:
       - any-glob-to-any-file: actix-files/**
 
-A-http:
+C-http:
   - changed-files:
       - any-glob-to-any-file: actix-http/**
 
-A-http-test:
+C-http-test:
   - changed-files:
       - any-glob-to-any-file: actix-http-test/**
 
-A-multipart:
+C-multipart:
   - changed-files:
       - any-glob-to-any-file: actix-multipart/**
 
-A-multipart-derive:
+C-multipart-derive:
   - changed-files:
       - any-glob-to-any-file: actix-multipart-derive/**
 
-A-router:
+C-router:
   - changed-files:
       - any-glob-to-any-file: actix-router/**
 
-A-test:
+C-test:
   - changed-files:
       - any-glob-to-any-file: actix-test/**
 
-A-web:
+C-web:
   - changed-files:
       - any-glob-to-any-file: actix-web/**
 
-A-web-actors:
+C-web-actors:
   - changed-files:
       - any-glob-to-any-file: actix-web-actors/**
 
-A-web-codegen:
+C-web-codegen:
   - changed-files:
       - any-glob-to-any-file: actix-web-codegen/**
 
-A-awc:
+C-awc:
   - changed-files:
       - any-glob-to-any-file: awc/**
