@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
 ## 3.22.2
 
 - Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
