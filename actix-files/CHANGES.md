@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- Return 404 on all platforms for symlinks that resolve to hidden files or directories unless `Files::use_hidden_files()` is enabled.
-- Add `Files::follow_symlinks(false)` to disable serving files through symbolic links.
-- Include file-serving settings in the `Debug` output of `FilesService`.
+## 0.7.6
+
+- Add `Files::follow_symlinks(bool)` method to disable serving files through symbolic links.
+- Return 404 on all platforms when symlinks resolve to hidden files unless set up with `Files::use_hidden_files()`.
 
 ## 0.7.5
 
