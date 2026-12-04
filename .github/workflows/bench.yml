@@ -5,6 +5,7 @@ name: Benchmark
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -14,19 +15,86 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check_benchmark:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-
+  build:
+    name: Build benchmarks
+    runs-on: blacksmith-2vcpu-ubuntu-2204-arm
+    timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@v1.8.3
+      - name: Checkout
+        uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: Install Rust
-        run: |
-          rustup set profile minimal
-          rustup install nightly
-          rustup override set nightly
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          toolchain: nightly
+          cache: true
 
-      - name: Check benchmark
-        run: cargo bench --bench=server -- --sample-size=15
+      - name: Install cargo-codspeed and cargo-ci-cache-clean
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-codspeed,cargo-ci-cache-clean
+
+      - name: Build benchmarks
+        run: >-
+          cargo codspeed build --locked
+          -p actix-http -p actix-router -p actix-web
+          --features actix-http/compress-brotli,actix-http/compress-gzip,actix-http/compress-zstd
+          --measurement-mode walltime --measurement-mode memory
+
+      - name: Archive benchmark executables
+        run: tar -I 'zstd -3' -cf benchmarks.tar.zst target/codspeed
+
+      - name: Upload benchmark executables
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          archive: false
+          path: benchmarks.tar.zst
+          if-no-files-found: error
+
+      - name: CI cache clean
+        run: cargo-ci-cache-clean
+
+  benchmarks:
+    name: Run benchmarks
+    needs: build
+    runs-on: codspeed-macro-arm64-graviton-ubuntu-22-04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          toolchain: nightly
+          cache: false
+
+      - name: Install cargo-codspeed
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-codspeed
+
+      - name: Download benchmark executables
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: benchmarks.tar.zst
+          skip-decompress: true
+
+      - name: Extract benchmark executables
+        run: tar --zstd -xf benchmarks.tar.zst
+
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@v5.6.3
+        env:
+          DIVAN_MIN_TIME: "1"
+          DIVAN_MAX_TIME: "1"
+        with:
+          mode: walltime,memory
+          run: cargo codspeed run

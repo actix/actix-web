@@ -1,53 +1,43 @@
-use std::{borrow::Cow, fmt::Write as _, hint::black_box};
+use std::{borrow::Cow, fmt::Write as _};
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use actix_router::Quoter;
+use divan::Bencher;
 
-fn compare_quoters(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Compare Quoters");
-
-    let quoter = actix_router::Quoter::new(b"", b"");
-    let path_quoted = (0..=0x7f).fold(String::new(), |mut buf, c| {
-        write!(&mut buf, "%{:02X}", c).unwrap();
-        buf
-    });
-    let path_unquoted = ('\u{00}'..='\u{7f}').collect::<String>();
-
-    group.bench_function("quoter_unquoted", |b| {
-        b.iter(|| {
-            for _ in 0..10 {
-                black_box(quoter.requote(path_unquoted.as_bytes()));
-            }
-        });
-    });
-
-    group.bench_function("percent_encode_unquoted", |b| {
-        b.iter(|| {
-            for _ in 0..10 {
-                let decode = percent_encoding::percent_decode(path_unquoted.as_bytes());
-                black_box(Into::<Cow<'_, [u8]>>::into(decode));
-            }
-        });
-    });
-
-    group.bench_function("quoter_quoted", |b| {
-        b.iter(|| {
-            for _ in 0..10 {
-                black_box(quoter.requote(path_quoted.as_bytes()));
-            }
-        });
-    });
-
-    group.bench_function("percent_encode_quoted", |b| {
-        b.iter(|| {
-            for _ in 0..10 {
-                let decode = percent_encoding::percent_decode(path_quoted.as_bytes());
-                black_box(Into::<Cow<'_, [u8]>>::into(decode));
-            }
-        });
-    });
-
-    group.finish();
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Quoted,
+    Unquoted,
 }
 
-criterion_group!(benches, compare_quoters);
-criterion_main!(benches);
+fn path(input: Input) -> String {
+    match input {
+        Input::Quoted => (0..=0x7f).fold(String::new(), |mut buf, c| {
+            write!(&mut buf, "%{c:02X}").unwrap();
+            buf
+        }),
+        Input::Unquoted => (0..=0x7f).map(char::from).collect(),
+    }
+}
+
+#[divan::bench(args = [Input::Quoted, Input::Unquoted])]
+fn actix_router_requote_path(b: Bencher<'_, '_>, input: Input) {
+    let quoter = Quoter::new(b"", b"");
+    let path = path(input);
+    b.bench_local(|| quoter.requote(divan::black_box(path.as_bytes())));
+}
+
+#[divan::bench(args = [Input::Quoted, Input::Unquoted])]
+fn actix_router_percent_decode_path(b: Bencher<'_, '_>, input: Input) {
+    let path = path(input);
+    b.bench_local(|| {
+        let decoded = percent_encoding::percent_decode(divan::black_box(path.as_bytes()));
+        Cow::<[u8]>::from(decoded)
+    });
+}
+
+#[global_allocator]
+static ALLOC: divan::AllocProfiler = divan::AllocProfiler::system();
+
+fn main() {
+    divan::main();
+}
