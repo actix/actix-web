@@ -76,17 +76,24 @@ impl Guard for Acceptable {
         // The most specific matching media range decides the outcome, so that, for example,
         // `application/json;q=0` takes precedence over `application/*` (RFC 9110 §12.5.1).
         let mut best_match = None;
+        let mut has_acceptable_suffix = false;
 
         for item in &accept.0 {
-            let specificity = match (item.item.type_(), item.item.subtype()) {
-                (typ, subtype)
-                    if self.match_structured_suffix
-                        && typ == target_type
-                        && subtype != target_subtype
-                        && item.item.suffix() == Some(target_subtype) =>
-                {
-                    2
+            if self.match_structured_suffix
+                && self.mime.suffix().is_none()
+                && target_subtype != mime::STAR
+                && item.item.type_() == target_type
+                && item.item.subtype() != mime::STAR
+                && item.item.subtype() != target_subtype
+                && item.item.suffix() == Some(target_subtype)
+            {
+                if item.quality > Quality::ZERO {
+                    has_acceptable_suffix = true;
                 }
+                continue;
+            }
+
+            let specificity = match (item.item.type_(), item.item.subtype()) {
                 (typ, subtype) if typ == target_type && subtype == target_subtype => 2,
                 (typ, mime::STAR) if typ == target_type => 1,
                 (mime::STAR, mime::STAR) if self.match_star_star => 0,
@@ -99,7 +106,7 @@ impl Guard for Acceptable {
         }
 
         // a quality value of 0 means "not acceptable" (RFC 9110 §12.4.2)
-        matches!(best_match, Some((_, quality)) if quality > Quality::ZERO)
+        has_acceptable_suffix || matches!(best_match, Some((_, quality)) if quality > Quality::ZERO)
     }
 
     #[cfg(feature = "experimental-introspection")]
@@ -252,16 +259,74 @@ mod tests {
             .insert_header((header::ACCEPT, "*/*, application/json;q=0"))
             .to_srv_request();
         assert!(!guard().match_star_star().check(&req.guard_ctx()));
+
+        // q=0 on a structured-suffix subtype does not block wildcard or plain fallback
+        for accept in [
+            "application/*, application/problem+json;q=0",
+            "application/problem+json;q=0, application/*",
+            "application/*, application/*+json;q=0",
+        ] {
+            let req = TestRequest::default()
+                .insert_header((header::ACCEPT, accept))
+                .to_srv_request();
+            assert!(guard().check(&req.guard_ctx()), "{accept}");
+        }
+
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, "*/*, application/problem+json;q=0"))
+            .to_srv_request();
+        assert!(guard().match_star_star().check(&req.guard_ctx()));
+
+        let req = TestRequest::default()
+            .insert_header((
+                header::ACCEPT,
+                "application/json;q=0, application/problem+json",
+            ))
+            .to_srv_request();
+        assert!(guard().check(&req.guard_ctx()));
+
+        // A guard whose target already has a suffix does not treat its subtype as a suffix
+        let problem_guard = Acceptable::new("application/problem+json".parse().unwrap())
+            .match_structured_suffix(true);
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, "application/vnd.foo+problem"))
+            .to_srv_request();
+        assert!(!problem_guard.check(&req.guard_ctx()));
+
+        // Wildcard targets do not match `+*` suffixes
+        let star_guard =
+            Acceptable::new("application/*".parse().unwrap()).match_structured_suffix(true);
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, "application/foo+*"))
+            .to_srv_request();
+        assert!(!star_guard.check(&req.guard_ctx()));
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, "*/*"))
+            .to_srv_request();
+        assert!(!Acceptable::new(mime::STAR_STAR)
+            .match_structured_suffix(true)
+            .check(&{
+                TestRequest::default()
+                    .insert_header((header::ACCEPT, "*/foo+*"))
+                    .to_srv_request()
+                    .guard_ctx()
+            }));
     }
 
     #[cfg(feature = "experimental-introspection")]
     #[test]
     fn acceptable_guard_details_include_mime() {
-        let guard = Acceptable::new(mime::APPLICATION_JSON).match_star_star();
+        let guard = Acceptable::new(mime::APPLICATION_JSON)
+            .match_star_star()
+            .match_structured_suffix(true);
         let details = guard.details().expect("Missing guard details");
 
         assert!(details.iter().any(|detail| match detail {
             crate::guard::GuardDetail::Generic(value) => value == "match_star_star=true",
+            _ => false,
+        }));
+        assert!(details.iter().any(|detail| match detail {
+            crate::guard::GuardDetail::Generic(value) => value == "match_structured_suffix=true",
             _ => false,
         }));
         let expected = format!("mime={}", mime::APPLICATION_JSON);
@@ -272,7 +337,7 @@ mod tests {
         assert_eq!(
             guard.name(),
             format!(
-                "Acceptable({}, match_star_star=true)",
+                "Acceptable({}, match_star_star=true, match_structured_suffix=true)",
                 mime::APPLICATION_JSON
             )
         );
