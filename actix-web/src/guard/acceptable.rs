@@ -300,17 +300,11 @@ mod tests {
             .insert_header((header::ACCEPT, "application/foo+*"))
             .to_srv_request();
         assert!(!star_guard.check(&req.guard_ctx()));
+        let star_star_guard = Acceptable::new(mime::STAR_STAR).match_structured_suffix(true);
         let req = TestRequest::default()
-            .insert_header((header::ACCEPT, "*/*"))
+            .insert_header((header::ACCEPT, "*/foo+*"))
             .to_srv_request();
-        assert!(!Acceptable::new(mime::STAR_STAR)
-            .match_structured_suffix(true)
-            .check(&{
-                TestRequest::default()
-                    .insert_header((header::ACCEPT, "*/foo+*"))
-                    .to_srv_request()
-                    .guard_ctx()
-            }));
+        assert!(!star_star_guard.check(&req.guard_ctx()));
     }
 
     #[cfg(feature = "experimental-introspection")]
