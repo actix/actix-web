@@ -3,7 +3,10 @@ use std::{
     str::FromStr,
 };
 
-use super::{HeaderValue, InvalidHeaderValue, TryIntoHeaderValue, Writer, CONTENT_RANGE};
+use super::{
+    range::parse_byte_pos, HeaderValue, InvalidHeaderValue, TryIntoHeaderValue, Writer,
+    CONTENT_RANGE,
+};
 use crate::error::ParseError;
 
 crate::http::header::common_header! {
@@ -67,6 +70,22 @@ crate::http::header::common_header! {
         crate::http::header::common_header_test!(test_bytes_many_dashes,
             [b"bytes 1-2-3/500"],
             None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_signed_first_byte_pos,
+            [b"bytes +0-499/500"],
+            None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_signed_last_byte_pos,
+            [b"bytes 0-+499/500"],
+            None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_signed_complete_length,
+            [b"bytes 0-499/+500"],
+            None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_signed_unsatisfied_length,
+            [b"bytes */+500"],
+            None::<ContentRange>);
     }
 }
 
@@ -123,7 +142,7 @@ impl FromStr for ContentRangeSpec {
                 let instance_length = if instance_length == "*" {
                     None
                 } else {
-                    Some(instance_length.parse().map_err(|_| ParseError::Header)?)
+                    Some(parse_byte_pos(instance_length)?)
                 };
 
                 let range = if range == "*" {
@@ -131,8 +150,8 @@ impl FromStr for ContentRangeSpec {
                 } else {
                     let (first_byte, last_byte) =
                         range.split_once('-').ok_or(ParseError::Header)?;
-                    let first_byte = first_byte.parse().map_err(|_| ParseError::Header)?;
-                    let last_byte = last_byte.parse().map_err(|_| ParseError::Header)?;
+                    let first_byte = parse_byte_pos(first_byte)?;
+                    let last_byte = parse_byte_pos(last_byte)?;
                     if last_byte < first_byte {
                         return Err(ParseError::Header);
                     }
