@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `Range` and `ContentRange` typed headers now reject byte positions and complete lengths with a leading `+`.
+
 ## 4.21.0
 
 - Add the `cookies-0_18` crate feature, disabled by default.
