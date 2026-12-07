@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in `Acceptable::match_structured_suffix(bool)` so structured syntax suffixes such as `application/problem+json` can match an `application/json` guard.
+
 ## 4.21.0
 
 - Add the `cookies-0_18` crate feature, disabled by default.
