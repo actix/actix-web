@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "actix-http"
-version = "3.22.4"
+version = "3.22.5"
 dependencies = [
  "actix-codec",
  "actix-http-test",

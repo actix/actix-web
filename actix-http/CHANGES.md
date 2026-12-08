@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Return a payload error when an HTTP/1 response ends before its `Content-Length` or chunked body is finished.
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
 
 ## 3.22.4
 
