@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+
 ## 3.22.5
 
 - Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
