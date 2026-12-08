@@ -1,6 +1,6 @@
 [package]
 name = "actix-http"
-version = "3.22.2"
+version = "3.22.4"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 description = "HTTP types and services for the Actix ecosystem"
 keywords = ["actix", "http", "framework", "async", "futures"]
@@ -106,6 +106,7 @@ futures-core = { version = "0.3.17", default-features = false, features = ["allo
 http = "0.2.7"
 httparse = "1.5.1"
 httpdate = "1.0.1"
+impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 mime = "0.3.4"
@@ -113,7 +114,7 @@ percent-encoding = "2.1"
 pin-project-lite = "0.2"
 smallvec = "1.6.1"
 tokio = { version = "1.38.2", features = ["net", "rt", "time"] }
-tokio-util = { version = "0.7", features = ["io", "codec"] }
+tokio-util = { version = "0.7.16", features = ["io", "codec"] }
 tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 
 # http2
@@ -143,8 +144,7 @@ actix-web = "4"
 awc = { version = "3", default-features = false, features = ["openssl"] }
 
 async-stream = "0.3"
-criterion = { version = "0.8", features = ["html_reports"] }
-divan = "0.1.8"
+divan = { package = "codspeed-divan-compat", version = "4" }
 env_logger = "0.11"
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
 memchr = "2.4"
@@ -161,7 +161,7 @@ tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls_023 = { package = "rustls", version = "0.23" }
 tokio = { version = "1.51", features = ["net", "rt", "macros", "sync", "time"] }
 tokio-test = "0.4"
-tokio-util = { version = "0.7", features = ["io", "codec", "time"] }
+tokio-util = { version = "0.7.16", features = ["io", "codec", "time"] }
 
 [lints]
 workspace = true
@@ -181,4 +181,8 @@ required-features = ["compress-brotli", "compress-gzip", "compress-zstd"]
 
 [[bench]]
 name = "date-formatting"
+harness = false
+
+[[bench]]
+name = "h1"
 harness = false

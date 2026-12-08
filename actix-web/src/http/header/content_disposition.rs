@@ -58,6 +58,14 @@ pub enum DispositionType {
     Ext(String),
 }
 
+impl_more::impl_display_enum! {
+    DispositionType:
+    Inline => "inline",
+    Attachment => "attachment",
+    FormData => "form-data",
+    Ext(s) => "{s}",
+}
+
 impl<'a> From<&'a str> for DispositionType {
     fn from(origin: &'a str) -> DispositionType {
         if origin.eq_ignore_ascii_case("inline") {
@@ -521,17 +529,6 @@ impl Header for ContentDisposition {
             Self::from_raw(h)
         } else {
             Err(crate::error::ParseError::Header)
-        }
-    }
-}
-
-impl fmt::Display for DispositionType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DispositionType::Inline => write!(f, "inline"),
-            DispositionType::Attachment => write!(f, "attachment"),
-            DispositionType::FormData => write!(f, "form-data"),
-            DispositionType::Ext(ref s) => write!(f, "{}", s),
         }
     }
 }

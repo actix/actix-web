@@ -1,6 +1,6 @@
 [package]
 name = "awc"
-version = "3.11.0"
+version = "3.11.1"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>"]
 description = "Async HTTP and WebSocket client library"
 keywords = ["actix", "http", "framework", "async", "web"]
@@ -112,6 +112,7 @@ futures-core = { version = "0.3.17", default-features = false, features = ["allo
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc", "sink"] }
 h2 = "0.3.27"
 http = "0.2.7"
+impl-more = "0.3.8"
 itoa = "1"
 log = "0.4"
 mime = "0.3"

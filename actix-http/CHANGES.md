@@ -4,6 +4,14 @@
 
 - Return a payload error when an HTTP/1 response ends before its `Content-Length` or chunked body is finished.
 
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
 ## 3.22.2
 
 - Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.

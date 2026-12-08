@@ -41,6 +41,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deref, DerefMut)]
 pub struct ContentLength(pub usize);
 
+impl_more::impl_newtype_from_into!(ContentLength [<=>] usize);
+
 impl ContentLength {
     /// Returns Content-Length value.
     pub fn into_inner(&self) -> usize {
@@ -82,18 +84,6 @@ impl Header for ContentLength {
         debug_assert_eq!(msg.headers().get_all(Self::name()).count(), 1);
 
         Ok(val)
-    }
-}
-
-impl From<ContentLength> for usize {
-    fn from(ContentLength(len): ContentLength) -> Self {
-        len
-    }
-}
-
-impl From<usize> for ContentLength {
-    fn from(len: usize) -> Self {
-        ContentLength(len)
     }
 }
 

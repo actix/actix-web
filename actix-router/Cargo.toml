@@ -1,6 +1,6 @@
 [package]
 name = "actix-router"
-version = "0.5.5"
+version = "0.5.7"
 authors = [
   "Nikolay Kim <fafhrd91@gmail.com>",
   "Ali MJ Al-Nasrawy <alimjalnasrawy@gmail.com>",
@@ -30,7 +30,7 @@ serde = "1"
 tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 
 [dev-dependencies]
-criterion = { version = "0.8", features = ["html_reports"] }
+divan = { package = "codspeed-divan-compat", version = "4" }
 http = "0.2.7"
 percent-encoding = "2.1"
 serde = { version = "1", features = ["derive"] }
