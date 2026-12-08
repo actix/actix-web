@@ -1,6 +1,6 @@
 [package]
 name = "actix-files"
-version = "0.7.5"
+version = "0.7.6"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 description = "Static file serving for Actix Web"
 keywords = ["actix", "http", "async", "futures"]
@@ -25,6 +25,7 @@ bytes = "1"
 derive_more = { version = "2", features = ["deref", "deref_mut", "display", "error", "from"] }
 futures-core = { version = "0.3.17", default-features = false, features = ["alloc"] }
 http-range = "0.1.6"
+impl-more = "0.3.8"
 log = "0.4"
 mime = "0.3.9"
 mime_guess = "2.0.1"

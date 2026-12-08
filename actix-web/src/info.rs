@@ -114,7 +114,8 @@ impl ConnectionInfo {
             // > made, followed by any subsequent proxy identifiers.
             // --- https://www.rfc-editor.org/info/rfc7239/#section-5.2
 
-            match name.trim().to_lowercase().as_str() {
+            hashify::fnc_map_ignore_case! {
+                name.trim().as_bytes(),
                 "for" => realip_remote_addr.get_or_insert_with(|| bare_address(unquote(val))),
                 "proto" => scheme.get_or_insert_with(|| unquote(val)),
                 "host" => host.get_or_insert_with(|| unquote(val)),

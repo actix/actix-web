@@ -2,13 +2,27 @@
 
 ## Unreleased
 
-- Add the `cookies-0_18` crate feature and re-export cookie (v0.18) as `actix_web::cookie_0_18`. This feature can be enabled alongside `cookies`.
-- Add `HttpRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` and `ServiceRequest::{cookies_0_18,cookie_0_18,cookies_raw_0_18,cookie_raw_0_18}` for reading request cookies.
-- Add `HttpResponse::{cookies_0_18,add_cookie_0_18,add_removal_cookie_0_18}` for reading and appending response cookies.
-- Add `HttpResponseBuilder::cookie_0_18()` and `CustomizeResponder::add_cookie_0_18()` for appending response cookies.
-- Add `TestRequest::cookie_0_18()` for setting a cookie on a test request.
-- Make `HttpResponse::del_cookie()` available with either cookie feature.
-- Enable signed and private cookies for cookie (v0.18) when both `cookies-0_18` and `secure-cookies` are enabled.
+## 4.22.0
+
+- Add `Acceptable::match_structured_suffix(true)` method so structured syntax suffixes such as `application/problem+json` can be matched as a `application/json` would.
+- The `web::{Json, Form, Readlines}` extractors now respond with a 415 Unsupported Media Type status on content type errors.
+- The `web::Readlines` extractor now responds with a 413 Content Too Large status on payload overflow error.
+- The `web::Form` now responds with a 500 Internal Server Error status when response fails to serialize.
+
+## 4.21.0
+
+- Add the `cookies-0_18` crate feature, disabled by default.
+- Re-export the `cookie` v0.18 crate as `actix_web::cookie_0_18`.
+- Add `HttpRequest::{cookies_0_18, cookie_0_18, cookies_raw_0_18, cookie_raw_0_18}()` methods.
+- Add `ServiceRequest::{cookies_0_18, cookie_0_18, cookies_raw_0_18, cookie_raw_0_18}()` methods.
+- Add `HttpResponse::{cookies_0_18, add_cookie_0_18, add_removal_cookie_0_18}()` methods.
+- Add `HttpResponseBuilder::cookie_0_18()` method.
+- Add `CustomizeResponder::add_cookie_0_18()` method.
+- Add `TestRequest::cookie_0_18()` method.
+- Allow `HttpResponse::del_cookie()` when `cookies-0_18` feature is enabled.
+- The `guard::Acceptable` guard now prevents matches of media types marked with `q=0`.
+- The `Allow` header produced in automatic 405 responses now prevents specifying duplicate methods.
+- The `middleware::Logger` no longer panics on construction when the format string contains an unknown `%{..}a` sequence, they are now handled as literal text.
 
 ## 4.20.0
 

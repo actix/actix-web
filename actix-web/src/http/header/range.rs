@@ -97,6 +97,13 @@ pub enum ByteRangeSpec {
     Last(u64),
 }
 
+impl_more::impl_display_enum! {
+    ByteRangeSpec:
+    FromTo(from, to) => "{from}-{to}",
+    Last(pos) => "-{pos}",
+    From(pos) => "{pos}-",
+}
+
 impl ByteRangeSpec {
     /// Given the full length of the entity, attempt to normalize the byte range into an satisfiable
     /// end-inclusive `(from, to)` range.
@@ -183,16 +190,6 @@ impl Range {
                 .map(|(from, to)| ByteRangeSpec::FromTo(from, to))
                 .collect(),
         )
-    }
-}
-
-impl fmt::Display for ByteRangeSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            ByteRangeSpec::FromTo(from, to) => write!(f, "{}-{}", from, to),
-            ByteRangeSpec::Last(pos) => write!(f, "-{}", pos),
-            ByteRangeSpec::From(pos) => write!(f, "{}-", pos),
-        }
     }
 }
 

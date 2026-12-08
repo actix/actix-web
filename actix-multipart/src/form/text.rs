@@ -91,7 +91,10 @@ pub enum TextError {
 
 impl ResponseError for TextError {
     fn status_code(&self) -> StatusCode {
-        StatusCode::BAD_REQUEST
+        match self {
+            Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Deserialize(_) | Self::Utf8Error(_) => StatusCode::BAD_REQUEST,
+        }
     }
 }
 
@@ -185,7 +188,7 @@ mod tests {
         let mut form = multipart::Form::default();
         form.add_reader_file_with_mime("number", bytes, "", mime::APPLICATION_OCTET_STREAM);
         let response = send_form(&srv, form, "/").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         // Allow because correct content type
         let bytes = Cursor::new("1025");

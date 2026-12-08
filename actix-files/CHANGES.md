@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.6
+
+- Add `Files::follow_symlinks(bool)` method to disable serving files through symbolic links.
+- Return 404 on all platforms when symlinks resolve to hidden files unless set up with `Files::use_hidden_files()`.
+
 ## 0.7.5
 
 - Reject malformed byte positions in `Range` headers.

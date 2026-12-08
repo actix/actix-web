@@ -1,6 +1,6 @@
 [package]
 name = "actix-web"
-version = "4.20.0"
+version = "4.22.0"
 description = "Actix Web is a powerful, pragmatic, and extremely fast web framework for Rust"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 keywords = ["actix", "http", "web", "framework", "async"]
@@ -151,7 +151,8 @@ encoding_rs = "0.8"
 foldhash = "0.2"
 futures-core = { version = "0.3.17", default-features = false }
 futures-util = { version = "0.3.17", default-features = false }
-impl-more = "0.3.1"
+hashify = "0.3.2"
+impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 log = "0.4"
@@ -178,7 +179,7 @@ awc = { version = "3", features = ["openssl"] }
 brotli = "9"
 const-str = "1.1"
 core_affinity = "0.8"
-criterion = { version = "0.8", features = ["html_reports"] }
+divan = { package = "codspeed-divan-compat", version = "4" }
 env_logger = "0.11"
 flate2 = "1.0.13"
 futures-util = { version = "0.3.17", default-features = false, features = ["std"] }

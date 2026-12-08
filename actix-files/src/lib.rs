@@ -1656,6 +1656,68 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn symlink_to_hidden_target_outside_root() {
+        let temp = tempfile::Builder::new()
+            .prefix("actix-files-")
+            .tempdir()
+            .unwrap();
+        let root = temp.path().join("www");
+        let hidden = temp.path().join(".hidden");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        let target = hidden.join("secret.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link.txt")).unwrap();
+
+        for (files, expected) in [
+            (Files::new("/", &root), StatusCode::NOT_FOUND),
+            (Files::new("/", &root).use_hidden_files(), StatusCode::OK),
+        ] {
+            let app = test::init_service(App::new().service(files)).await;
+            let req = TestRequest::with_uri("/link.txt").to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn disabled_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let root_path = root.path();
+        fs::write(root_path.join("real.txt"), "first").unwrap();
+        fs::create_dir(root_path.join("dir")).unwrap();
+        symlink("real.txt", root_path.join("link.txt")).unwrap();
+        symlink("real.txt", root_path.join("shared.txt")).unwrap();
+        symlink("real.txt", root_path.join("compressed.txt.gz")).unwrap();
+        symlink("../real.txt", root_path.join("dir/index.html")).unwrap();
+        symlink(".", root_path.join("alias")).unwrap();
+        fs::write(fallback.path().join("shared.txt"), "second").unwrap();
+
+        let files = Files::new("/", [root_path, fallback.path()])
+            .follow_symlinks(false)
+            .index_file("index.html")
+            .try_compressed();
+        let srv = test::init_service(App::new().service(files.clone())).await;
+
+        for uri in ["/link.txt", "/dir/", "/alias/real.txt", "/compressed.txt"] {
+            let req = TestRequest::with_uri(uri)
+                .insert_header((header::ACCEPT_ENCODING, "gzip"))
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        for (uri, body) in [("/real.txt", "first"), ("/shared.txt", "second")] {
+            let req = TestRequest::with_uri(uri).to_request();
+            assert_eq!(test::call_and_read_body(&srv, req).await, body);
+        }
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_index_with_show_files_listing() {
         let service = Files::new(".", ".")

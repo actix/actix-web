@@ -777,6 +777,32 @@ async fn client_unread_response() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn client_truncated_content_length_is_incomplete() {
+    let addr = actix_test::unused_addr();
+    let lst = std::net::TcpListener::bind(addr).unwrap();
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = lst.accept().unwrap();
+        let mut b = [0; 1000];
+        let _ = stream.read(&mut b).unwrap();
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\n\
+                content-length: 20\r\n\
+                connection: close\r\n\
+                \r\n\
+                partial",
+        );
+    });
+
+    let req = awc::Client::new().get(format!("http://{}/", addr).as_str());
+    let mut res = req.send().await.unwrap();
+    assert!(res.status().is_success());
+
+    let err = res.body().await.unwrap_err();
+    assert!(matches!(err, PayloadError::Incomplete(_)));
+}
+
+#[tokio::test(flavor = "local")]
 async fn client_basic_auth() {
     let srv = actix_test::start(|| {
         App::new().route(

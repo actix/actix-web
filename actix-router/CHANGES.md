@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.7
+
+- Improve performance for paths that do not contain any `%` characters.
+
+## 0.5.6
+
+- Improve unquoted path performance.
+
 ## 0.5.5
 
 - Add support for extracting multi-component path params into a sequence (Vec, tuple, ...).
