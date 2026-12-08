@@ -112,23 +112,15 @@ impl ResponseError for Error {
     }
 
     fn error_response(&self) -> HttpResponse<BoxBody> {
-        let mut body = self.to_string();
-        let mut src = std::error::Error::source(self);
-        while let Some(err) = src {
-            body.push_str(": ");
-            body.push_str(&err.to_string());
-            src = err.source();
-        }
-
         HttpResponse::build(self.status_code())
             .insert_header(ContentType::plaintext())
-            .body(body)
+            .body(err_report::Report::new(self).to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use err_report::Report;
+    use actix_web::{body, http::header::CONTENT_TYPE};
 
     use super::*;
 
@@ -139,7 +131,7 @@ mod tests {
 
         let err = Error::Payload(PayloadError::Overflow);
         assert_eq!(
-            Report::new(&err).to_string(),
+            err_report::Report::new(&err).to_string(),
             "Payload error: Payload reached size limit",
         );
         assert_eq!(err.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -147,13 +139,13 @@ mod tests {
 
         let err = Error::Parse(ParseError::Incomplete);
         assert_eq!(
-            Report::new(&err).to_string(),
+            err_report::Report::new(&err).to_string(),
             "Error during field parsing: Message is incomplete"
         );
 
         let err = Error::ContentDispositionNameMissing;
         assert_eq!(
-            Report::new(&err).to_string(),
+            err_report::Report::new(&err).to_string(),
             "Content-Disposition 'name' parameter was not found when parsing a \"form-data\" field"
         );
 
@@ -162,27 +154,23 @@ mod tests {
             source: actix_web::error::ErrorBadRequest("invalid file format"),
         };
         assert_eq!(
-            Report::new(&err).to_string(),
+            err_report::Report::new(&err).to_string(),
             "An error occurred processing field \"avatar\": invalid file format"
         );
     }
 
-    #[test]
-    fn test_multipart_error_response_body() {
-        use actix_web::{body::to_bytes, http::header::CONTENT_TYPE};
+    #[tokio::test(flavor = "local")]
+    async fn test_multipart_error_response_body() {
+        let resp = Error::Payload(PayloadError::Overflow).error_response();
+        assert_eq!(
+            resp.headers().get(CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        let body = body::to_bytes(resp.into_body()).await.unwrap();
+        assert_eq!(body, "Payload error: Payload reached size limit");
 
-        actix_web::rt::System::new().block_on(async {
-            let resp = Error::Payload(PayloadError::Overflow).error_response();
-            assert_eq!(
-                resp.headers().get(CONTENT_TYPE).unwrap(),
-                "text/plain; charset=utf-8"
-            );
-            let body = to_bytes(resp.into_body()).await.unwrap();
-            assert_eq!(body, &b"Payload error: Payload reached size limit"[..]);
-
-            let resp = Error::BoundaryMissing.error_response();
-            let body = to_bytes(resp.into_body()).await.unwrap();
-            assert_eq!(body, &b"Multipart boundary is not found"[..]);
-        });
+        let resp = Error::BoundaryMissing.error_response();
+        let body = body::to_bytes(resp.into_body()).await.unwrap();
+        assert_eq!(body, "Multipart boundary is not found");
     }
 }
