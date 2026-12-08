@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Report an incomplete body when the server closes before `Content-Length` or the chunked terminator.
+## 3.11.2
+
+- Report an incomplete body when the response stream closes unexpectedly.
 
 ## 3.11.1
 

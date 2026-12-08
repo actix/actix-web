@@ -615,7 +615,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "awc"
-version = "3.11.1"
+version = "3.11.2"
 dependencies = [
  "actix-codec",
  "actix-http",
