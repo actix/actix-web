@@ -468,13 +468,35 @@ impl HttpRequest {
         &self.inner.app_state
     }
 
-    /// Returns request cookies with percent-decoded names and values using cookie (v0.18).
+    /// Returns decoded request cookies using `cookie` v0.18.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
         self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse_encoded)
     }
 
-    /// Returns request cookies with raw names and values using cookie (v0.18).
+    /// Returns raw request cookies using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_raw_0_18(
         &self,
@@ -482,7 +504,19 @@ impl HttpRequest {
         self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse)
     }
 
-    /// Returns the named request cookie with percent-decoded names and values using cookie (v0.18).
+    /// Returns the named, decoded request cookie using `cookie` v0.18.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
+    /// for details.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
         self.cookies_0_18()
@@ -491,7 +525,10 @@ impl HttpRequest {
             .find(|cookie| cookie.name() == name)
     }
 
-    /// Returns the named request cookie with raw names and values using cookie (v0.18).
+    /// Returns the named, raw request cookie using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
         self.cookies_raw_0_18()
@@ -512,12 +549,23 @@ impl HttpRequest {
         Ok(cookies)
     }
 
-    /// Load request cookies.
+    /// Returns decoded request cookies.
     ///
-    /// The names and values of cookies are percent-decoded.
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     ///
-    /// Any cookie that cannot be parsed is omitted from the result.
-    /// This includes cookies with an empty name (e.g. `document.cookie = "=value"`).
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies")]
     pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         use actix_http::header::COOKIE;
@@ -540,10 +588,13 @@ impl HttpRequest {
         }))
     }
 
-    /// Load request cookies **without** percent-decoding their names and values.
+    /// Returns raw request cookies.
     ///
-    /// Any cookie that cannot be parsed is omitted from the result.
-    /// This includes cookies with an empty name (e.g. `document.cookie = "=value"`).
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies")]
     pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         use actix_http::header::COOKIE;
@@ -566,7 +617,18 @@ impl HttpRequest {
         }))
     }
 
-    /// Return request cookie.
+    /// Returns the named, decoded request cookie.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
     #[cfg(feature = "cookies")]
     pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
         if let Ok(cookies) = self.cookies() {
@@ -576,7 +638,11 @@ impl HttpRequest {
         None
     }
 
-    /// Return request cookie **without** percent-decoding its name and value.
+    /// Returns the named, raw request cookie.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
+    /// raw name equals `name`.
     #[cfg(feature = "cookies")]
     pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
         if let Ok(cookies) = self.cookies_raw() {
@@ -846,6 +912,35 @@ mod tests {
         let cookie = cookie.unwrap();
         assert_eq!(cookie.name(), "cookie2");
         assert_eq!(cookie.value(), "%db");
+    }
+
+    #[test]
+    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+    fn test_request_cookie_name_collision() {
+        let req = TestRequest::default()
+            .append_header((
+                header::COOKIE,
+                "__Host-sess%69on=planted; __Host-session=real",
+            ))
+            .to_http_request();
+
+        // Decoded lookup matches the look-alike first.
+        #[cfg(feature = "cookies")]
+        assert_eq!(req.cookie("__Host-session").unwrap().value(), "planted");
+        #[cfg(feature = "cookies-0_18")]
+        assert_eq!(
+            req.cookie_0_18("__Host-session").unwrap().value(),
+            "planted"
+        );
+
+        // Raw lookup matches only the literal name.
+        #[cfg(feature = "cookies")]
+        assert_eq!(req.cookie_raw("__Host-session").unwrap().value(), "real");
+        #[cfg(feature = "cookies-0_18")]
+        assert_eq!(
+            req.cookie_raw_0_18("__Host-session").unwrap().value(),
+            "real"
+        );
     }
 
     #[test]

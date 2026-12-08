@@ -290,13 +290,35 @@ impl ServiceRequest {
         self.req.conn_data()
     }
 
-    /// Returns request cookies with percent-decoded names and values using cookie (v0.18).
+    /// Returns decoded request cookies using `cookie` v0.18.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
         self.req.cookies_0_18()
     }
 
-    /// Returns request cookies with raw names and values using cookie (v0.18).
+    /// Returns raw request cookies using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_raw_0_18(
         &self,
@@ -304,40 +326,92 @@ impl ServiceRequest {
         self.req.cookies_raw_0_18()
     }
 
-    /// Returns the named request cookie with percent-decoded names and values using cookie (v0.18).
+    /// Returns the named, decoded request cookie using `cookie` v0.18.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
+    /// for details.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
         self.req.cookie_0_18(name)
     }
 
-    /// Returns the named request cookie with raw names and values using cookie (v0.18).
+    /// Returns the named, raw request cookie using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
         self.req.cookie_raw_0_18(name)
     }
 
-    /// Return request cookies.
+    /// Returns decoded request cookies.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         self.req.cookies()
     }
 
-    /// Return request cookies **without** percent-decoding their names and values.
+    /// Returns raw request cookies.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         self.req.cookies_raw()
     }
 
-    /// Return request cookie.
+    /// Returns the named, decoded request cookie.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
         self.req.cookie(name)
     }
 
-    /// Return request cookie **without** percent-decoding its name and value.
+    /// Returns the named, raw request cookie.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
+    /// raw name equals `name`.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
