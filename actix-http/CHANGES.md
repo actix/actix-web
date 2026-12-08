@@ -4,7 +4,7 @@
 
 ## 3.22.4
 
-- Always respond with 413 status code for overflow errors.
+- Respond with 413 status code for overflow errors.
 
 ## 3.22.3
 

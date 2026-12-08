@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "actix-multipart"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "actix-http",
  "actix-multipart-derive",

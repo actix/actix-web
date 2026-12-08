@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Return 415 when a JSON or text form field rejects the part's content type.
+## 0.8.10
+
+- The `MultipartForm` extractor now responds with a 415 Unsupported Media Type status on field content type errors.
 
 ## 0.8.9
 

@@ -6,8 +6,8 @@
 
 - Add `Acceptable::match_structured_suffix(true)` method so structured syntax suffixes such as `application/problem+json` can be matched as a `application/json` would.
 - The `web::{Json, Form, Readlines}` extractors now respond with a 415 Unsupported Media Type status on content type errors.
-- The `web::Readlines` extractor now responds with 413 Content Too Large status on payload overflow error.
-- The `web::Form` now returns a 500 Internal Server Error status when response fails to serialize.
+- The `web::Readlines` extractor now responds with a 413 Content Too Large status on payload overflow error.
+- The `web::Form` now responds with a 500 Internal Server Error status when response fails to serialize.
 
 ## 4.21.0
 
