@@ -512,6 +512,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn response_serialization_failure_is_a_server_error() {
+        let req = TestRequest::default().to_http_request();
+        let res = Form(42_u32).respond_to(&req);
+
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_responder() {
         let req = TestRequest::default().to_http_request();
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return 413 for payload overflow and 400 for other payload errors when converting `actix_http::Error` into an HTTP response.
+
 ## 3.22.3
 
 - Fix `tokio-util` version requirement.
