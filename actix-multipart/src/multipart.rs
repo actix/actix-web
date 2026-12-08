@@ -1216,4 +1216,70 @@ mod tests {
         let _ = multipart.next().await.unwrap().unwrap();
         task.await.unwrap();
     }
+
+    #[test]
+    fn field_drop_waker_contract() {
+        use std::ops::ControlFlow;
+
+        use futures_testing::{drive_poll_fn, testcase};
+        use futures_util::FutureExt as _;
+
+        futures_testing::tests(testcase!(|| {
+            let (bytes, headers) = create_simple_request_with_header();
+            let mut multipart = Multipart::new(&headers, stream::iter([Ok(bytes)]));
+            let mut field = Some(multipart.next().now_or_never().unwrap().unwrap().unwrap());
+
+            let driver = drive_poll_fn(move |()| {
+                if field.take().is_some() {
+                    Poll::Ready(ControlFlow::Break(()))
+                } else {
+                    Poll::Pending
+                }
+            });
+
+            let factory = async move |()| {
+                assert!(multipart.next().await.is_none());
+            };
+
+            (driver, factory)
+        }))
+        .run();
+    }
+
+    #[test]
+    fn multipart_drop_waker_contract() {
+        use std::ops::ControlFlow;
+
+        use futures_testing::{drive_poll_fn, testcase};
+        use futures_util::FutureExt as _;
+
+        futures_testing::tests(testcase!(|| {
+            let (mut sender, payload) = h1::Payload::create(false);
+            let headers = create_header("multipart/mixed; boundary=test");
+            sender.feed_data(Bytes::from_static(
+                b"--test\r\nContent-Type: text/plain\r\n\r\n",
+            ));
+
+            let mut multipart = Multipart::new(&headers, payload);
+            let mut field = multipart.next().now_or_never().unwrap().unwrap().unwrap();
+            let mut parent = Some(multipart);
+
+            let driver = drive_poll_fn(move |()| {
+                if parent.take().is_some() {
+                    Poll::Ready(ControlFlow::Break(()))
+                } else {
+                    Poll::Pending
+                }
+            });
+
+            let factory = async move |()| {
+                // Keep the transport open while the field waits for its body.
+                let _ = &sender;
+                assert_matches!(field.next().await, Some(Err(Error::NotConsumed)));
+            };
+
+            (driver, factory)
+        }))
+        .run();
+    }
 }

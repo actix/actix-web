@@ -75,6 +75,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "futures-core",
+ "futures-testing",
  "futures-util",
  "h2",
  "http 0.2.12",
@@ -159,6 +160,7 @@ dependencies = [
  "err-report",
  "futures-core",
  "futures-test",
+ "futures-testing",
  "futures-util",
  "httparse",
  "local-waker",
@@ -525,6 +527,21 @@ dependencies = [
  "anstyle",
  "once_cell_polyfill",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+
+[[package]]
+name = "arbtest"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a3be567977128c0f71ad1462d9624ccda712193d124e944252f0c5789a06d46"
+dependencies = [
+ "arbitrary",
 ]
 
 [[package]]
@@ -1564,6 +1581,18 @@ dependencies = [
  "futures-task",
  "futures-util",
  "pin-project",
+]
+
+[[package]]
+name = "futures-testing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c0f37a66a552015cf489d18a68c7820f55bd70e9b9968ff3d3e17308a02b5c0"
+dependencies = [
+ "arbitrary",
+ "arbtest",
+ "futures-util",
+ "pin-project-lite",
 ]
 
 [[package]]

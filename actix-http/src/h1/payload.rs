@@ -278,6 +278,7 @@ mod tests {
     use std::{task::Poll, time::Duration};
 
     use actix_utils::future::poll_fn;
+    use futures_testing::{drive_poll_fn, testcase};
     use futures_util::{FutureExt, StreamExt};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use tokio::{
@@ -294,6 +295,81 @@ mod tests {
     assert_impl_all!(Inner: Unpin, Send, Sync);
 
     const WAKE_TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn receiver_waker_contract() {
+        use std::ops::ControlFlow;
+
+        futures_testing::tests(testcase!(|| {
+            let (sender, mut payload) = Payload::create(false);
+            let mut sender = Some(sender);
+
+            let driver = drive_poll_fn(move |action: u8| {
+                let Some(tx) = sender.as_mut() else {
+                    return Poll::Pending;
+                };
+
+                match action % 4 {
+                    0 => {
+                        tx.feed_data(Bytes::from_static(b"data"));
+                        return Poll::Ready(ControlFlow::Continue(()));
+                    }
+                    1 => tx.feed_eof(),
+                    2 => tx.set_error(PayloadError::Overflow),
+                    _ => {}
+                }
+
+                drop(sender.take());
+                Poll::Ready(ControlFlow::Break(()))
+            });
+
+            let factory = async move |()| {
+                if let Some(Ok(bytes)) = payload.next().await {
+                    assert_eq!(bytes, "data");
+                }
+            };
+
+            (driver, factory)
+        }))
+        .run();
+    }
+
+    #[test]
+    fn sender_waker_contract() {
+        use std::ops::ControlFlow;
+
+        futures_testing::tests(testcase!(|drop_receiver: &mut bool| {
+            let (mut sender, payload) = Payload::create(false);
+            sender.feed_data(Bytes::from_static(&[0; MAX_BUFFER_SIZE]));
+            let mut payload = Some(payload);
+            let drop_receiver = *drop_receiver;
+
+            let driver = drive_poll_fn(move |()| {
+                let Some(rx) = payload.as_mut() else {
+                    return Poll::Pending;
+                };
+                if drop_receiver {
+                    drop(payload.take());
+                } else if rx.next().now_or_never().is_none() {
+                    return Poll::Pending;
+                }
+                Poll::Ready(ControlFlow::Break(()))
+            });
+
+            let factory = async move |()| {
+                let status = poll_fn(|cx| match sender.need_read(cx) {
+                    PayloadStatus::Pause => Poll::Pending,
+                    status => Poll::Ready(status),
+                })
+                .await;
+
+                assert_eq!(status == PayloadStatus::Dropped, drop_receiver);
+            };
+
+            (driver, factory)
+        }))
+        .run();
+    }
 
     fn prepare_waking_test(
         mut payload: Payload,
