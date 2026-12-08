@@ -1,6 +1,6 @@
 [package]
 name = "actix-router"
-version = "0.5.6"
+version = "0.5.7"
 authors = [
   "Nikolay Kim <fafhrd91@gmail.com>",
   "Ali MJ Al-Nasrawy <alimjalnasrawy@gmail.com>",

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Skip percent-decoding for path values that contain no `%`, which makes `Path::load()` faster.
+## 0.5.7
+
+- Improve performance for paths that do not contain any `%` characters.
 
 ## 0.5.6
 
