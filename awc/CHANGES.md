@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report an incomplete body when the server closes before `Content-Length` or the chunked terminator.
+
 ## 3.11.1
 
 - Use the same request method and body when following a 301 or 302 redirect for methods other than `POST`, aligning with RFC 9110 and Fetch specs.

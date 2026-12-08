@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return a payload error when an HTTP/1 response ends before its `Content-Length` or chunked body is finished.
+
 ## 3.22.4
 
 - Respond with 413 status code for overflow errors.
