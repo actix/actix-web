@@ -228,3 +228,7 @@ harness = false
 [[bench]]
 name = "responder"
 harness = false
+
+[[bench]]
+name = "body_extractors"
+harness = false
