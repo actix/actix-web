@@ -8,7 +8,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'codspeedhq/action@v5.6.3'
+        - 'codspeedhq/action@v5.8.1'
         - 'taiki-e/install-action@v2.90.11'
         - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/ci-post-merge.yml':
@@ -102,9 +102,9 @@ dependencies:
         commit: 'sha1-851112458b5f28a29e5bc14a690c3f283d9dcc6f'
         owner_id: 110581826
         repo_id: 321270638
-    'codspeedhq/action@v5.6.3':
-        ref: 'v5.6.3'
-        commit: 'sha1-af75f77f17a054769abefaa42fe8dc2975469b5f'
+    'codspeedhq/action@v5.8.1':
+        ref: 'v5.8.1'
+        commit: 'sha1-ca909ca8b60401c041f627a1d9117aa90dce9524'
         owner_id: 116658140
         repo_id: 561699778
         uses:
