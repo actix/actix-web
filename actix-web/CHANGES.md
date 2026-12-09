@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Route::app_data` to override application data for a single route.
+
 ## 4.22.0
 
 - Add `Acceptable::match_structured_suffix(true)` method so structured syntax suffixes such as `application/problem+json` can be matched as a `application/json` would.

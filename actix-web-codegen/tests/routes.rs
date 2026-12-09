@@ -14,6 +14,48 @@ use actix_web_codegen::{
 };
 use futures_core::future::LocalBoxFuture;
 
+#[tokio::test(flavor = "local")]
+async fn repeated_app_data() {
+    use actix_web::test::{call_and_read_body, call_service, init_service, TestRequest};
+
+    fn make_data(value: u32) -> web::Data<u32> {
+        web::Data::new(value)
+    }
+
+    fn json_config() -> web::JsonConfig {
+        web::JsonConfig::default().limit(1)
+    }
+
+    #[get("/", app_data = web::Data::new(1u32), app_data = make_data(2))]
+    async fn get_data(value: web::Data<u32>) -> String {
+        value.get_ref().to_string()
+    }
+
+    #[route(
+        "/",
+        method = "POST",
+        app_data = json_config(),
+        app_data = make_data(3)
+    )]
+    async fn post_data(value: web::Data<u32>, body: web::Json<u32>) -> String {
+        format!("{} {}", value.get_ref(), body.into_inner())
+    }
+
+    let srv = init_service(App::new().service(get_data).service(post_data)).await;
+
+    let req = TestRequest::get().uri("/").to_request();
+    assert_eq!(call_and_read_body(&srv, req).await, "2");
+
+    let req = TestRequest::post().uri("/").set_json(9u32).to_request();
+    assert_eq!(call_and_read_body(&srv, req).await, "3 9");
+
+    let req = TestRequest::post().uri("/").set_json(10u32).to_request();
+    assert_eq!(
+        call_service(&srv, req).await.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
 // Make sure that we can name function as 'config'
 #[get("/config")]
 async fn config() -> impl Responder {
