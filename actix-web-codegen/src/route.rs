@@ -229,6 +229,7 @@ struct Args {
     resource_name: Option<syn::LitStr>,
     guards: Vec<Path>,
     guard_objs: Vec<syn::Expr>,
+    app_data: Vec<syn::Expr>,
     wrappers: Vec<syn::Expr>,
     methods: HashSet<MethodTypeExt>,
 }
@@ -238,6 +239,7 @@ impl Args {
         let mut resource_name = None;
         let mut guards = Vec::new();
         let mut guard_objs = Vec::new();
+        let mut app_data = Vec::new();
         let mut wrappers = Vec::new();
         let mut methods = HashSet::new();
 
@@ -286,6 +288,8 @@ impl Args {
                 }
 
                 guard_objs.push(nv.value);
+            } else if nv.path.is_ident("app_data") {
+                app_data.push(nv.value);
             } else if nv.path.is_ident("wrap") {
                 if let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(lit),
@@ -325,7 +329,7 @@ impl Args {
             } else {
                 return Err(syn::Error::new_spanned(
                     nv.path,
-                    "Unknown attribute key is specified; allowed: guard, guard_obj, method and wrap",
+                    "Unknown attribute key is specified; allowed: app_data, guard, guard_obj, method, name and wrap",
                 ));
             }
         }
@@ -335,6 +339,7 @@ impl Args {
             resource_name,
             guards,
             guard_objs,
+            app_data,
             wrappers,
             methods,
         })
@@ -446,6 +451,7 @@ impl ToTokens for Route {
                     resource_name,
                     guards,
                     guard_objs,
+                    app_data,
                     wrappers,
                     methods,
                 } = args;
@@ -477,6 +483,7 @@ impl ToTokens for Route {
                         #method_guards
                         #(.guard(::actix_web::guard::fn_guard(#guards)))*
                         #(.guard(#guard_objs))*
+                        #(.app_data(#app_data))*
                         #(.wrap(#wrappers))*
                         .to(#name);
                     ::actix_web::dev::HttpServiceFactory::register(__resource, __config);

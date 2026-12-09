@@ -101,6 +101,8 @@ mod scope;
 /// - `guard = "function_name"`: Registers function as guard using `actix_web::guard::fn_guard`.
 /// - `guard_obj = expression`: Registers a guard object that implements `actix_web::guard::Guard`.
 /// - `wrap = "Middleware"`: Registers a resource middleware.
+/// - `app_data = expression` registers application data for this handler. Repeat this attribute
+///   to register more values. The last value of each type takes precedence.
 ///
 /// # Notes
 /// Function name can be specified as any expression that is going to be accessible to the generate
@@ -169,6 +171,8 @@ macro_rules! method_macro {
         /// - `guard = "function_name"`: Registers function as guard using `actix_web::guard::fn_guard`.
         /// - `guard_obj = expression`: Registers a guard object that implements `actix_web::guard::Guard`.
         /// - `wrap = "Middleware"`: Registers a resource middleware.
+        /// - `app_data = expression` registers application data for this handler. Repeat this attribute
+        ///   to register more values. The last value of each type takes precedence.
         ///
         /// # Notes
         /// Function name can be specified as any expression that is going to be accessible to the

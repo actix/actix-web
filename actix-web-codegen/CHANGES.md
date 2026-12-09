@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support repeated `app_data = expression` attributes on method handlers and `#[route]`.
+
 ## 4.6.0
 
 - Add `guard_obj` parameter to all route attribute macros where `guard` is allowed, allowing any expressions to be used where it returns a `Guard`.

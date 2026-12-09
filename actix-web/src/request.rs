@@ -428,8 +428,8 @@ impl HttpRequest {
     /// Retrieves a piece of application state.
     ///
     /// Extracts any object stored with [`App::app_data()`](crate::App::app_data) (or the
-    /// counterpart methods on [`Scope`](crate::Scope::app_data) and
-    /// [`Resource`](crate::Resource::app_data)) during application configuration.
+    /// counterpart methods on [`Scope`](crate::Scope::app_data), [`Resource`](crate::Resource::app_data),
+    /// and [`Route`](crate::Route::app_data)) during application configuration.
     ///
     /// Since the Actix Web router layers application data, the returned object will reference the
     /// "closest" instance of the type. For example, if an `App` stores a `u32`, a nested `Scope`
