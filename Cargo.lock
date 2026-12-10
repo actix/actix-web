@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "actix-files"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "actix-multipart"
-version = "0.8.10"
+version = "0.8.11"
 dependencies = [
  "actix-http",
  "actix-multipart-derive",

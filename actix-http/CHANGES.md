@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline cold allocation, error, and rare-protocol paths with `#[cold]` or `#[inline(never)]` across object pools, response builders, compression selection, and HTTP/1 encoding and dispatch.
 
 ## 3.22.5
 

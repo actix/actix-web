@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Include error source chain in `MultipartError` response bodies (e.g. `Payload error: Payload reached size limit`). [#4168]
+## 0.8.11
+
+- Include error source chain in `MultipartError` response bodies.
 
 ## 0.8.10
 

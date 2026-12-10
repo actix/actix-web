@@ -20,14 +20,14 @@ pub(crate) type FnDataFactory =
 /// Application data wrapper and extractor.
 ///
 /// # Setting Data
-/// Data is set using the `app_data` methods on `App`, `Scope`, and `Resource`. If data is wrapped
+/// Data is set using the `app_data` methods on `App`, `Scope`, `Resource`, and `Route`. If data is wrapped
 /// in this `Data` type for those calls, it can be used as an extractor.
 ///
 /// Note that `Data` should be constructed _outside_ the `HttpServer::new` closure if shared,
 /// potentially mutable state is desired. `Data` is cheap to clone; internally, it uses an `Arc`.
 ///
 /// See also [`App::app_data`](crate::App::app_data), [`Scope::app_data`](crate::Scope::app_data),
-/// and [`Resource::app_data`](crate::Resource::app_data).
+/// [`Resource::app_data`](crate::Resource::app_data), and [`Route::app_data`](crate::Route::app_data).
 ///
 /// # Extracting `Data`
 /// Since the Actix Web router layers application data, the returned object will reference the
