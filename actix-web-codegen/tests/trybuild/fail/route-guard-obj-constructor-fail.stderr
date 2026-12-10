@@ -1,5 +1,5 @@
 error[E0593]: function is expected to take 1 argument, but it takes 0 arguments
- --> tests/trybuild/route-guard-obj-constructor-fail.rs:3:24
+ --> tests/trybuild/fail/route-guard-obj-constructor-fail.rs:3:24
   |
 3 | #[get("/", guard_obj = actix_web::guard::Get)]
   | -----------------------^^^^^^^^^^^^^^^^^^^^^--
