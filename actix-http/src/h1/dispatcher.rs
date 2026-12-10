@@ -858,6 +858,16 @@ where
         }
     }
 
+    /// Polls the active error response payload stream and encodes chunks into the write buffer.
+    ///
+    /// # Return values
+    ///
+    /// - `Ok(None)`: The error payload stream finished and state is reset to `State::None`; the
+    ///   caller must continue the response loop to process the next message.
+    /// - `Ok(Some(PollResponse::DoNothing))`: The error payload stream returned `Poll::Pending`.
+    /// - `Ok(Some(PollResponse::DrainWriteBuf))`: The write buffer reached its limit or a direct
+    ///   body chunk is queued, so the caller must drain buffered output to the I/O stream.
+    /// - `Err(err)`: Chunk or EOF encoding failed, or the error payload stream returned an error.
     #[cold]
     fn poll_send_error_payload(
         self: Pin<&mut Self>,
