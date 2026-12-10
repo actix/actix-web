@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replace the `http-range` parser with an RFC 9110 byte-range parser that handles numerals above `u64::MAX` and rejects empty range sets.
+
 ## 0.7.7
 
 - Add `HiddenFilesPolicy` enum.

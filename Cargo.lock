@@ -34,7 +34,6 @@ dependencies = [
  "env_logger",
  "filetime",
  "futures-core",
- "http-range",
  "impl-more",
  "log",
  "mime",
@@ -1762,12 +1761,6 @@ dependencies = [
  "bytes",
  "itoa",
 ]
-
-[[package]]
-name = "http-range"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2149c4b4b83390c71fab669730347d578ec6bdf759f2160c581ad8b8819733b4"
 
 [[package]]
 name = "httparse"
