@@ -863,6 +863,8 @@ where
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Result<Option<PollResponse>, DispatchError> {
+        // TODO: de-dupe impl with SendPayload
+
         let mut this = self.project();
         let StateProj::SendErrorPayload { mut body } = this.state.as_mut().project() else {
             unreachable!("poll_send_error_payload called outside SendErrorPayload state");
@@ -890,12 +892,18 @@ where
                 Poll::Ready(None) => {
                     this.codec.encode(Message::Chunk(None), this.write_buf)?;
 
+                    // if we have not yet pipelined to the next request, then
+                    // this.payload was the payload for the request we just finished
+                    // responding to. We can check to see if we finished reading it
+                    // yet, and if not, shutdown the connection.
                     let close_for_unread_payload = should_close_for_unread_payload(
                         this.payload.as_ref(),
                         *this.payload_drainable,
                     );
                     let not_pipelined = this.messages.is_empty();
 
+                    // payload stream finished.
+                    // set state to None and handle next message
                     this.state.set(State::None);
 
                     if not_pipelined && close_for_unread_payload {
