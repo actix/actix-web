@@ -22,7 +22,7 @@ impl FromStr for PathBufWrap {
     type Err = UriSegmentError;
 
     fn from_str(path: &str) -> Result<Self, Self::Err> {
-        Self::parse_path(path, false)
+        Self::parse_path_with_policy(path, HiddenFilesPolicy::Deny)
     }
 }
 
@@ -42,7 +42,13 @@ impl PathBufWrap {
         req: &HttpRequest,
         hidden_files: bool,
     ) -> Result<Self, UriSegmentError> {
-        Self::parse_path(req.match_info().unprocessed(), hidden_files)
+        let policy = if hidden_files {
+            HiddenFilesPolicy::AllowAll
+        } else {
+            HiddenFilesPolicy::Deny
+        };
+
+        Self::parse_unprocessed_req_with_policy(req, policy)
     }
 
     /// Parse a safe path from the unprocessed tail of a supplied
@@ -67,7 +73,13 @@ impl PathBufWrap {
     /// Path traversal is guarded by this method.
     #[inline]
     pub fn parse_req_path(req: &HttpRequest, hidden_files: bool) -> Result<Self, UriSegmentError> {
-        Self::parse_path(req.path(), hidden_files)
+        let policy = if hidden_files {
+            HiddenFilesPolicy::AllowAll
+        } else {
+            HiddenFilesPolicy::Deny
+        };
+
+        Self::parse_req_path_with_policy(req, policy)
     }
 
     /// Parse a safe path from the full request path of a supplied
@@ -85,6 +97,7 @@ impl PathBufWrap {
     /// Parse a path, giving the choice of allowing hidden files to be considered valid segments.
     ///
     /// Path traversal is guarded by this method.
+    #[deprecated(note = "Use `PathBufWrap::parse_path_with_policy()` instead.")]
     pub fn parse_path(path: &str, hidden_files: bool) -> Result<Self, UriSegmentError> {
         let policy = if hidden_files {
             HiddenFilesPolicy::AllowAll
@@ -121,12 +134,14 @@ impl PathBufWrap {
         }
 
         for segment in path.split('/') {
+            let is_first_segment = buf.as_os_str().is_empty();
+
             if segment == "." {
                 return Err(UriSegmentError::BadStart('.'));
             } else if segment == ".." {
                 segment_count -= 1;
                 buf.pop();
-            } else if !policy.allows_segment(segment, buf.as_os_str().is_empty()) {
+            } else if !policy.allows_segment(segment, is_first_segment) {
                 return Err(UriSegmentError::BadStart('.'));
             } else if segment.starts_with('*') {
                 return Err(UriSegmentError::BadStart('*'));
@@ -210,6 +225,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(deprecated, reason = "test deprecated parse_path shim")]
     fn test_parse_path() {
         assert_eq!(
             PathBufWrap::parse_path("/test/.tt", false).map(|t| t.0),
@@ -276,19 +292,26 @@ mod tests {
     #[test]
     fn path_traversal() {
         assert_eq!(
-            PathBufWrap::parse_path("/../README.md", false).unwrap().0,
-            PathBuf::from_iter(vec!["README.md"])
-        );
-
-        assert_eq!(
-            PathBufWrap::parse_path("/../README.md", true).unwrap().0,
-            PathBuf::from_iter(vec!["README.md"])
-        );
-
-        assert_eq!(
-            PathBufWrap::parse_path("/../../../../../../../../../../etc/passwd", false)
+            PathBufWrap::parse_path_with_policy("/../README.md", HiddenFilesPolicy::Deny)
                 .unwrap()
                 .0,
+            PathBuf::from_iter(vec!["README.md"])
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/../README.md", HiddenFilesPolicy::AllowAll)
+                .unwrap()
+                .0,
+            PathBuf::from_iter(vec!["README.md"])
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy(
+                "/../../../../../../../../../../etc/passwd",
+                HiddenFilesPolicy::Deny,
+            )
+            .unwrap()
+            .0,
             PathBuf::from_iter(vec!["etc/passwd"])
         );
     }
@@ -296,7 +319,7 @@ mod tests {
     #[test]
     fn encoded_slash_is_rejected() {
         assert_eq!(
-            PathBufWrap::parse_path("/test%2Ffile.txt", false),
+            PathBufWrap::parse_path_with_policy("/test%2Ffile.txt", HiddenFilesPolicy::Deny),
             Err(UriSegmentError::BadChar('/'))
         );
     }
@@ -308,17 +331,23 @@ mod tests {
         // see <https://github.com/SergioBenitez/Rocket/issues/1949
 
         assert_eq!(
-            PathBufWrap::parse_path("C:test.txt", false).unwrap().0,
+            PathBufWrap::parse_path_with_policy("C:test.txt", HiddenFilesPolicy::Deny)
+                .unwrap()
+                .0,
             PathBuf::from_iter(vec!["C:test.txt"])
         );
 
         assert_eq!(
-            PathBufWrap::parse_path("C:../whatever", false).unwrap().0,
+            PathBufWrap::parse_path_with_policy("C:../whatever", HiddenFilesPolicy::Deny)
+                .unwrap()
+                .0,
             PathBuf::from_iter(vec!["C:../whatever"])
         );
 
         assert_eq!(
-            PathBufWrap::parse_path(":test.txt", false).unwrap().0,
+            PathBufWrap::parse_path_with_policy(":test.txt", HiddenFilesPolicy::Deny)
+                .unwrap()
+                .0,
             PathBuf::from_iter(vec![":test.txt"])
         );
     }

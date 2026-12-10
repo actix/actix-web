@@ -1460,9 +1460,7 @@ mod tests {
     async fn test_hidden_files_reject_cur_dir_segment() {
         let service = Files::new("/", Vec::<PathBuf>::new())
             .hidden_files_policy(HiddenFilesPolicy::AllowAll)
-            .default_handler(
-                Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll),
-            )
+            .default_handler(Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll))
             .new_service(())
             .await
             .unwrap();
