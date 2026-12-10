@@ -764,11 +764,7 @@ async fn test_server_cookies() {
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|| async {
             HttpResponse::Ok()
-                .cookie(
-                    Cookie::build("first", "first_value")
-                        .http_only(true)
-                        .finish(),
-                )
+                .cookie(Cookie::new("first", "first_value").set_http_only(true))
                 .cookie(Cookie::new("second", "first_value"))
                 .cookie(Cookie::new("second", "second_value"))
                 .finish()
@@ -780,35 +776,24 @@ async fn test_server_cookies() {
     assert!(res.status().is_success());
 
     {
-        let first_cookie = Cookie::build("first", "first_value")
-            .http_only(true)
-            .finish();
-        let second_cookie = Cookie::new("second", "first_value");
-
-        let cookies = res.cookies().expect("To have cookies");
+        let cookies = res.cookies().unwrap();
         assert_eq!(cookies.len(), 3);
-        if cookies[0] == first_cookie {
-            assert_eq!(cookies[1], second_cookie);
-        } else {
-            assert_eq!(cookies[0], second_cookie);
-            assert_eq!(cookies[1], first_cookie);
-        }
+        assert_eq!(cookies[0].http_only(), Some(true));
+        assert_eq!(cookies[2].value(), "second_value");
 
-        let first_cookie = first_cookie.to_string();
-        let second_cookie = second_cookie.to_string();
-        // Check that we have exactly two instances of raw cookie headers
         let cookies = res
             .headers()
             .get_all(http::header::SET_COOKIE)
             .map(|header| header.to_str().expect("To str").to_string())
             .collect::<Vec<_>>();
-        assert_eq!(cookies.len(), 3);
-        if cookies[0] == first_cookie {
-            assert_eq!(cookies[1], second_cookie);
-        } else {
-            assert_eq!(cookies[0], second_cookie);
-            assert_eq!(cookies[1], first_cookie);
-        }
+        assert_eq!(
+            cookies,
+            [
+                "first=first_value; HttpOnly",
+                "second=first_value",
+                "second=second_value"
+            ]
+        );
     }
 
     srv.stop().await;

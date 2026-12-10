@@ -5,7 +5,6 @@ use std::{
     hash::{BuildHasher, Hash},
     net,
     rc::Rc,
-    str,
 };
 
 use actix_http::{Message, RequestHead};
@@ -13,7 +12,7 @@ use actix_router::{Path, Url};
 #[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
 #[cfg(feature = "cookies")]
-use cookie::{Cookie, ParseError as CookieParseError};
+use biscotti::{RequestCookie, RequestCookies};
 use smallvec::SmallVec;
 
 use crate::{
@@ -26,12 +25,6 @@ use crate::{
     rmap::ResourceMap,
     Error, FromRequest, HttpMessage,
 };
-
-#[cfg(feature = "cookies")]
-struct Cookies(Vec<Cookie<'static>>);
-
-#[cfg(feature = "cookies")]
-struct RawCookies(Vec<Cookie<'static>>);
 
 /// An incoming request.
 #[derive(Clone)]
@@ -468,188 +461,47 @@ impl HttpRequest {
         &self.inner.app_state
     }
 
-    /// Returns decoded request cookies using `cookie` v0.18.
-    ///
-    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
-    /// empty name (e.g., `document.cookie = "=value"`).
-    ///
-    /// # Security
-    ///
-    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
-    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
-    ///
-    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
-    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
-    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
-    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
-    ///
-    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
-    /// cookie prefixes or need exact raw cookie names.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
-        self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse_encoded)
+    /// Parses all Cookie headers and percent-decodes names and values.
+    /// Returns an error if any header is malformed.
+    /// Use [`cookies_raw()`](Self::cookies_raw) when matching browser-enforced cookie prefixes.
+    #[cfg(feature = "cookies")]
+    pub fn cookies(&self) -> Result<RequestCookies<'_>, Error> {
+        self.parse_cookies(&crate::cookie::PROCESSOR)
     }
 
-    /// Returns raw request cookies using `cookie` v0.18.
-    ///
-    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
-    /// percent-decoded.
-    ///
-    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
-    /// empty name (e.g., `document.cookie = "=value"`).
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookies_raw_0_18(
-        &self,
-    ) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
-        self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse)
+    /// Returns the first cookie with the given decoded name, or `None` on parse failure.
+    /// Use [`cookie_raw()`](Self::cookie_raw) for names with a `__Host-` or `__Secure-` prefix.
+    #[cfg(feature = "cookies")]
+    pub fn cookie(&self, name: &str) -> Option<RequestCookie<'_>> {
+        self.cookies().ok()?.get(name)
     }
 
-    /// Returns the named, decoded request cookie using `cookie` v0.18.
-    ///
-    /// Returns the first cookie whose decoded name equals `name`.
-    ///
-    /// # Security
-    ///
-    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
-    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
-    /// `name` and shadow the real cookie.
-    ///
-    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
-    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
-    /// for details.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
-        self.cookies_0_18()
-            .ok()?
-            .into_iter()
-            .find(|cookie| cookie.name() == name)
+    /// Parses all Cookie headers without percent-decoding.
+    /// Returns an error if any header is malformed.
+    #[cfg(feature = "cookies")]
+    pub fn cookies_raw(&self) -> Result<RequestCookies<'_>, Error> {
+        self.parse_cookies(&crate::cookie::RAW_PROCESSOR)
     }
 
-    /// Returns the named, raw request cookie using `cookie` v0.18.
-    ///
-    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
-    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
-        self.cookies_raw_0_18()
-            .ok()?
-            .into_iter()
-            .find(|cookie| cookie.name() == name)
+    /// Returns the first cookie with the given raw name, or `None` on parse failure.
+    #[cfg(feature = "cookies")]
+    pub fn cookie_raw(&self, name: &str) -> Option<RequestCookie<'_>> {
+        self.cookies_raw().ok()?.get(name)
     }
 
-    #[cfg(feature = "cookies-0_18")]
-    fn parse_cookies_0_18<'a>(
-        &'a self,
-        parse: impl Fn(&'a str) -> cookie_0_18::SplitCookies<'a>,
-    ) -> Result<Vec<cookie_0_18::Cookie<'a>>, cookie_0_18::ParseError> {
-        let mut cookies = Vec::new();
+    #[cfg(feature = "cookies")]
+    fn parse_cookies(&self, processor: &biscotti::Processor) -> Result<RequestCookies<'_>, Error> {
+        use crate::error::ErrorBadRequest;
+
+        let mut cookies = RequestCookies::new();
         for header in self.headers().get_all(actix_http::header::COOKIE) {
-            cookies.extend(parse(str::from_utf8(header.as_bytes())?).flatten());
+            let value = std::str::from_utf8(header.as_bytes()).map_err(ErrorBadRequest)?;
+            cookies
+                .extend_from_header(value, processor)
+                .map_err(ErrorBadRequest)?;
         }
+
         Ok(cookies)
-    }
-
-    /// Returns decoded request cookies.
-    ///
-    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
-    /// empty name (e.g., `document.cookie = "=value"`).
-    ///
-    /// # Security
-    ///
-    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
-    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
-    ///
-    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
-    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
-    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
-    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
-    ///
-    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
-    /// prefixes or need exact raw cookie names.
-    #[cfg(feature = "cookies")]
-    pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
-        use actix_http::header::COOKIE;
-
-        if self.extensions().get::<Cookies>().is_none() {
-            let mut cookies = Vec::new();
-            for hdr in self.headers().get_all(COOKIE) {
-                let s = str::from_utf8(hdr.as_bytes()).map_err(CookieParseError::from)?;
-                for cookie_str in s.split(';').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    if let Ok(cookie) = Cookie::parse_encoded(cookie_str) {
-                        cookies.push(cookie.into_owned());
-                    }
-                }
-            }
-            self.extensions_mut().insert(Cookies(cookies));
-        }
-
-        Ok(Ref::map(self.extensions(), |ext| {
-            &ext.get::<Cookies>().unwrap().0
-        }))
-    }
-
-    /// Returns raw request cookies.
-    ///
-    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
-    /// double-quotes from values), and they are not percent-decoded.
-    ///
-    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
-    /// empty name (e.g., `document.cookie = "=value"`).
-    #[cfg(feature = "cookies")]
-    pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
-        use actix_http::header::COOKIE;
-
-        if self.extensions().get::<RawCookies>().is_none() {
-            let mut cookies = Vec::new();
-            for hdr in self.headers().get_all(COOKIE) {
-                let s = str::from_utf8(hdr.as_bytes()).map_err(CookieParseError::from)?;
-                for cookie_str in s.split(';').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    if let Ok(cookie) = Cookie::parse(cookie_str) {
-                        cookies.push(cookie.into_owned());
-                    }
-                }
-            }
-            self.extensions_mut().insert(RawCookies(cookies));
-        }
-
-        Ok(Ref::map(self.extensions(), |ext| {
-            &ext.get::<RawCookies>().unwrap().0
-        }))
-    }
-
-    /// Returns the named, decoded request cookie.
-    ///
-    /// Returns the first cookie whose decoded name equals `name`.
-    ///
-    /// # Security
-    ///
-    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
-    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
-    /// `name` and shadow the real cookie.
-    ///
-    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
-    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
-    #[cfg(feature = "cookies")]
-    pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
-        if let Ok(cookies) = self.cookies() {
-            return cookies.iter().find(|cookie| cookie.name() == name).cloned();
-        }
-
-        None
-    }
-
-    /// Returns the named, raw request cookie.
-    ///
-    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
-    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
-    /// raw name equals `name`.
-    #[cfg(feature = "cookies")]
-    pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
-        if let Ok(cookies) = self.cookies_raw() {
-            return cookies.iter().find(|cookie| cookie.name() == name).cloned();
-        }
-
-        None
     }
 }
 
@@ -856,7 +708,7 @@ mod tests {
     #[cfg(feature = "cookies")]
     fn test_no_request_cookies() {
         let req = TestRequest::default().to_http_request();
-        assert!(req.cookies().unwrap().is_empty());
+        assert!(req.cookies().unwrap().get("session").is_none());
     }
 
     #[test]
@@ -868,11 +720,10 @@ mod tests {
             .to_http_request();
         {
             let cookies = req.cookies().unwrap();
-            assert_eq!(cookies.len(), 2);
-            assert_eq!(cookies[0].name(), "cookie1");
-            assert_eq!(cookies[0].value(), "value1");
-            assert_eq!(cookies[1].name(), "cookie2");
-            assert_eq!(cookies[1].value(), "value2");
+            assert_eq!(cookies.get("cookie1").unwrap().name(), "cookie1");
+            assert_eq!(cookies.get("cookie1").unwrap().value(), "value1");
+            assert_eq!(cookies.get("cookie2").unwrap().name(), "cookie2");
+            assert_eq!(cookies.get("cookie2").unwrap().value(), "value2");
         }
 
         let cookie = req.cookie("cookie1");
@@ -894,11 +745,10 @@ mod tests {
             .to_http_request();
         {
             let cookies = req.cookies_raw().unwrap();
-            assert_eq!(cookies.len(), 2);
-            assert_eq!(cookies[0].name(), "cookie1");
-            assert_eq!(cookies[0].value(), "hello%20world");
-            assert_eq!(cookies[1].name(), "cookie2");
-            assert_eq!(cookies[1].value(), "%db");
+            assert_eq!(cookies.get("cookie1").unwrap().name(), "cookie1");
+            assert_eq!(cookies.get("cookie1").unwrap().value(), "hello%20world");
+            assert_eq!(cookies.get("cookie2").unwrap().name(), "cookie2");
+            assert_eq!(cookies.get("cookie2").unwrap().value(), "%db");
         }
 
         let cookie = req.cookie_raw("cookie1");
@@ -915,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+    #[cfg(feature = "cookies")]
     fn test_request_cookie_name_collision() {
         let req = TestRequest::default()
             .append_header((
@@ -925,22 +775,10 @@ mod tests {
             .to_http_request();
 
         // Decoded lookup matches the look-alike first.
-        #[cfg(feature = "cookies")]
         assert_eq!(req.cookie("__Host-session").unwrap().value(), "planted");
-        #[cfg(feature = "cookies-0_18")]
-        assert_eq!(
-            req.cookie_0_18("__Host-session").unwrap().value(),
-            "planted"
-        );
 
         // Raw lookup matches only the literal name.
-        #[cfg(feature = "cookies")]
         assert_eq!(req.cookie_raw("__Host-session").unwrap().value(), "real");
-        #[cfg(feature = "cookies-0_18")]
-        assert_eq!(
-            req.cookie_raw_0_18("__Host-session").unwrap().value(),
-            "real"
-        );
     }
 
     #[test]
@@ -959,18 +797,11 @@ mod tests {
 
     #[test]
     #[cfg(feature = "cookies")]
-    fn test_empty_key() {
+    fn malformed_request_cookie_is_rejected() {
         let req = TestRequest::default()
             .append_header((header::COOKIE, "cookie1=value1; value2; cookie3=value3"))
             .to_http_request();
-        {
-            let cookies = req.cookies().unwrap();
-            assert_eq!(cookies.len(), 2);
-            assert_eq!(cookies[0].name(), "cookie1");
-            assert_eq!(cookies[0].value(), "value1");
-            assert_eq!(cookies[1].name(), "cookie3");
-            assert_eq!(cookies[1].value(), "value3");
-        }
+        assert!(req.cookies().is_err());
     }
 
     #[test]
