@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `http2-next` crate feature forwarding to `actix-http/http2-next`, allowing downstream applications to use `h2` 0.4 without `h2` 0.3 in `Cargo.lock`.
 - Outline cold error paths in `HttpResponse::from_error` and `HttpResponseBuilder` with `#[cold]` to reduce hot-path code size and response build latency.
 - Add `Route::app_data` to override application data for a single route.
 

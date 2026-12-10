@@ -4,7 +4,8 @@
 //!
 //! | Feature             | Functionality                               |
 //! | ------------------- | ------------------------------------------- |
-//! | `http2`             | HTTP/2 support via [h2].                    |
+//! | `http2`             | HTTP/2 support via [h2] 0.3.                |
+//! | `http2-next`        | HTTP/2 support via [h2] 0.4 (opaque errors).|
 //! | `openssl`           | TLS support via [OpenSSL].                  |
 //! | `rustls-0_20`       | TLS support via rustls 0.20.                |
 //! | `rustls-0_21`       | TLS support via rustls 0.21.                |
@@ -40,7 +41,7 @@ pub mod encoding;
 pub mod error;
 mod extensions;
 pub mod h1;
-#[cfg(feature = "http2")]
+#[cfg(any(feature = "http2", feature = "http2-next"))]
 pub mod h2;
 pub mod header;
 mod helpers;

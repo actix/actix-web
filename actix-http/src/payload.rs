@@ -17,7 +17,7 @@ pub type BoxedPayloadStream = Pin<Box<dyn Stream<Item = Result<Bytes, PayloadErr
 #[deprecated(since = "3.0.0", note = "Renamed to `BoxedPayloadStream`.")]
 pub type PayloadStream = BoxedPayloadStream;
 
-#[cfg(not(feature = "http2"))]
+#[cfg(not(any(feature = "http2", feature = "http2-next")))]
 pin_project! {
     /// A streaming payload.
     #[project = PayloadProj]
@@ -28,7 +28,7 @@ pin_project! {
     }
 }
 
-#[cfg(feature = "http2")]
+#[cfg(any(feature = "http2", feature = "http2-next"))]
 pin_project! {
     /// A streaming payload.
     #[project = PayloadProj]
@@ -41,7 +41,7 @@ pin_project! {
 }
 
 impl_more::impl_enum_from!(<S> in crate::h1::Payload => Payload<S>::H1 { payload });
-#[cfg(feature = "http2")]
+#[cfg(any(feature = "http2", feature = "http2-next"))]
 impl_more::impl_enum_from!(<S> in crate::h2::Payload => Payload<S>::H2 { payload });
 impl_more::impl_enum_from!(BoxedPayloadStream => Payload::Stream { payload });
 
@@ -91,7 +91,7 @@ where
             PayloadProj::None => Poll::Ready(None),
             PayloadProj::H1 { payload } => Pin::new(payload).poll_next(cx),
 
-            #[cfg(feature = "http2")]
+            #[cfg(any(feature = "http2", feature = "http2-next"))]
             PayloadProj::H2 { payload } => Pin::new(payload).poll_next(cx),
 
             PayloadProj::Stream { payload } => payload.poll_next(cx),

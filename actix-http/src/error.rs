@@ -248,6 +248,78 @@ impl From<ParseError> for Response<BoxBody> {
     }
 }
 
+/// Opaque HTTP/2 protocol error produced by the `http2-next` backend.
+#[cfg(feature = "http2-next")]
+pub struct Http2Error {
+    inner: h2_04::Error,
+}
+
+#[cfg(feature = "http2-next")]
+impl Http2Error {
+    #[cfg(any(not(feature = "http2"), test))]
+    pub(crate) fn new(inner: h2_04::Error) -> Self {
+        Self { inner }
+    }
+
+    /// Returns `true` if this error wraps an underlying I/O error.
+    pub fn is_io(&self) -> bool {
+        self.inner.is_io()
+    }
+
+    /// Returns a reference to the underlying I/O error, if present.
+    pub fn get_io(&self) -> Option<&io::Error> {
+        self.inner.get_io()
+    }
+
+    /// Returns `true` if this error resulted from a `GOAWAY` frame.
+    pub fn is_go_away(&self) -> bool {
+        self.inner.is_go_away()
+    }
+
+    /// Returns `true` if this error resulted from a `RST_STREAM` frame.
+    pub fn is_reset(&self) -> bool {
+        self.inner.is_reset()
+    }
+
+    /// Returns `true` if this error originated from the remote peer.
+    pub fn is_remote(&self) -> bool {
+        self.inner.is_remote()
+    }
+
+    /// Returns `true` if this error originated from the local HTTP/2 implementation.
+    pub fn is_library(&self) -> bool {
+        self.inner.is_library()
+    }
+
+    /// Returns the HTTP/2 error code if this error carries a reset or `GOAWAY` reason.
+    pub fn reason_code(&self) -> Option<u32> {
+        self.inner.reason().map(u32::from)
+    }
+}
+
+#[cfg(feature = "http2-next")]
+impl fmt::Debug for Http2Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Http2Error").field(&self.inner).finish()
+    }
+}
+
+#[cfg(feature = "http2-next")]
+impl fmt::Display for Http2Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.inner, f)
+    }
+}
+
+#[cfg(feature = "http2-next")]
+impl StdError for Http2Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.inner
+            .get_io()
+            .map(|err| err as &(dyn StdError + 'static))
+    }
+}
+
 /// A set of errors that can occur during payload parsing.
 #[derive(Debug, Display)]
 #[non_exhaustive]
@@ -273,6 +345,11 @@ pub enum PayloadError {
     #[display("{}", _0)]
     Http2Payload(::h2::Error),
 
+    /// HTTP/2 payload error from the `http2-next` backend.
+    #[cfg(feature = "http2-next")]
+    #[display("{}", _0)]
+    Http2(Http2Error),
+
     /// Generic I/O error.
     #[display("{}", _0)]
     Io(io::Error),
@@ -280,6 +357,8 @@ pub enum PayloadError {
 
 #[cfg(feature = "http2")]
 impl_more::impl_enum_from!(::h2::Error => PayloadError::Http2Payload);
+#[cfg(feature = "http2-next")]
+impl_more::impl_enum_from!(Http2Error => PayloadError::Http2);
 impl_more::impl_enum_from!(Option<io::Error> => PayloadError::Incomplete);
 
 impl std::error::Error for PayloadError {
@@ -292,6 +371,8 @@ impl std::error::Error for PayloadError {
             PayloadError::UnknownLength => None,
             #[cfg(feature = "http2")]
             PayloadError::Http2Payload(err) => Some(err),
+            #[cfg(feature = "http2-next")]
+            PayloadError::Http2(err) => Some(err),
             PayloadError::Io(err) => Some(err),
         }
     }
@@ -338,6 +419,11 @@ pub enum DispatchError {
     #[cfg(feature = "http2")]
     H2(h2::Error),
 
+    /// HTTP/2 error from the `http2-next` backend.
+    #[display("{}", _0)]
+    #[cfg(feature = "http2-next")]
+    Http2(Http2Error),
+
     /// The first request did not complete within the specified timeout.
     #[display("Request did not complete within the specified timeout")]
     SlowRequestTimeout,
@@ -365,6 +451,9 @@ impl StdError for DispatchError {
 
             #[cfg(feature = "http2")]
             DispatchError::H2(err) => Some(err),
+
+            #[cfg(feature = "http2-next")]
+            DispatchError::Http2(err) => Some(err),
 
             _ => None,
         }
@@ -478,5 +567,40 @@ mod tests {
         from!(httparse::Error::Token => ParseError::Header);
         from!(httparse::Error::TooManyHeaders => ParseError::TooLarge);
         from!(httparse::Error::Version => ParseError::Version);
+    }
+
+    #[cfg(feature = "http2-next")]
+    #[test]
+    fn test_http2_next_error_traits() {
+        use static_assertions::assert_impl_all;
+
+        assert_impl_all!(
+            Http2Error: Send,
+            Sync,
+            Unpin,
+            fmt::Debug,
+            fmt::Display,
+            StdError,
+        );
+
+        let h2_err: h2_04::Error = h2_04::Reason::CANCEL.into();
+        let err = Http2Error::new(h2_err);
+
+        assert!(!err.is_io());
+        assert!(err.get_io().is_none());
+        assert!(!err.is_remote());
+        assert_eq!(err.reason_code(), Some(u32::from(h2_04::Reason::CANCEL)));
+        assert!(err.source().is_none());
+        assert!(!err.to_string().is_empty());
+        assert!(format!("{err:?}").contains("Http2Error"));
+
+        let payload_err: PayloadError = err.into();
+        assert!(matches!(payload_err, PayloadError::Http2(_)));
+        assert!(payload_err.source().is_some());
+
+        let h2_err: h2_04::Error = h2_04::Reason::PROTOCOL_ERROR.into();
+        let dispatch_err: DispatchError = Http2Error::new(h2_err).into();
+        assert!(matches!(dispatch_err, DispatchError::Http2(_)));
+        assert!(dispatch_err.source().is_some());
     }
 }

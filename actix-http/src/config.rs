@@ -274,7 +274,7 @@ impl ServiceConfig {
         }
     }
 
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     pub(crate) fn request_head_timeout(&self) -> Duration {
         self.0.client_request_timeout
     }

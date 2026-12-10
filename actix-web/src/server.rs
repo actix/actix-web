@@ -86,7 +86,7 @@ where
     pub(super) factory: F,
     config: Arc<Mutex<Config>>,
     backlog: u32,
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     auto_h2c: bool,
     sockets: Vec<Socket>,
     builder: ServerBuilder,
@@ -136,7 +136,7 @@ where
                 tls_handshake_timeout: None,
             })),
             backlog: 1024,
-            #[cfg(feature = "http2")]
+            #[cfg(any(feature = "http2", feature = "http2-next"))]
             auto_h2c: true,
             sockets: Vec::new(),
             builder,
@@ -322,7 +322,7 @@ where
     /// worst-case memory usage per connection.
     ///
     /// The default value is 1MiB.
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     pub fn h2_initial_window_size(self, size: u32) -> Self {
         self.config.lock().unwrap().h2_initial_window_size = Some(size);
         self
@@ -334,7 +334,7 @@ where
     /// worst-case memory usage per connection.
     ///
     /// The default value is 2MiB.
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     pub fn h2_initial_connection_window_size(self, size: u32) -> Self {
         self.config
             .lock()
@@ -530,7 +530,7 @@ where
     /// This setting does not affect TLS listeners or explicit calls to
     /// [`bind_auto_h2c()`](Self::bind_auto_h2c()) and
     /// [`listen_auto_h2c()`](Self::listen_auto_h2c()).
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     pub fn auto_h2c(mut self, enabled: bool) -> Self {
         self.auto_h2c = enabled;
         self
@@ -540,7 +540,7 @@ where
     /// or HTTP/2 connections.
     ///
     /// See [`bind()`](Self::bind()) for more details on `addrs` argument.
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     #[deprecated(
         since = "4.19.0",
         note = "Automatic h2c detection is now enabled by default. Use `bind()` instead."
@@ -665,7 +665,7 @@ where
     /// With the `http2` feature, HTTP/2 cleartext detection is enabled by default.
     /// Call `.auto_h2c(false)` before this method to accept only HTTP/1.x.
     pub fn listen(mut self, lst: net::TcpListener) -> io::Result<Self> {
-        #[cfg(feature = "http2")]
+        #[cfg(any(feature = "http2", feature = "http2-next"))]
         if self.auto_h2c {
             return self.listen_auto_h2c_inner(lst);
         }
@@ -735,7 +735,7 @@ where
     }
 
     /// Binds to existing listener for accepting incoming plaintext HTTP/1.x or HTTP/2 connections.
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     #[deprecated(
         since = "4.19.0",
         note = "Automatic h2c detection is now enabled by default. Use `listen()` instead."
@@ -744,7 +744,7 @@ where
         self.listen_auto_h2c_inner(lst)
     }
 
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     fn listen_auto_h2c_inner(mut self, lst: net::TcpListener) -> io::Result<Self> {
         let cfg = Arc::clone(&self.config);
         let factory = self.factory.clone();
@@ -1464,7 +1464,7 @@ fn openssl_acceptor(mut builder: SslAcceptorBuilder) -> io::Result<SslAcceptor> 
     builder.set_alpn_select_callback(|_, protocols| {
         const H11: &[u8] = b"\x08http/1.1";
 
-        #[cfg(feature = "http2")]
+        #[cfg(any(feature = "http2", feature = "http2-next"))]
         {
             const H2: &[u8] = b"\x02h2";
 
@@ -1480,9 +1480,9 @@ fn openssl_acceptor(mut builder: SslAcceptorBuilder) -> io::Result<SslAcceptor> 
         }
     });
 
-    #[cfg(feature = "http2")]
+    #[cfg(any(feature = "http2", feature = "http2-next"))]
     let protos = b"\x08http/1.1\x02h2";
-    #[cfg(not(feature = "http2"))]
+    #[cfg(not(any(feature = "http2", feature = "http2-next")))]
     let protos = b"\x08http/1.1";
     builder.set_alpn_protos(protos)?;
 
