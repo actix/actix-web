@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ignore `Range` headers when serving zero-length files instead of underflowing on suffix ranges.
+
 ## 0.7.7
 
 - Add `HiddenFilesPolicy` enum.

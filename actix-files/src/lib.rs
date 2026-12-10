@@ -630,6 +630,74 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_named_file_empty_suffix_range_returns_ok() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for range in ["bytes=-1", "bytes=0-5,-1"] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "Range {range:?} on 0-byte file should return 200"
+            );
+            assert!(
+                !response.headers().contains_key(header::CONTENT_RANGE),
+                "Range {range:?} on 0-byte file should omit Content-Range"
+            );
+            assert_eq!(
+                body::MessageBody::size(response.body()),
+                body::BodySize::Sized(0),
+                "Range {range:?} on 0-byte file should report 0-byte body size"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} on 0-byte file should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_empty_unsatisfiable_range_is_ignored() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for range in ["bytes=0-0", "bytes=-0"] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "Range {range:?} on 0-byte file should return 200"
+            );
+            assert!(
+                !response.headers().contains_key(header::CONTENT_RANGE),
+                "Range {range:?} on 0-byte file should omit Content-Range"
+            );
+            assert_eq!(
+                body::MessageBody::size(response.body()),
+                body::BodySize::Sized(0),
+                "Range {range:?} on 0-byte file should report 0-byte body size"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} on 0-byte file should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_range_allows_list_whitespace() {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"0123456789").unwrap();
