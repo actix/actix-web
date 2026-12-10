@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.7
+
 - Add `HiddenFilesPolicy` enum.
 - Add `Files::hidden_files_policy()` method.
 - Add `PathBufWrap::{parse_path_with_policy, parse_req_path_with_policy, parse_unprocessed_req_with_policy}()` methods.
