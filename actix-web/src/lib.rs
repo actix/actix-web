@@ -65,7 +65,8 @@
 //! - `compress-brotli` - brotli content encoding compression support (enabled by default)
 //! - `compress-gzip` - gzip and deflate content encoding compression support (enabled by default)
 //! - `compress-zstd` - zstd content encoding compression support (enabled by default)
-//! - `http2` - HTTP/2 support (enabled by default)
+//! - `http2` - HTTP/2 support via `h2` 0.3 (enabled by default)
+//! - `http2-next` - HTTP/2 support via `h2` 0.4 without pulling `h2` 0.3 into `Cargo.lock`
 //! - `openssl` - HTTPS support via `openssl` crate
 //! - `rustls` - HTTPS support via `rustls` 0.20 crate
 //! - `rustls-0_21` - HTTPS support via `rustls` 0.21 crate

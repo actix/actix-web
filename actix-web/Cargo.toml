@@ -20,6 +20,7 @@ rust-version.workspace = true
 features = [
   "macros",
   "http2",
+  "http2-next",
   "openssl",
   "rustls-0_20",
   "rustls-0_21",
@@ -88,8 +89,11 @@ cookies-0_18 = ["dep:cookie_0_18"]
 # Secure & signed cookies
 secure-cookies = ["cookies", "cookie/secure", "cookie_0_18?/secure"]
 
-# HTTP/2 support (including h2c)
+# HTTP/2 support (including h2c) via h2 0.3
 http2 = ["actix-http/http2"]
+
+# HTTP/2 support (including h2c) via h2 0.4 without pulling h2 0.3 into Cargo.lock
+http2-next = ["actix-http/http2-next"]
 
 # WebSocket support
 ws = ["actix-http/ws"]

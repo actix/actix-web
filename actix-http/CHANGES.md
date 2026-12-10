@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `http2-next` crate feature using an independent `h2` 0.4 backend with opaque `error::Http2Error` variants (`PayloadError::Http2` and `DispatchError::Http2`), allowing downstream applications to omit `h2` 0.3 from `Cargo.lock`.
 - Outline cold allocation, error, and rare-protocol paths with `#[cold]` or `#[inline(never)]` across object pools, response builders, compression selection, and HTTP/1 encoding and dispatch.
 
 ## 3.22.5

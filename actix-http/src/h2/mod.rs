@@ -9,7 +9,11 @@ use std::{
 use actix_codec::{AsyncRead, AsyncWrite};
 use bytes::Bytes;
 use futures_core::{ready, Stream};
-use h2::{
+#[cfg(feature = "http2")]
+pub(crate) use h2 as h2_crate;
+#[cfg(all(feature = "http2-next", not(feature = "http2")))]
+pub(crate) use h2_04 as h2_crate;
+use h2_crate::{
     server::{Builder, Connection, Handshake},
     RecvStream,
 };
@@ -36,6 +40,26 @@ impl Payload {
     }
 }
 
+#[cfg(feature = "http2")]
+pub(crate) fn map_h2_payload_err(err: h2_crate::Error) -> PayloadError {
+    err.into()
+}
+
+#[cfg(all(feature = "http2-next", not(feature = "http2")))]
+pub(crate) fn map_h2_payload_err(err: h2_crate::Error) -> PayloadError {
+    crate::error::Http2Error::new(err).into()
+}
+
+#[cfg(feature = "http2")]
+pub(crate) fn map_h2_dispatch_err(err: h2_crate::Error) -> DispatchError {
+    err.into()
+}
+
+#[cfg(all(feature = "http2-next", not(feature = "http2")))]
+pub(crate) fn map_h2_dispatch_err(err: h2_crate::Error) -> DispatchError {
+    crate::error::Http2Error::new(err).into()
+}
+
 impl Stream for Payload {
     type Item = Result<Bytes, PayloadError>;
 
@@ -48,10 +72,10 @@ impl Stream for Payload {
 
                 match this.stream.flow_control().release_capacity(len) {
                     Ok(()) => Poll::Ready(Some(Ok(chunk))),
-                    Err(err) => Poll::Ready(Some(Err(err.into()))),
+                    Err(err) => Poll::Ready(Some(Err(map_h2_payload_err(err)))),
                 }
             }
-            Some(Err(err)) => Poll::Ready(Some(Err(err.into()))),
+            Some(Err(err)) => Poll::Ready(Some(Err(map_h2_payload_err(err)))),
             None => Poll::Ready(None),
         }
     }
@@ -88,7 +112,10 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
 
-        match Pin::new(&mut this.handshake).poll(cx)? {
+        match Pin::new(&mut this.handshake)
+            .poll(cx)
+            .map_err(map_h2_dispatch_err)?
+        {
             // Keep the original deadline until the dispatcher receives the first request head.
             Poll::Ready(conn) => Poll::Ready(Ok((conn, this.timer.take()))),
             Poll::Pending => match this.timer.as_mut() {

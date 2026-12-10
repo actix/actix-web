@@ -19,6 +19,7 @@ rust-version.workspace = true
 [package.metadata.docs.rs]
 features = [
   "http2",
+  "http2-next",
   "ws",
   "openssl",
   "rustls-0_20",
@@ -54,8 +55,11 @@ allowed_external_types = [
 [features]
 default = []
 
-# HTTP/2 protocol support
+# HTTP/2 protocol support (h2 0.3)
 http2 = ["dep:h2", "tokio-util/time"]
+
+# HTTP/2 protocol support (h2 0.4) without pulling h2 0.3 into Cargo.lock
+http2-next = ["dep:h2_04", "dep:http_1", "tokio-util/time"]
 
 # WebSocket protocol implementation
 ws = ["dep:local-channel", "dep:base64", "dep:rand", "dep:sha1"]
@@ -120,6 +124,10 @@ tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 
 # http2
 h2 = { version = "0.3.27", optional = true }
+
+# http2-next
+h2_04 = { package = "h2", version = "0.4.21", optional = true }
+http_1 = { package = "http", version = "1.5", optional = true }
 
 # websockets
 base64 = { version = "0.23", optional = true }
