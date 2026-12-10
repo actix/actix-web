@@ -946,6 +946,15 @@ where
         Ok(Some(PollResponse::DrainWriteBuf))
     }
 
+    /// Polls the active `Expect: 100-continue` service future and advances dispatcher state.
+    ///
+    /// # Return values
+    ///
+    /// - `Ok(None)`: The expect service completed and transitioned state (to `State::ServiceCall`
+    ///   after writing `100 Continue`, or to `State::SendErrorPayload` / `State::None` on error);
+    ///   the caller must continue the response loop to poll the new state.
+    /// - `Ok(Some(PollResponse::DoNothing))`: The expect service returned `Poll::Pending`.
+    /// - `Err(err)`: Encoding the error response head failed.
     #[cold]
     fn poll_expect_call(
         mut self: Pin<&mut Self>,
