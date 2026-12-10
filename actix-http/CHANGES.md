@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` as soon as the frame header is parsed, instead of buffering the payload until the whole frame has arrived. The remaining payload bytes of a rejected frame are skipped as they arrive.
 - Fix a panic when decoding HTTP/1 requests and responses with oversized header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
 
 ## 3.23.0

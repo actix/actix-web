@@ -1,5 +1,5 @@
 use bitflags::bitflags;
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf as _, Bytes, BytesMut};
 use bytestring::ByteString;
 use tokio_util::codec::{Decoder, Encoder};
 
@@ -70,6 +70,8 @@ pub enum Item {
 pub struct Codec {
     flags: Flags,
     max_size: usize,
+    /// Payload bytes of a rejected oversized frame still to be skipped.
+    discard: usize,
 }
 
 bitflags! {
@@ -90,6 +92,7 @@ impl Codec {
         Codec {
             max_size: DEFAULT_MAX_FRAME_SIZE,
             flags: Flags::SERVER,
+            discard: 0,
         }
     }
 
@@ -222,8 +225,21 @@ impl Decoder for Codec {
     type Error = ProtocolError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        let Some((finished, opcode, payload)) =
-            Parser::parse(src, self.flags.contains(Flags::SERVER), self.max_size)?
+        if self.discard > 0 {
+            let n = self.discard.min(src.len());
+            src.advance(n);
+            self.discard -= n;
+            if self.discard > 0 {
+                return Ok(None);
+            }
+        }
+
+        let Some((finished, opcode, payload)) = Parser::parse_bounded(
+            src,
+            self.flags.contains(Flags::SERVER),
+            self.max_size,
+            &mut self.discard,
+        )?
         else {
             return Ok(None);
         };
@@ -312,5 +328,36 @@ impl Decoder for Codec {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_frame_rejected_on_header_and_stream_recovers() {
+        let mut codec = Codec::new().max_size(4).client_mode();
+        // header of a binary frame announcing 1000 bytes, then only 10 payload bytes
+        let mut buf = BytesMut::from(&[0x82u8, 126, 0x03, 0xE8][..]);
+        buf.extend_from_slice(&[0u8; 10]);
+        assert!(matches!(
+            codec.decode(&mut buf),
+            Err(ProtocolError::Overflow)
+        ));
+        assert!(buf.is_empty(), "buffered payload must be dropped");
+
+        // rest of the oversized payload arrives in pieces and is skipped, never buffered
+        for _ in 0..9 {
+            buf.extend_from_slice(&[0u8; 110]);
+            assert!(codec.decode(&mut buf).unwrap().is_none());
+            assert!(buf.is_empty());
+        }
+        // all 1000 payload bytes are skipped (10 + 9 * 110); the next frame parses normally
+        buf.extend_from_slice(&[0x82u8, 2, b'o', b'k']);
+        assert_eq!(
+            codec.decode(&mut buf).unwrap(),
+            Some(Frame::Binary("ok".into()))
+        );
     }
 }

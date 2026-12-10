@@ -147,6 +147,28 @@ impl Parser {
         Ok(Some((idx, finished, opcode, length, mask)))
     }
 
+    /// Like [`Parser::parse`], but rejects an oversized frame as soon as its header is known.
+    ///
+    /// The payload bytes already buffered are dropped and `discard` is set to the number of
+    /// payload bytes still to come, which the caller must skip before parsing the next frame.
+    pub(crate) fn parse_bounded(
+        src: &mut BytesMut,
+        server: bool,
+        max_size: usize,
+        discard: &mut usize,
+    ) -> Result<Option<(bool, OpCode, Option<BytesMut>)>, ProtocolError> {
+        if let Some((idx, _, _, length, _)) = Parser::parse_metadata(src, server)? {
+            if length > max_size && src.len() < idx.saturating_add(length) {
+                let buffered = src.len() - idx;
+                src.clear();
+                *discard = length - buffered;
+                return Err(ProtocolError::Overflow);
+            }
+        }
+
+        Parser::parse(src, server, max_size)
+    }
+
     /// Parse the input stream into a frame.
     pub fn parse(
         src: &mut BytesMut,
