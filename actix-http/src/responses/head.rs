@@ -176,6 +176,13 @@ impl BoxedResponsePool {
     /// Get message from the pool.
     #[inline]
     fn get_message(&self, status: StatusCode) -> BoxedResponseHead {
+        #[cold]
+        fn alloc_message(status: StatusCode) -> BoxedResponseHead {
+            BoxedResponseHead {
+                head: Some(Box::new(ResponseHead::new(status))),
+            }
+        }
+
         if let Some(mut head) = self.0.borrow_mut().pop() {
             head.reason = None;
             head.status = status;
@@ -183,14 +190,7 @@ impl BoxedResponsePool {
             head.flags = Flags::empty();
             BoxedResponseHead { head: Some(head) }
         } else {
-            Self::alloc_message(status)
-        }
-    }
-
-    #[cold]
-    fn alloc_message(status: StatusCode) -> BoxedResponseHead {
-        BoxedResponseHead {
-            head: Some(Box::new(ResponseHead::new(status))),
+            alloc_message(status)
         }
     }
 

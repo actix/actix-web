@@ -121,6 +121,54 @@ pub(crate) trait MessageType: Sized {
         let has_upgrade = self.status().is_some() && self.headers().contains_key(UPGRADE);
 
         if conn_type != ConnectionType::KeepAlive || has_upgrade || version < Version::HTTP_11 {
+            #[inline(never)]
+            fn write_connection_header(
+                dst: &mut BytesMut,
+                version: Version,
+                conn_type: ConnectionType,
+                has_upgrade: bool,
+                camel_case: bool,
+            ) {
+                match (conn_type, has_upgrade) {
+                    (ConnectionType::Close, true) if version >= Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: close, upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: close, upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::KeepAlive, true) if version < Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: keep-alive, upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: keep-alive, upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::Upgrade, _) | (_, true) => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: Upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::KeepAlive, false) if version < Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: keep-alive\r\n")
+                        } else {
+                            dst.put_slice(b"connection: keep-alive\r\n")
+                        }
+                    }
+                    (ConnectionType::Close, false) if version >= Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: close\r\n")
+                        } else {
+                            dst.put_slice(b"connection: close\r\n")
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             write_connection_header(dst, version, conn_type, has_upgrade, camel_case);
         }
 
@@ -155,6 +203,24 @@ pub(crate) trait MessageType: Sized {
                 let len = k_len + v_len + HEADER_DELIMITER_LEN;
 
                 if len > remaining {
+                    /// # Safety
+                    /// Callers must ensure that all `pos` bytes written to `dst` since the last
+                    /// cursor update are initialized.
+                    #[cold]
+                    unsafe fn grow_header_buf(
+                        dst: &mut BytesMut,
+                        pos: usize,
+                        len: usize,
+                    ) -> (*mut u8, usize) {
+                        dst.advance_mut(pos);
+                        dst.reserve(len * 2);
+
+                        let remaining = dst.capacity() - dst.len();
+                        let buf = dst.chunk_mut().as_mut_ptr();
+
+                        (buf, remaining)
+                    }
+
                     // SAFETY: all the bytes written up to position "pos" are initialized
                     // the written byte count and pointer advancement are kept in sync
                     (buf, remaining) = unsafe { grow_header_buf(dst, pos, len) };
@@ -489,68 +555,6 @@ impl TransferEncoding {
             }
         }
     }
-}
-
-#[inline(never)]
-fn write_connection_header(
-    dst: &mut BytesMut,
-    version: Version,
-    conn_type: ConnectionType,
-    has_upgrade: bool,
-    camel_case: bool,
-) {
-    match (conn_type, has_upgrade) {
-        (ConnectionType::Close, true) if version >= Version::HTTP_11 => {
-            if camel_case {
-                dst.put_slice(b"Connection: close, upgrade\r\n")
-            } else {
-                dst.put_slice(b"connection: close, upgrade\r\n")
-            }
-        }
-        (ConnectionType::KeepAlive, true) if version < Version::HTTP_11 => {
-            if camel_case {
-                dst.put_slice(b"Connection: keep-alive, upgrade\r\n")
-            } else {
-                dst.put_slice(b"connection: keep-alive, upgrade\r\n")
-            }
-        }
-        (ConnectionType::Upgrade, _) | (_, true) => {
-            if camel_case {
-                dst.put_slice(b"Connection: Upgrade\r\n")
-            } else {
-                dst.put_slice(b"connection: upgrade\r\n")
-            }
-        }
-        (ConnectionType::KeepAlive, false) if version < Version::HTTP_11 => {
-            if camel_case {
-                dst.put_slice(b"Connection: keep-alive\r\n")
-            } else {
-                dst.put_slice(b"connection: keep-alive\r\n")
-            }
-        }
-        (ConnectionType::Close, false) if version >= Version::HTTP_11 => {
-            if camel_case {
-                dst.put_slice(b"Connection: close\r\n")
-            } else {
-                dst.put_slice(b"connection: close\r\n")
-            }
-        }
-        _ => {}
-    }
-}
-
-/// # Safety
-/// Callers must ensure that all `pos` bytes written to `dst` since the last cursor update are
-/// initialized.
-#[cold]
-unsafe fn grow_header_buf(dst: &mut BytesMut, pos: usize, len: usize) -> (*mut u8, usize) {
-    dst.advance_mut(pos);
-    dst.reserve(len * 2);
-
-    let remaining = dst.capacity() - dst.len();
-    let buf = dst.chunk_mut().as_mut_ptr();
-
-    (buf, remaining)
 }
 
 /// # Safety
