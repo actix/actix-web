@@ -8,11 +8,11 @@ use std::{
 use actix_utils::future::{ready, Ready};
 use actix_web::{dev::Payload, FromRequest, HttpRequest};
 
-use crate::error::UriSegmentError;
+use crate::{error::UriSegmentError, HiddenFilesPolicy};
 
-/// Secure Path Traversal Guard
+/// Secure path traversal guard.
 ///
-/// This struct parses a request-uri [`PathBuf`](std::path::PathBuf)
+/// This struct parses a request-uri [`PathBuf`](std::path::PathBuf).
 #[derive(Debug, PartialEq, Eq)]
 pub struct PathBufWrap(PathBuf);
 
@@ -45,6 +45,18 @@ impl PathBufWrap {
         Self::parse_path(req.match_info().unprocessed(), hidden_files)
     }
 
+    /// Parse a safe path from the unprocessed tail of a supplied
+    /// [`HttpRequest`](actix_web::HttpRequest) using the given [`HiddenFilesPolicy`].
+    ///
+    /// Path traversal is guarded by this method.
+    #[inline]
+    pub fn parse_unprocessed_req_with_policy(
+        req: &HttpRequest,
+        policy: HiddenFilesPolicy,
+    ) -> Result<Self, UriSegmentError> {
+        Self::parse_path_with_policy(req.match_info().unprocessed(), policy)
+    }
+
     /// Parse a safe path from the full request path of a supplied
     /// [`HttpRequest`](actix_web::HttpRequest), given the choice of allowing hidden files to be
     /// considered valid segments.
@@ -58,10 +70,38 @@ impl PathBufWrap {
         Self::parse_path(req.path(), hidden_files)
     }
 
+    /// Parse a safe path from the full request path of a supplied
+    /// [`HttpRequest`](actix_web::HttpRequest) using the given [`HiddenFilesPolicy`].
+    ///
+    /// Path traversal is guarded by this method.
+    #[inline]
+    pub fn parse_req_path_with_policy(
+        req: &HttpRequest,
+        policy: HiddenFilesPolicy,
+    ) -> Result<Self, UriSegmentError> {
+        Self::parse_path_with_policy(req.path(), policy)
+    }
+
     /// Parse a path, giving the choice of allowing hidden files to be considered valid segments.
     ///
     /// Path traversal is guarded by this method.
     pub fn parse_path(path: &str, hidden_files: bool) -> Result<Self, UriSegmentError> {
+        let policy = if hidden_files {
+            HiddenFilesPolicy::AllowAll
+        } else {
+            HiddenFilesPolicy::Deny
+        };
+
+        Self::parse_path_with_policy(path, policy)
+    }
+
+    /// Parse a path using the given [`HiddenFilesPolicy`].
+    ///
+    /// Path traversal is guarded by this method.
+    pub fn parse_path_with_policy(
+        path: &str,
+        policy: HiddenFilesPolicy,
+    ) -> Result<Self, UriSegmentError> {
         let mut buf = PathBuf::new();
 
         // equivalent to `path.split('/').count()`
@@ -86,7 +126,7 @@ impl PathBufWrap {
             } else if segment == ".." {
                 segment_count -= 1;
                 buf.pop();
-            } else if !hidden_files && segment.starts_with('.') {
+            } else if !policy.allows_segment(segment, buf.as_os_str().is_empty()) {
                 return Err(UriSegmentError::BadStart('.'));
             } else if segment.starts_with('*') {
                 return Err(UriSegmentError::BadStart('*'));
@@ -184,6 +224,52 @@ mod tests {
         assert_eq!(
             PathBufWrap::parse_path("/test/./file.txt", true).map(|t| t.0),
             Err(UriSegmentError::BadStart('.'))
+        );
+    }
+
+    #[test]
+    fn test_parse_path_with_policy() {
+        let policy = HiddenFilesPolicy::AllowWellKnown;
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/.well-known/acme-challenge/token", policy)
+                .unwrap()
+                .0,
+            PathBuf::from_iter(vec![".well-known", "acme-challenge", "token"])
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/sub/../.well-known/security.txt", policy)
+                .unwrap()
+                .0,
+            PathBuf::from_iter(vec![".well-known", "security.txt"])
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/.well-known/.secret", policy),
+            Err(UriSegmentError::BadStart('.'))
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/sub/.well-known/token", policy),
+            Err(UriSegmentError::BadStart('.'))
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/.env", policy),
+            Err(UriSegmentError::BadStart('.'))
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/.well-known/token", HiddenFilesPolicy::Deny),
+            Err(UriSegmentError::BadStart('.'))
+        );
+
+        assert_eq!(
+            PathBufWrap::parse_path_with_policy("/.env", HiddenFilesPolicy::AllowAll)
+                .unwrap()
+                .0,
+            PathBuf::from_iter(vec![".env"])
         );
     }
 

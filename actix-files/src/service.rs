@@ -15,8 +15,8 @@ use actix_web::{
 use futures_core::future::LocalBoxFuture;
 
 use crate::{
-    named, Directory, DirectoryRenderer, FilesError, HttpService, MimeOverride, NamedFile,
-    PathBufWrap, PathFilter,
+    named, Directory, DirectoryRenderer, FilesError, HiddenFilesPolicy, HttpService, MimeOverride,
+    NamedFile, PathBufWrap, PathFilter,
 };
 
 /// Assembled file serving service.
@@ -73,7 +73,7 @@ pub struct FilesServiceInner {
     pub(crate) file_flags: named::Flags,
     pub(crate) guards: Option<Rc<dyn Guard>>,
     pub(crate) follow_symlinks: bool,
-    pub(crate) hidden_files: bool,
+    pub(crate) hidden_files: HiddenFilesPolicy,
     pub(crate) try_compressed: bool,
     pub(crate) size_threshold: u64,
     pub(crate) with_permanent_redirect: bool,
@@ -127,28 +127,19 @@ impl FilesService {
 
     /// Resolves a path and applies the hidden-file policy to the resolved names.
     ///
-    /// `directory` must be the canonical path of the configured serving root. When hidden files
-    /// are disabled, checks components below that root for a leading dot. If the resolved path
-    /// is outside the root, checks all of its components instead.
+    /// `directory` must be the canonical path of the configured serving root. Components below
+    /// that root are validated against [`HiddenFilesPolicy`]. If the resolved path is outside the
+    /// root, all of its components are checked unless [`HiddenFilesPolicy::AllowAll`] is set.
     ///
     /// Returns [`io::ErrorKind::NotFound`] for a disallowed hidden path, or an error from
-    /// [`Path::canonicalize`] if the path cannot be resolved.
+    /// [`Path::canonicalize()`] if the path cannot be resolved.
     fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
         self.check_symlinks(directory, path)?;
 
         let resolved = path.canonicalize()?;
 
-        if !self.hidden_files {
-            let relative = resolved.strip_prefix(directory).unwrap_or(&resolved);
-
-            if relative.components().any(|component| {
-                matches!(
-                    component,
-                    std::path::Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")
-                )
-            }) {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "hidden file"));
-            }
+        if !self.hidden_files.allows_resolved_path(directory, &resolved) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "hidden file"));
         }
 
         Ok(resolved)
@@ -247,11 +238,13 @@ impl Service<ServiceRequest> for FilesService {
                 ));
             }
 
-            let path_on_disk =
-                match PathBufWrap::parse_path(req.match_info().unprocessed(), this.hidden_files) {
-                    Ok(item) => item,
-                    Err(err) => return Ok(req.error_response(err)),
-                };
+            let path_on_disk = match PathBufWrap::parse_path_with_policy(
+                req.match_info().unprocessed(),
+                this.hidden_files,
+            ) {
+                Ok(item) => item,
+                Err(err) => return Ok(req.error_response(err)),
+            };
 
             if let Some(filter) = &this.path_filter {
                 if !filter(path_on_disk.as_ref(), req.head()) {
@@ -545,7 +538,7 @@ mod tests {
                 .try_compressed();
 
             if allow_hidden {
-                files = files.use_hidden_files();
+                files = files.hidden_files_policy(HiddenFilesPolicy::AllowAll);
             }
 
             let app = test::init_service(App::new().service(files)).await;
