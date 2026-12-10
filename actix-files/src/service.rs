@@ -475,7 +475,7 @@ mod tests {
         test, App,
     };
 
-    use crate::Files;
+    use crate::{Files, HiddenFilesPolicy};
 
     fn short_name(path: &Path) -> String {
         let output = Command::new("cmd")
