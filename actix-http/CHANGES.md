@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Outline cold allocation, error, and rare-protocol paths with `#[cold]` or `#[inline(never)]` across object pools, response builders, compression selection, and HTTP/1 encoding and dispatch.
+
 ## 3.22.5
 
 - Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
