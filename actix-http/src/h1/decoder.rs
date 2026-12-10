@@ -284,18 +284,19 @@ impl MessageType for Request {
 
                     let uri = Uri::try_from(target)?;
 
-                    // Reject userinfo in the request-target authority. A userinfo
-                    // subcomponent is not part of any request-target form an origin
-                    // server accepts (RFC 9112 §3.2) and would otherwise leak into
-                    // `ConnectionInfo::host()` through the raw authority string.
-                    // Note: '@' is legal in path/query, so this must be checked on
-                    // the parsed authority, not on the wire form.
+                    // Reject userinfo in the request-target authority. Senders must not
+                    // include userinfo in http/https request targets (RFC 9110 §4.2.4),
+                    // and authority-form (CONNECT) forbids it syntactically (RFC 9112 §3.2.3).
+                    // Rejecting it here prevents userinfo from reaching downstream callers
+                    // through `Uri::authority()`. Check the parsed authority rather than
+                    // the wire target because '@' is valid in path and query components.
                     if uri
                         .authority()
                         .is_some_and(|authority| authority.as_str().contains('@'))
                     {
                         return Err(ParseError::RequestTarget);
                     }
+
                     let version = if req.version.unwrap() == 1 {
                         Version::HTTP_11
                     } else {
@@ -1463,30 +1464,41 @@ mod tests {
     #[test]
     fn reject_request_target_userinfo() {
         for target in [
+            "http://@example.com/",
             "http://user@example.com/",
             "http://user:pass@example.com/",
             "http://user@example.com:80/",
         ] {
-            let req = format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n");
-            expect_parse_err!(&mut BytesMut::from(req.as_str()));
+            let mut req = BytesMut::from(
+                format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n").as_str(),
+            );
+            let err = MessageDecoder::<Request>::default()
+                .decode(&mut req)
+                .unwrap_err();
+            assert!(matches!(err, ParseError::RequestTarget));
         }
 
         // Userinfo is not allowed in authority-form either (CONNECT).
-        let mut req = BytesMut::from(
-            "CONNECT user@example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
-        );
-        expect_parse_err!(&mut req);
+        for target in ["@example.com:443", "user@example.com:443"] {
+            let mut req = BytesMut::from(
+                format!("CONNECT {target} HTTP/1.1\r\nHost: example.com:443\r\n\r\n").as_str(),
+            );
+            let err = MessageDecoder::<Request>::default()
+                .decode(&mut req)
+                .unwrap_err();
+            assert!(matches!(err, ParseError::RequestTarget));
+        }
 
-        // '@' stays legal in path and query: only the authority is checked.
-        for target in ["/user@example.com", "/path?x=user@example.com"] {
+        // '@' stays valid in path and query: only the authority is checked.
+        for target in [
+            "/user@example.com",
+            "/path?x=user@example.com",
+            "http://example.com/",
+            "http://example.com/user@host?x=a@b",
+        ] {
             let req = format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n");
             parse_ready!(&mut BytesMut::from(req.as_str()));
         }
-
-        // Absolute-form without userinfo still parses.
-        let mut req =
-            BytesMut::from("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
-        parse_ready!(&mut req);
     }
 
     #[test]
