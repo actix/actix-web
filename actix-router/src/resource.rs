@@ -1,9 +1,11 @@
 use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
+    fmt,
     hash::{BuildHasher, Hash, Hasher},
     mem,
-    sync::{Mutex, OnceLock},
+    ops::Deref,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use tracing::error;
@@ -244,10 +246,10 @@ enum PatternType {
     Static(String),
 
     /// Single regular expression and list of dynamic segment names.
-    Dynamic(Regex, Vec<&'static str>),
+    Dynamic(Regex, Names),
 
     /// Regular expression set and list of component expressions plus dynamic segment names.
-    DynamicSet(RegexSet, Vec<(Regex, Vec<&'static str>)>),
+    DynamicSet(RegexSet, Vec<(Regex, Names)>),
 }
 
 impl ResourceDef {
@@ -1068,21 +1070,43 @@ impl ResourceDef {
     }
 }
 
-/// A compiled pattern regex and the names of its capture groups.
-type CompiledPattern = (Regex, Vec<&'static str>);
+/// A pattern's compiled regex and the names of its capture groups.
+struct Compiled {
+    regex: Regex,
+    names: Vec<&'static str>,
+}
 
-/// Compiles a pattern's regex once per process and hands out clones, which share the compiled
-/// program, since every worker builds the same routing table.
-fn compile(re: &str, pattern: &str) -> CompiledPattern {
-    static COMPILED: OnceLock<Mutex<HashMap<String, CompiledPattern>>> = OnceLock::new();
+/// Names of a dynamic pattern's capture groups. While any definition holds them, new definitions
+/// of the same pattern reuse its compiled regex.
+#[derive(Clone)]
+struct Names(Arc<Compiled>);
+
+impl Deref for Names {
+    type Target = [&'static str];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.names
+    }
+}
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0.names, f)
+    }
+}
+
+/// Compiles a pattern's regex once while any definition uses it and hands out clones, which share
+/// the compiled program, since every worker builds the same routing table.
+fn compile(re: &str, pattern: &str) -> (Regex, Names) {
+    static COMPILED: OnceLock<Mutex<HashMap<String, Weak<Compiled>>>> = OnceLock::new();
 
     let mut compiled = COMPILED
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    if let Some(found) = compiled.get(re) {
-        return found.clone();
+    if let Some(found) = compiled.get(re).and_then(Weak::upgrade) {
+        return (found.regex.clone(), Names(found));
     }
 
     let regex = match Regex::new(re) {
@@ -1090,14 +1114,24 @@ fn compile(re: &str, pattern: &str) -> CompiledPattern {
         Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
     };
 
-    // `Box::leak(Box::new(name))` is an intentional memory leak, once per distinct pattern.
-    let names: Vec<&'static str> = regex
+    // `Box::leak(Box::new(name))` is an intentional memory leak, once per compiled pattern.
+    let names = regex
         .capture_names()
         .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
         .collect();
 
-    compiled.insert(re.to_owned(), (regex.clone(), names.clone()));
-    (regex, names)
+    // drop entries for patterns no definition uses, whenever the map's size reaches a power of two
+    if compiled.len().is_power_of_two() {
+        compiled.retain(|_, entry| entry.strong_count() > 0);
+    }
+
+    let found = Arc::new(Compiled {
+        regex: regex.clone(),
+        names,
+    });
+    compiled.insert(re.to_owned(), Arc::downgrade(&found));
+
+    (regex, Names(found))
 }
 
 impl Eq for ResourceDef {}
@@ -1341,16 +1375,30 @@ mod tests {
             panic!("both definitions should be dynamic");
         };
 
-        assert_eq!(first_names, &["id", "name"]);
-        assert!(first_names
-            .iter()
-            .zip(second_names)
-            .all(|(first, second)| std::ptr::eq(*first, *second)));
+        assert_eq!(first_names[..], ["id", "name"]);
+        assert!(Arc::ptr_eq(&first_names.0, &second_names.0));
 
         let mut path = Path::new("/shared/7/ann");
         assert!(second.capture_match_info(&mut path));
         assert_eq!(path.get("id").unwrap(), "7");
         assert_eq!(path.get("name").unwrap(), "ann");
+    }
+
+    #[test]
+    fn unused_pattern_releases_compiled_regex() {
+        let def = ResourceDef::new("/released/{id}");
+        let PatternType::Dynamic(_, names) = &def.pat_type else {
+            panic!("definition should be dynamic");
+        };
+        let compiled = Arc::downgrade(&names.0);
+
+        drop(def);
+        assert!(compiled.upgrade().is_none());
+
+        let def = ResourceDef::new("/released/{id}");
+        let mut path = Path::new("/released/7");
+        assert!(def.capture_match_info(&mut path));
+        assert_eq!(path.get("id").unwrap(), "7");
     }
 
     #[allow(clippy::cognitive_complexity)]
