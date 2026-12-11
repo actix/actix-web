@@ -5,6 +5,14 @@ name: Lint
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Saves the clippy dependency cache on main, where every pull request can
+  # restore it. Caches saved by pull_request runs are visible only to that PR.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - .github/workflows/lint.yml
 
 permissions:
   contents: read
@@ -16,6 +24,7 @@ concurrency:
 jobs:
   zizmor:
     name: zizmor
+    if: github.event_name == 'pull_request'
     permissions:
       actions: read
       contents: read
@@ -41,6 +50,7 @@ jobs:
 
   deny:
     name: deny
+    if: github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2404
 
     steps:
@@ -52,6 +62,7 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2.1.5
 
   fmt:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-slim
     steps:
       - uses: useblacksmith/checkout@v1.8.3
@@ -84,6 +95,7 @@ jobs:
           components: clippy
 
       - name: Check with Clippy
+        if: github.event_name == 'pull_request'
         uses: giraffate/clippy-action@v1.0.1
         with:
           reporter: github-pr-check
@@ -92,7 +104,14 @@ jobs:
             --workspace --all-features --tests --examples --bins --
             -A unknown_lints -D clippy::todo -D clippy::dbg_macro
 
+      - name: Check with Clippy
+        if: github.event_name != 'pull_request'
+        run: >-
+          cargo clippy --workspace --all-features --tests --examples --bins --
+          -A unknown_lints -D clippy::todo -D clippy::dbg_macro
+
   lint-docs:
+    if: github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: useblacksmith/checkout@v1.8.3
