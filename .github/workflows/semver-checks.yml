@@ -5,6 +5,14 @@ name: Semver Checks
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Saves the semver-checks dependency cache on main, where every pull request
+  # can restore it. Caches saved by pull_request runs are visible only to that PR.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - .github/workflows/semver-checks.yml
 
 jobs:
   semver-checks:
@@ -29,7 +37,11 @@ jobs:
 
       - name: Run cargo semver-checks
         id: semver
+        # On main this run only refreshes the cache; a report there fails nothing.
+        continue-on-error: ${{ github.event_name == 'push' }}
         shell: bash
+        env:
+          BASELINE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -o pipefail
 
@@ -38,7 +50,7 @@ jobs:
           if cargo semver-checks \
               --workspace \
               --release-type=patch \
-              --baseline-rev "${{ github.event.pull_request.base.sha }}" \
+              --baseline-rev "$BASELINE_REV" \
               2>&1 | tee "$output_file"; then
             status=0
           else
@@ -69,8 +81,8 @@ jobs:
         if: always() && steps.semver.outcome != 'skipped'
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SEMVER_TYPE: ${{ steps.semver.outputs.semver_type }}
           STATUS: ${{ steps.semver.outputs.exit_code }}
           SUMMARY_FILE: ${{ steps.semver.outputs.output_file }}
