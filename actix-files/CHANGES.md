@@ -2,9 +2,19 @@
 
 ## Unreleased
 
-- Return 404 on all platforms for symlinks that resolve to hidden files or directories unless `Files::use_hidden_files()` is enabled.
-- Add `Files::follow_symlinks(false)` to disable serving files through symbolic links.
-- Include file-serving settings in the `Debug` output of `FilesService`.
+## 0.7.7
+
+- Add `HiddenFilesPolicy` enum.
+- Add `Files::hidden_files_policy()` method.
+- Add `PathBufWrap::{parse_path_with_policy, parse_req_path_with_policy, parse_unprocessed_req_with_policy}()` methods.
+- Change default `Files` hidden-file policy to `HiddenFilesPolicy::AllowWellKnown`, allowing only a top-level, hidden `.well-known` directory (RFC 8615).
+- Deprecate `Files::use_hidden_files()` in favor of `Files::hidden_files_policy(HiddenFilesPolicy::AllowAll)`.
+- Deprecate `PathBufWrap::parse_path()` in favor of `PathBufWrap::parse_path_with_policy()`.
+
+## 0.7.6
+
+- Add `Files::follow_symlinks(bool)` method to disable serving files through symbolic links.
+- Return 404 on all platforms when symlinks resolve to hidden files unless set up with `Files::use_hidden_files()`.
 
 ## 0.7.5
 

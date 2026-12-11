@@ -31,6 +31,7 @@ mod directory;
 mod encoding;
 mod error;
 mod files;
+mod hidden_files;
 mod named;
 mod path_buf;
 mod range;
@@ -41,6 +42,7 @@ pub use self::{
     directory::Directory,
     error::UriSegmentError,
     files::{Files, FilesDirs},
+    hidden_files::HiddenFilesPolicy,
     named::NamedFile,
     path_buf::PathBufWrap,
     range::HttpRange,
@@ -1457,8 +1459,8 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn test_hidden_files_reject_cur_dir_segment() {
         let service = Files::new("/", Vec::<PathBuf>::new())
-            .use_hidden_files()
-            .default_handler(Files::new("/", ".").use_hidden_files())
+            .hidden_files_policy(HiddenFilesPolicy::AllowAll)
+            .default_handler(Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll))
             .new_service(())
             .await
             .unwrap();
@@ -1673,7 +1675,10 @@ mod tests {
 
         for (files, expected) in [
             (Files::new("/", &root), StatusCode::NOT_FOUND),
-            (Files::new("/", &root).use_hidden_files(), StatusCode::OK),
+            (
+                Files::new("/", &root).hidden_files_policy(HiddenFilesPolicy::AllowAll),
+                StatusCode::OK,
+            ),
         ] {
             let app = test::init_service(App::new().service(files)).await;
             let req = TestRequest::with_uri("/link.txt").to_request();

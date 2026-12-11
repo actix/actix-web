@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline cold allocation, error, and rare-protocol paths with `#[cold]` or `#[inline(never)]` across object pools, response builders, compression selection, and HTTP/1 encoding and dispatch.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
 ## 3.22.2
 
 - Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.

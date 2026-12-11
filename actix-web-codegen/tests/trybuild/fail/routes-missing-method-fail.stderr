@@ -1,13 +1,15 @@
-error: HTTP method must be uppercase: `hello`
- --> tests/trybuild/route-custom-lowercase.rs:5:23
+error: The #[routes] macro requires at least one `#[<method>(..)]` attribute.
+ --> tests/trybuild/fail/routes-missing-method-fail.rs:3:1
   |
-5 | #[route("/", method = "hello")]
-  |                       ^^^^^^^
+3 | #[routes]
+  | ^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `routes` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `fn() -> impl std::future::Future<Output = String> {index}: HttpServiceFactory` is not satisfied
-  --> tests/trybuild/route-custom-lowercase.rs:14:55
+  --> tests/trybuild/fail/routes-missing-method-fail.rs:12:55
    |
-14 |     let srv = actix_test::start(|| App::new().service(index));
+12 |     let srv = actix_test::start(|| App::new().service(index));
    |                                               ------- ^^^^^ the trait `HttpServiceFactory` is not implemented for fn item `fn() -> impl std::future::Future<Output = String> {index}`
    |                                               |
    |                                               required by a bound introduced by this call
