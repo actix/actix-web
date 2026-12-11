@@ -9,24 +9,24 @@ workflows:
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'codspeedhq/action@v5.8.1'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/ci-post-merge.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'ilammy/setup-nasm@v1.5.2'
         - 'rui314/setup-mold@v1'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/ci.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'ilammy/setup-nasm@v1.5.2'
         - 'rui314/setup-mold@v1'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/coverage.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'actions/upload-code-coverage@v1.4.4'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/labeler.yml':
         - 'actions/labeler@v7.0.0'
@@ -36,7 +36,7 @@ workflows:
         - 'embarkstudios/cargo-deny-action@v2.1.5'
         - 'giraffate/clippy-action@v1.0.1'
         - 'taiki-e/cache-cargo-install-action@v3.0.8'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
         - 'zizmorcore/zizmor-action@v0.9.2'
     '.github/workflows/release.yml':
@@ -47,7 +47,7 @@ workflows:
         - 'release-plz/action@v0.5.149'
     '.github/workflows/semver-checks.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
-        - 'taiki-e/install-action@v2.90.11'
+        - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
 dependencies:
     'actions-rust-lang/setup-rust-toolchain@v2.0.1':
@@ -176,9 +176,9 @@ dependencies:
         commit: 'sha1-43dc658ea8a4fa76c68a84c0acd17c34169b6e2a'
         owner_id: 43724913
         repo_id: 442947557
-    'taiki-e/install-action@v2.90.11':
-        ref: 'v2.90.11'
-        commit: 'sha1-073e1fd0bc889c9aee68dbaaa927cde1b5653a83'
+    'taiki-e/install-action@v2.90.17':
+        ref: 'v2.90.17'
+        commit: 'sha1-9f78f439ff4ba5688fff80825994fe9316579347'
         owner_id: 43724913
         repo_id: 442947557
     'useblacksmith/checkout@v1.8.3':
