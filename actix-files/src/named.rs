@@ -569,10 +569,10 @@ impl NamedFile {
         let mut offset = 0;
         let mut ranged_req = false;
 
-        // RFC 9110 Section 14.2 defines range handling only for GET.
         if let Some(ranges) = req
             .headers()
             .get(header::RANGE)
+            // RFC 9110 Section 14.2 defines range handling only for GET.
             .filter(|_| req.method() == Method::GET)
             // RFC 9110 Section 14.2 allows ignoring Range on zero-length representations.
             .filter(|_| length > 0)
