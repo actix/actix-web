@@ -310,6 +310,7 @@ where
     }
 }
 
+#[inline(never)]
 fn update_head(encoding: ContentEncoding, head: &mut ResponseHead) {
     head.headers_mut()
         .insert(header::CONTENT_ENCODING, encoding.to_header_value());
@@ -336,6 +337,7 @@ enum ContentEncoder {
 }
 
 impl ContentEncoder {
+    #[inline(never)]
     fn select(encoding: ContentEncoding) -> Option<Self> {
         match encoding {
             #[cfg(feature = "compress-gzip")]
@@ -488,13 +490,10 @@ pub enum EncoderError {
     Io(io::Error),
 }
 
-impl StdError for EncoderError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            EncoderError::Body(err) => Some(&**err),
-            EncoderError::Io(err) => Some(err),
-        }
-    }
+impl_more::impl_error_enum! {
+    EncoderError:
+    Body(err) => &**err,
+    Io(err) => err,
 }
 
 impl From<EncoderError> for crate::Error {

@@ -7,7 +7,7 @@ use divan::{black_box, AllocProfiler, Bencher};
 static ALLOC: AllocProfiler = AllocProfiler::system();
 
 #[divan::bench]
-fn date_formatting(b: Bencher<'_, '_>) {
+fn actix_http_format_date_header(b: Bencher<'_, '_>) {
     let now = SystemTime::now();
 
     b.bench(|| {

@@ -4,7 +4,7 @@ use super::Quality;
 use crate::error::ParseError;
 
 /// Represents an item with a quality value as defined
-/// in [RFC 7231 §5.3.1](https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.1).
+/// in [RFC 7231 §5.3.1](https://www.rfc-editor.org/info/rfc7231/#section-5.3.1).
 ///
 /// # Parsing and Formatting
 /// This wrapper be used to parse header value items that have a q-factor annotation as well as
@@ -297,20 +297,16 @@ mod tests {
         EncodingExt(String),
     }
 
-    impl fmt::Display for Encoding {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            use Encoding::*;
-            f.write_str(match *self {
-                Chunked => "chunked",
-                Brotli => "br",
-                Gzip => "gzip",
-                Deflate => "deflate",
-                Compress => "compress",
-                Identity => "identity",
-                Trailers => "trailers",
-                EncodingExt(ref s) => s.as_ref(),
-            })
-        }
+    impl_more::impl_display_enum! {
+        Encoding:
+        Chunked => "chunked",
+        Brotli => "br",
+        Gzip => "gzip",
+        Deflate => "deflate",
+        Compress => "compress",
+        Identity => "identity",
+        Trailers => "trailers",
+        EncodingExt(s) => "{s}",
     }
 
     impl str::FromStr for Encoding {

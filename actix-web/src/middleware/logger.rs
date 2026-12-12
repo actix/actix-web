@@ -66,11 +66,15 @@ use crate::{
 /// `%a` | Peer IP address (or IP address of reverse proxy if used)
 /// `%t` | Time when the request started processing (in RFC 3339 format)
 /// `%r` | First line of request (Example: `GET /test HTTP/1.1`)
+/// `%{redacted}r` | First line of request with query parameter values replaced by `***` (Example: `GET /test?a=*** HTTP/1.1`)
+/// `%{redacted:FOO}r` | First line of request with query parameter values replaced by `FOO` (Example: `GET /test?a=FOO HTTP/1.1`)
 /// `%s` | Response status code
 /// `%b` | Size of response in bytes, including HTTP headers
 /// `%T` | Time taken to serve the request, in seconds to 6 decimal places
 /// `%D` | Time taken to serve the request, in milliseconds
 /// `%U` | Request URL
+/// `%{redacted}U` | Request URL with query parameter values replaced by `***` (Example: `/test?a=***`)
+/// `%{redacted:FOO}U` | Request URL with query parameter values replaced by `FOO` (Example: `/test?a=FOO`)
 /// `%{r}a` | "Real IP" remote address **\***
 /// `%{FOO}i` | `request.headers["FOO"]`
 /// `%{FOO}o` | `response.headers["FOO"]`
@@ -98,6 +102,15 @@ struct Inner {
 
 impl Logger {
     /// Create `Logger` middleware with the specified `format`.
+    ///
+    #[cfg_attr(
+        feature = "macros",
+        doc = "When the `macros` feature is enabled, use [`logger!`](macro@crate::middleware::logger) to validate literal format strings at compile time."
+    )]
+    #[cfg_attr(
+        not(feature = "macros"),
+        doc = "When the `macros` feature is enabled, use `actix_web::middleware::logger!` to validate literal format strings at compile time."
+    )]
     pub fn new(format: &str) -> Logger {
         Logger(Rc::new(Inner {
             format: Format::new(format),
@@ -495,13 +508,18 @@ impl Default for Format {
     }
 }
 
+const DEFAULT_REDACTION: &str = "***";
+
 impl Format {
     /// Create a `Format` from a format string.
     ///
     /// Returns `None` if the format string syntax is incorrect.
     pub fn new(s: &str) -> Format {
         log::trace!("Access log format: {}", s);
-        let fmt = Regex::new(r"%(\{([A-Za-z0-9\-_]+)\}([aioe]|x[io])|[%atPrUsbTD]?)").unwrap();
+        let fmt = Regex::new(
+            r"%(\{redacted(?::([^}]*))?\}([rU])|\{([A-Za-z0-9\-_]+)\}([aioerU]|x[io])|[%atPrUsbTD]?)",
+        )
+        .unwrap();
 
         let mut idx = 0;
         let mut results = Vec::new();
@@ -513,15 +531,26 @@ impl Format {
             }
             idx = m.end();
 
-            if let Some(key) = cap.get(2) {
-                results.push(match cap.get(3).unwrap().as_str() {
-                    "a" => {
-                        if key.as_str() == "r" {
-                            FormatText::RealIpRemoteAddr
-                        } else {
-                            unreachable!("regex and code mismatch")
-                        }
-                    }
+            if let Some(kind) = cap.get(3) {
+                let replacement = match cap.get(2) {
+                    Some(custom) => Cow::Owned(custom.as_str().to_owned()),
+                    None => Cow::Borrowed(DEFAULT_REDACTION),
+                };
+
+                results.push(match kind.as_str() {
+                    "r" => FormatText::RedactedRequestLine(replacement),
+                    "U" => FormatText::RedactedUrlPath(replacement),
+                    _ => unreachable!(),
+                });
+            } else if let Some(key) = cap.get(4) {
+                results.push(match cap.get(5).unwrap().as_str() {
+                    "a" if key.as_str() == "r" => FormatText::RealIpRemoteAddr,
+                    // only `%{r}a` is supported; keep other `%{..}a` sequences as literal text
+                    "a" => FormatText::Str(m.as_str().to_owned()),
+                    // only `%{redacted}r` and `%{redacted:..}r` are supported; keep others literal
+                    "r" => FormatText::Str(m.as_str().to_owned()),
+                    // only `%{redacted}U` and `%{redacted:..}U` are supported; keep others literal
+                    "U" => FormatText::Str(m.as_str().to_owned()),
                     "i" => FormatText::RequestHeader(HeaderName::try_from(key.as_str()).unwrap()),
                     "o" => FormatText::ResponseHeader(HeaderName::try_from(key.as_str()).unwrap()),
                     "e" => FormatText::EnvironHeader(key.as_str().to_owned()),
@@ -562,6 +591,7 @@ enum FormatText {
     Str(String),
     Percent,
     RequestLine,
+    RedactedRequestLine(Cow<'static, str>),
     RequestTime,
     ResponseStatus,
     ResponseSize,
@@ -570,6 +600,7 @@ enum FormatText {
     RemoteAddr,
     RealIpRemoteAddr,
     UrlPath,
+    RedactedUrlPath(Cow<'static, str>),
     RequestHeader(HeaderName),
     ResponseHeader(HeaderName),
     EnvironHeader(String),
@@ -691,7 +722,45 @@ impl FormatText {
                     ))
                 };
             }
+
+            FormatText::RedactedRequestLine(ref replacement) => {
+                *self = if req.query_string().is_empty() {
+                    FormatText::Str(format!(
+                        "{} {} {:?}",
+                        req.method(),
+                        req.path(),
+                        req.version()
+                    ))
+                } else {
+                    FormatText::Str(format!(
+                        "{} {}?{} {:?}",
+                        req.method(),
+                        req.path(),
+                        RedactedQuery {
+                            query: req.query_string(),
+                            replacement,
+                        },
+                        req.version()
+                    ))
+                };
+            }
+
             FormatText::UrlPath => *self = FormatText::Str(req.path().to_string()),
+
+            FormatText::RedactedUrlPath(ref replacement) => {
+                *self = if req.query_string().is_empty() {
+                    FormatText::Str(req.path().to_string())
+                } else {
+                    FormatText::Str(format!(
+                        "{}?{}",
+                        req.path(),
+                        RedactedQuery {
+                            query: req.query_string(),
+                            replacement,
+                        }
+                    ))
+                };
+            }
             FormatText::RequestTime => *self = FormatText::Str(now.format(&Rfc3339).unwrap()),
             FormatText::RequestHeader(ref name) => {
                 let s = if let Some(val) = req.headers().get(name) {
@@ -727,6 +796,33 @@ impl FormatText {
             }
             _ => {}
         }
+    }
+}
+
+/// Formats a query string with all parameter values replaced by `replacement`.
+struct RedactedQuery<'a> {
+    query: &'a str,
+    replacement: &'a str,
+}
+
+impl fmt::Display for RedactedQuery<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (idx, pair) in self.query.split('&').enumerate() {
+            if idx > 0 {
+                f.write_str("&")?;
+            }
+
+            match pair.split_once('=') {
+                Some((key, _)) => {
+                    f.write_str(key)?;
+                    f.write_str("=")?;
+                    f.write_str(self.replacement)?;
+                }
+                None => f.write_str(pair)?,
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -828,6 +924,33 @@ mod tests {
         };
         let s = format!("{}", FormatDisplay(&render));
         assert_eq!(s, "%{r}a");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_unknown_remote_addr_key() {
+        let mut format = Format::new("%{x}a %s");
+
+        let req = TestRequest::default().to_srv_request();
+        let now = OffsetDateTime::now_utc();
+        for unit in &mut format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(req, HttpResponse::Ok().finish());
+        for unit in &mut format.0 {
+            unit.render_response(&res);
+        }
+
+        let entry_time = OffsetDateTime::now_utc();
+        let render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &format.0 {
+                unit.render(fmt, 1024, entry_time)?;
+            }
+            Ok(())
+        };
+        let s = format!("{}", FormatDisplay(&render));
+        assert_eq!(s, "%{x}a 200");
     }
 
     #[tokio::test(flavor = "local")]
@@ -1029,5 +1152,207 @@ mod tests {
 
         let req = TestRequest::default().to_srv_request();
         srv.call(req).await.unwrap();
+    }
+
+    fn render_format(format_str: &str, uri: &str) -> String {
+        let mut format = Format::new(format_str);
+        let req = TestRequest::default().uri(uri).to_srv_request();
+
+        let now = OffsetDateTime::now_utc();
+        for unit in &mut format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let http_req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(http_req, HttpResponse::Ok().finish());
+        for unit in &mut format.0 {
+            unit.render_response(&res);
+        }
+
+        let render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &format.0 {
+                unit.render(fmt, 1024, now)?;
+            }
+            Ok(())
+        };
+
+        format!("{}", FormatDisplay(&render))
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_url_path() {
+        assert_eq!(render_format("%{redacted}U", "/test/route"), "/test/route");
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?token=secret123"),
+            "/test/route?token=***"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U",
+                "/test/route?token=secret&page=2&token=other"
+            ),
+            "/test/route?token=***&page=***&token=***"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?flag&empty=&eq=a=b==&=onlyval"),
+            "/test/route?flag&empty=***&eq=***&=***"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U",
+                "/test/route?api%5Fkey=sec%26ret&q=hello%20world"
+            ),
+            "/test/route?api%5Fkey=***&q=***"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?a=1&&b=2&"),
+            "/test/route?a=***&&b=***&"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_request_line() {
+        assert_eq!(
+            render_format("%{redacted}r", "/test/route"),
+            "GET /test/route HTTP/1.1"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}r", "/test/route?token=secret&flag&eq=a=b"),
+            "GET /test/route?token=***&flag&eq=*** HTTP/1.1"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_custom_replacement() {
+        assert_eq!(
+            render_format("%{redacted:[redacted]}U", "/test/route?token=secret&page=2"),
+            "/test/route?token=[redacted]&page=[redacted]"
+        );
+
+        assert_eq!(
+            render_format("%{redacted:[redacted]}r", "/test/route?token=secret&flag"),
+            "GET /test/route?token=[redacted]&flag HTTP/1.1"
+        );
+
+        assert_eq!(
+            render_format("%{redacted:}U", "/test/route?token=secret&page=2"),
+            "/test/route?token=&page="
+        );
+
+        assert_eq!(
+            render_format("%{redacted:a:b}U", "/test/route?token=secret"),
+            "/test/route?token=a:b"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U %{redacted:<hidden>}r",
+                "/test/route?token=secret"
+            ),
+            "/test/route?token=*** GET /test/route?token=<hidden> HTTP/1.1"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_unknown_and_escaped_redacted_keys() {
+        assert_eq!(
+            render_format("%{other}U %{other}r %s", "/test?a=1"),
+            "%{other}U %{other}r 200"
+        );
+
+        assert_eq!(
+            render_format(
+                "%%{redacted}U %%{redacted}r %%{redacted:[redacted]}U",
+                "/test?a=1"
+            ),
+            "%{redacted}U %{redacted}r %{redacted:[redacted]}U"
+        );
+    }
+
+    #[cfg(feature = "macros")]
+    #[tokio::test(flavor = "local")]
+    async fn test_logger_macro_matches_runtime_format() {
+        let mut macro_logger = crate::middleware::logger!(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let mut runtime_logger = Logger::new(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#,
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let macro_format = &mut Rc::get_mut(&mut macro_logger.0).unwrap().format;
+        let runtime_format = &mut Rc::get_mut(&mut runtime_logger.0).unwrap().format;
+
+        let req = TestRequest::default()
+            .uri("/hello?a=1")
+            .peer_addr("127.0.0.1:8081".parse().unwrap())
+            .insert_header((
+                header::USER_AGENT,
+                header::HeaderValue::from_static("ACTIX-WEB"),
+            ))
+            .insert_header((
+                header::FORWARDED,
+                header::HeaderValue::from_static("for=192.0.2.60;proto=http;by=203.0.113.43"),
+            ))
+            .to_srv_request();
+
+        let now = OffsetDateTime::now_utc();
+
+        for unit in &mut macro_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let http_req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(
+            http_req,
+            HttpResponse::Ok()
+                .insert_header(("X-Test", "res-header"))
+                .finish(),
+        );
+
+        for unit in &mut macro_format.0 {
+            unit.render_response(&res);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_response(&res);
+        }
+
+        let macro_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &macro_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let runtime_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &runtime_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let macro_output = FormatDisplay(&macro_render).to_string();
+        let runtime_output = FormatDisplay(&runtime_render).to_string();
+
+        assert_eq!(macro_output, runtime_output);
+        assert_eq!(
+            macro_output,
+            r#"% 127.0.0.1 "GET /hello?a=1 HTTP/1.1" "GET /hello?a=*** HTTP/1.1" "/hello?a=[hidden]" 200 256 /hello 192.0.2.60 "ACTIX-WEB" "res-header" req_val res_val"#
+        );
     }
 }

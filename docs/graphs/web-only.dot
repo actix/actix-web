@@ -1,24 +1,19 @@
 digraph {
-    subgraph cluster_web {
-        label="actix/actix-web"
-        "awc"
-        "web"
-        "files"
-        "http"
-        "multipart"
-        "web-actors"
-        "web-codegen"
-        "http-test"
-        "test"
-        "router"
-    }
+    graph [labelloc=t, fontname="Helvetica", ranksep=0.55, nodesep=0.28, pad=0.2]
+    label=<<B>Actix Web workspace</B><BR/><FONT POINT-SIZE="11">Dashed arrows mark optional dependencies</FONT><BR/> >
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#2563a6", fillcolor="#eff6ff"]
+    edge [color="#475569", arrowsize=0.7]
 
-    "web" -> { "web-codegen" "http" "router" }
-    "awc" -> { "http" }
-    "web-codegen" -> { "router" }[color = red]
-    "web-actors" -> { "actix" "web" "http" }
-    "multipart" -> { "web" }
-    "files" -> { "web" }
-    "http-test" -> { "awc" }
-    "test" -> { "web" "awc" "http-test" }
+    "actix-files" -> { "actix-http" "actix-web" }
+    "actix-http-test" -> "awc"
+    "actix-multipart" -> "actix-web"
+    "actix-test" -> { "actix-http" "actix-http-test" "actix-web" "awc" }
+    "actix-web" -> { "actix-http" "actix-router" }
+    "actix-web-codegen" -> "actix-router"
+    "awc" -> "actix-http"
+
+    // Optional dependencies
+    edge [style=dashed, color="#b45309"]
+    "actix-multipart" -> "actix-multipart-derive"
+    "actix-web" -> "actix-web-codegen"
 }

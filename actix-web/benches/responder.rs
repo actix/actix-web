@@ -1,11 +1,8 @@
-use std::{
-    future::{ready, Future, Ready},
-    time::Instant,
-};
+use std::future::{ready, Future, Ready};
 
 use actix_http::body::BoxBody;
 use actix_web::{http::StatusCode, test::TestRequest, Error, HttpRequest, HttpResponse, Responder};
-use criterion::{criterion_group, criterion_main, Criterion};
+use divan::Bencher;
 use futures_util::future::join_all;
 
 // responder simulate the old responder trait.
@@ -41,46 +38,40 @@ impl Responder for StringResponder {
     }
 }
 
-fn future_responder(c: &mut Criterion) {
+const BATCH_SIZE: usize = 100_000;
+
+#[divan::bench(sample_size = 1)]
+fn actix_web_string_responder_future_batch(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let req = TestRequest::default().to_http_request();
 
-    c.bench_function("future_responder", move |b| {
-        b.iter_custom(|_| {
-            let futs = (0..100_000).map(|_| async {
-                StringResponder(String::from("Hello World!!"))
-                    .future_respond_to(&req)
-                    .await
-            });
+    b.bench_local(|| {
+        let futures = (0..BATCH_SIZE).map(|_| async {
+            StringResponder(String::from("Hello World!!"))
+                .future_respond_to(&req)
+                .await
+        });
+        rt.block_on(join_all(futures))
+    });
+}
 
-            let futs = join_all(futs);
+#[divan::bench(sample_size = 1)]
+fn actix_web_string_responder_sync_batch(b: Bencher<'_, '_>) {
+    let rt = actix_rt::System::new();
+    let req = TestRequest::default().to_http_request();
 
-            let start = Instant::now();
-
-            let _res = rt.block_on(futs);
-
-            start.elapsed()
+    b.bench_local(|| {
+        rt.block_on(async {
+            (0..BATCH_SIZE)
+                .map(|_| StringResponder(String::from("Hello World!!")).respond_to(&req))
+                .collect::<Vec<_>>()
         })
     });
 }
 
-fn responder(c: &mut Criterion) {
-    let rt = actix_rt::System::new();
-    let req = TestRequest::default().to_http_request();
-    c.bench_function("responder", move |b| {
-        b.iter_custom(|_| {
-            let responders = (0..100_000).map(|_| StringResponder(String::from("Hello World!!")));
+#[global_allocator]
+static ALLOC: divan::AllocProfiler = divan::AllocProfiler::system();
 
-            let start = Instant::now();
-            let _res = rt.block_on(async {
-                // don't need runtime block on but to be fair.
-                responders.map(|r| r.respond_to(&req)).collect::<Vec<_>>()
-            });
-
-            start.elapsed()
-        })
-    });
+fn main() {
+    divan::main();
 }
-
-criterion_group!(responder_bench, future_responder, responder);
-criterion_main!(responder_bench);
