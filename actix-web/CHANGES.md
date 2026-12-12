@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve opaque entity-tag bytes and literal backslashes in `ETag`, `IfMatch`, `IfNoneMatch`, and `IfRange` when parsing, comparing, and serializing header values.
+
 ## 4.23.0
 
 - Add `Route::app_data()` method to override application data for a single route.

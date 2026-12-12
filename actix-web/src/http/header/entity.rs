@@ -1,20 +1,17 @@
 use std::{
-    fmt::{self, Display, Write},
+    borrow::Cow,
+    fmt::{self, Display},
     str::FromStr,
 };
 
-use super::{HeaderValue, InvalidHeaderValue, TryIntoHeaderValue, Writer};
+use bytes::Bytes;
 
-/// check that each char in the slice is either:
-/// 1. `%x21`, or
-/// 2. in the range `%x23` to `%x7E`, or
-/// 3. above `%x80`
+use super::{HeaderValue, InvalidHeaderValue, TryIntoHeaderValue};
+use crate::error::ParseError;
+
+// RFC 9110 §8.8.3: etagc = %x21 / %x23-7E / obs-text
 fn entity_validate_char(c: u8) -> bool {
     c == 0x21 || (0x23..=0x7e).contains(&c) || (c >= 0x80)
-}
-
-fn check_slice_validity(slice: &str) -> bool {
-    slice.bytes().all(entity_validate_char)
 }
 
 /// An entity tag, defined in [RFC 7232 §2.3].
@@ -54,8 +51,9 @@ pub struct EntityTag {
     /// Weakness indicator for the tag
     pub weak: bool,
 
-    /// The opaque string in between the DQUOTEs
+    // Keep the original bytes when the tag cannot be represented as UTF-8.
     tag: String,
+    raw: Option<Box<[u8]>>,
 }
 
 impl EntityTag {
@@ -64,8 +62,16 @@ impl EntityTag {
     /// # Panics
     /// If the tag contains invalid characters.
     pub fn new(weak: bool, tag: String) -> EntityTag {
-        assert!(check_slice_validity(&tag), "Invalid tag: {:?}", tag);
-        EntityTag { weak, tag }
+        assert!(
+            tag.bytes().all(entity_validate_char),
+            "Invalid tag: {tag:?}"
+        );
+
+        EntityTag {
+            weak,
+            tag,
+            raw: None,
+        }
     }
 
     /// Constructs a new weak EntityTag.
@@ -94,7 +100,10 @@ impl EntityTag {
         Self::new_strong(tag)
     }
 
-    /// Returns tag.
+    /// Returns the tag as text. Like `Display`, this replaces invalid UTF-8 with U+FFFD.
+    ///
+    /// Use [`strong_eq`](Self::strong_eq) or [`weak_eq`](Self::weak_eq) to compare the
+    /// original bytes and [`TryIntoHeaderValue`] to serialize them.
     pub fn tag(&self) -> &str {
         self.tag.as_ref()
     }
@@ -104,21 +113,23 @@ impl EntityTag {
     /// # Panics
     /// If the tag contains invalid characters.
     pub fn set_tag(&mut self, tag: impl Into<String>) {
-        let tag = tag.into();
-        assert!(check_slice_validity(&tag), "Invalid tag: {:?}", tag);
-        self.tag = tag
+        *self = Self::new(self.weak, tag.into());
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.tag.as_bytes())
     }
 
     /// For strong comparison two entity-tags are equivalent if both are not weak and their
     /// opaque-tags match character-by-character.
     pub fn strong_eq(&self, other: &EntityTag) -> bool {
-        !self.weak && !other.weak && self.tag == other.tag
+        !self.weak && !other.weak && self.weak_eq(other)
     }
 
     /// For weak comparison two entity-tags are equivalent if their opaque-tags match
     /// character-by-character, regardless of either or both being tagged as "weak".
     pub fn weak_eq(&self, other: &EntityTag) -> bool {
-        self.tag == other.tag
+        self.as_bytes() == other.as_bytes()
     }
 
     /// Returns the inverse of `strong_eq()`.
@@ -129,6 +140,69 @@ impl EntityTag {
     /// Returns inverse of `weak_eq()`.
     pub fn weak_ne(&self, other: &EntityTag) -> bool {
         !self.weak_eq(other)
+    }
+
+    pub(super) fn from_header(value: Option<&HeaderValue>) -> Result<Self, ParseError> {
+        Self::from_bytes(value.ok_or(ParseError::Header)?.as_bytes())
+    }
+
+    fn from_bytes(value: &[u8]) -> Result<Self, ParseError> {
+        let (weak, bytes) = match value {
+            [b'"', tag @ .., b'"'] => (false, tag),
+            [b'W', b'/', b'"', tag @ .., b'"'] => (true, tag),
+            _ => return Err(ParseError::Header),
+        };
+
+        if !bytes.iter().copied().all(entity_validate_char) {
+            return Err(ParseError::Header);
+        }
+
+        let (tag, raw) = match String::from_utf8_lossy(bytes) {
+            Cow::Borrowed(s) => (s.to_owned(), None),
+            Cow::Owned(s) => (s, Some(bytes.into())),
+        };
+
+        Ok(Self { weak, tag, raw })
+    }
+
+    pub(super) fn parse_list<'a>(headers: impl Iterator<Item = &'a HeaderValue>) -> Vec<Self> {
+        let mut tags = Vec::new();
+
+        for header in headers {
+            // Backslashes are literal in opaque tags (RFC 9110 §8.8.3).
+            let mut quoted = false;
+            let items = header.as_bytes().split(|&byte| {
+                if byte == b'"' {
+                    quoted = !quoted;
+                }
+
+                byte == b',' && !quoted
+            });
+
+            tags.extend(items.filter_map(|item| Self::from_bytes(item.trim_ascii()).ok()));
+        }
+
+        tags
+    }
+
+    pub(super) fn list_value(tags: &[Self]) -> Result<HeaderValue, InvalidHeaderValue> {
+        let mut buf = Vec::new();
+
+        for tag in tags {
+            if !buf.is_empty() {
+                buf.extend_from_slice(b", ");
+            }
+
+            if tag.weak {
+                buf.extend_from_slice(b"W/");
+            }
+
+            buf.push(b'"');
+            buf.extend_from_slice(tag.as_bytes());
+            buf.push(b'"');
+        }
+
+        HeaderValue::from_maybe_shared(Bytes::from(buf))
     }
 }
 
@@ -143,33 +217,10 @@ impl Display for EntityTag {
 }
 
 impl FromStr for EntityTag {
-    type Err = crate::error::ParseError;
+    type Err = ParseError;
 
-    fn from_str(slice: &str) -> Result<EntityTag, crate::error::ParseError> {
-        let length = slice.len();
-        // Early exits if it doesn't terminate in a DQUOTE.
-        if !slice.ends_with('"') || slice.len() < 2 {
-            return Err(crate::error::ParseError::Header);
-        }
-        // The etag is weak if its first char is not a DQUOTE.
-        if slice.len() >= 2 && slice.starts_with('"') && check_slice_validity(&slice[1..length - 1])
-        {
-            // No need to check if the last char is a DQUOTE,
-            // we already did that above.
-            return Ok(EntityTag {
-                weak: false,
-                tag: slice[1..length - 1].to_owned(),
-            });
-        } else if slice.len() >= 4
-            && slice.starts_with("W/\"")
-            && check_slice_validity(&slice[3..length - 1])
-        {
-            return Ok(EntityTag {
-                weak: true,
-                tag: slice[3..length - 1].to_owned(),
-            });
-        }
-        Err(crate::error::ParseError::Header)
+    fn from_str(slice: &str) -> Result<Self, Self::Err> {
+        Self::from_bytes(slice.as_bytes())
     }
 }
 
@@ -177,9 +228,7 @@ impl TryIntoHeaderValue for EntityTag {
     type Error = InvalidHeaderValue;
 
     fn try_into_value(self) -> Result<HeaderValue, Self::Error> {
-        let mut wrt = Writer::new();
-        write!(wrt, "{}", self).unwrap();
-        HeaderValue::from_maybe_shared(wrt.take())
+        Self::list_value(&[self])
     }
 }
 
