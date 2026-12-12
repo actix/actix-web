@@ -19,6 +19,33 @@ macro_rules! common_header_test_module {
 
 #[cfg(test)]
 macro_rules! common_header_test {
+    (any_or_entity_tags) => {
+        #[test]
+        fn test_any_requires_single_field_line() {
+            let items = HeaderField::Items(vec![EntityTag::new_strong("a".to_owned())]);
+
+            for (raw, expected) in [
+                (&["*"][..], HeaderField::Any),
+                (&[" * "][..], HeaderField::Any),
+                (&["*, *"][..], HeaderField::Items(vec![])),
+                (&["*", "*"][..], HeaderField::Items(vec![])),
+                (&["\"a\"", "*"][..], items.clone()),
+                (&["*, \"a\""][..], items.clone()),
+                (&["*", "\"a\""][..], items),
+            ] {
+                let mut req = test::TestRequest::default();
+
+                for value in raw {
+                    req.append_header((HeaderField::name(), *value));
+                }
+
+                let parsed = HeaderField::parse(&req.finish()).unwrap();
+
+                assert_eq!(parsed, expected, "{raw:?}");
+            }
+        }
+    };
+
     ($id:ident, $raw:expr) => {
         #[test]
         fn $id() {
@@ -226,10 +253,15 @@ macro_rules! common_header {
         $(#[$attrs])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $id {
-            /// Any value is a match
+            /// Matches any current representation.
+            ///
+            /// The parser recognizes `*` only when it is the entire field value.
             Any,
 
-            /// Only the listed items are a match
+            /// Matches only the listed entity tags.
+            ///
+            /// If a list contains a wildcard, the parser ignores it and keeps the valid
+            /// entity tags. Repeated wildcards alone produce an empty list.
             Items(Vec<$item>),
         }
 
@@ -241,16 +273,14 @@ macro_rules! common_header {
 
             #[inline]
             fn parse<M: $crate::HttpMessage>(msg: &M) -> Result<Self, $crate::error::ParseError> {
-                let mut headers = msg.headers().get_all(Self::name());
-                let is_any = headers
-                    .next()
-                    .and_then(|hdr| hdr.to_str().ok())
-                    .map(|hdr| hdr.trim() == "*");
+                let headers = msg.headers().get_all(Self::name());
 
-                if is_any == Some(true) && headers.next().is_none() {
+                if matches!(
+                    headers.as_slice(),
+                    [value] if value.to_str().is_ok_and(|s| s.trim() == "*")
+                ) {
                     Ok($id::Any)
                 } else {
-                    let headers = msg.headers().get_all(Self::name());
                     Ok($id::Items($crate::http::header::from_comma_delimited(headers)?))
                 }
             }
