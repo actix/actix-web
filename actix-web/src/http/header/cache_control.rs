@@ -1,11 +1,11 @@
-use std::{fmt, str};
+use std::str;
 
 use super::common_header;
 use crate::http::header;
 
 common_header! {
     /// `Cache-Control` header, defined
-    /// in [RFC 7234 §5.2](https://datatracker.ietf.org/doc/html/rfc7234#section-5.2).
+    /// in [RFC 7234 §5.2](https://www.rfc-editor.org/info/rfc7234/#section-5.2).
     ///
     /// The `Cache-Control` header field is used to specify directives for
     /// caches along the request/response chain.  Such cache directives are
@@ -128,32 +128,22 @@ pub enum CacheDirective {
     Extension(String, Option<String>),
 }
 
-impl fmt::Display for CacheDirective {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use self::CacheDirective::*;
-
-        let dir_str = match self {
-            NoCache => "no-cache",
-            NoStore => "no-store",
-            NoTransform => "no-transform",
-            OnlyIfCached => "only-if-cached",
-
-            MaxAge(secs) => return write!(f, "max-age={}", secs),
-            MaxStale(secs) => return write!(f, "max-stale={}", secs),
-            MinFresh(secs) => return write!(f, "min-fresh={}", secs),
-
-            MustRevalidate => "must-revalidate",
-            Public => "public",
-            Private => "private",
-            ProxyRevalidate => "proxy-revalidate",
-            SMaxAge(secs) => return write!(f, "s-maxage={}", secs),
-
-            Extension(name, None) => name.as_str(),
-            Extension(name, Some(arg)) => return write!(f, "{}={}", name, arg),
-        };
-
-        f.write_str(dir_str)
-    }
+impl_more::impl_display_enum! {
+    CacheDirective:
+    NoCache => "no-cache",
+    NoStore => "no-store",
+    NoTransform => "no-transform",
+    OnlyIfCached => "only-if-cached",
+    MaxAge(secs) => "max-age={secs}",
+    MaxStale(secs) => "max-stale={secs}",
+    MinFresh(secs) => "min-fresh={secs}",
+    MustRevalidate => "must-revalidate",
+    Public => "public",
+    Private => "private",
+    ProxyRevalidate => "proxy-revalidate",
+    SMaxAge(secs) => "s-maxage={secs}",
+    Extension(name, None) => "{name}",
+    Extension(name, Some(arg)) => "{name}={arg}",
 }
 
 impl str::FromStr for CacheDirective {

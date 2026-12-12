@@ -36,11 +36,7 @@ pub struct Key {
     authority: Authority,
 }
 
-impl From<Authority> for Key {
-    fn from(authority: Authority) -> Key {
-        Key { authority }
-    }
-}
+impl_more::impl_from!(Authority => Key : authority);
 
 /// Connections pool to reuse I/O per [`Authority`].
 #[doc(hidden)]
