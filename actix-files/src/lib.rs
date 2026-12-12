@@ -669,6 +669,41 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_named_file_large_decimal_range_clamps() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"0123456789").unwrap();
+
+        let huge = "99999999999999999999999999999";
+
+        for (range, content_range, expected_body) in [
+            (format!("bytes=0-{huge}"), "bytes 0-9/10", "0123456789"),
+            (format!("bytes=-{huge}"), "bytes 0-9/10", "0123456789"),
+            (format!("bytes={huge}-,0-5"), "bytes 0-5/10", "012345"),
+        ] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range.as_str()))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::PARTIAL_CONTENT,
+                "Range {range:?} should return 206"
+            );
+            assert_eq!(
+                response.headers().get(header::CONTENT_RANGE).unwrap(),
+                content_range,
+                "Range {range:?} should return Content-Range: {content_range}"
+            );
+            assert_eq!(
+                body::to_bytes(response.into_body()).await.unwrap(),
+                expected_body,
+                "Range {range:?} should return the clamped bytes"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_if_none_match_before_range() {
         let req = TestRequest::get().to_http_request();
         let resp = NamedFile::open("Cargo.toml").unwrap().into_response(&req);
