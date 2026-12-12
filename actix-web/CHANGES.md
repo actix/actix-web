@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Preserve opaque entity-tag bytes and literal backslashes in `ETag`, `IfMatch`, `IfNoneMatch`, and `IfRange` when parsing, comparing, and serializing header values.
+- Validate `CacheDirective` names and unquoted arguments as HTTP tokens. Quote and escape extension arguments when necessary.
 
 ## 4.23.0
 
