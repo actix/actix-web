@@ -103,8 +103,14 @@ struct Inner {
 impl Logger {
     /// Create `Logger` middleware with the specified `format`.
     ///
-    /// When the `macros` feature is enabled, use `actix_web::middleware::logger!` to validate
-    /// literal format strings at compile time.
+    #[cfg_attr(
+        feature = "macros",
+        doc = "When the `macros` feature is enabled, use [`logger!`](macro@crate::middleware::logger) to validate literal format strings at compile time."
+    )]
+    #[cfg_attr(
+        not(feature = "macros"),
+        doc = "When the `macros` feature is enabled, use `actix_web::middleware::logger!` to validate literal format strings at compile time."
+    )]
     pub fn new(format: &str) -> Logger {
         Logger(Rc::new(Inner {
             format: Format::new(format),
