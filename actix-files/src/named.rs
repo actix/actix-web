@@ -574,6 +574,8 @@ impl NamedFile {
             .headers()
             .get(header::RANGE)
             .filter(|_| req.method() == Method::GET)
+            // RFC 9110 Section 14.2 allows ignoring Range on zero-length representations.
+            .filter(|_| length > 0)
             .filter(|_| if_range_matches(etag.as_ref(), last_modified, req))
             // RFC 9110 section 14.2 requires unknown range units to be ignored.
             .filter(|ranges| {
