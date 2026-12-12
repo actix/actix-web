@@ -5,6 +5,7 @@
 - Outline cold error paths in `HttpResponse::from_error` and `HttpResponseBuilder` with `#[cold]` to reduce hot-path code size and response build latency.
 - Add `Route::app_data` to override application data for a single route.
 - Add `%{redacted}U`, `%{redacted:FOO}U`, `%{redacted}r`, and `%{redacted:FOO}r` format specifiers to `middleware::Logger` to replace query parameter values with `***` or a custom string.
+- Add `logger!` macro (re-exported as `actix_web::logger!` and `actix_web::middleware::logger!` under the `macros` feature) to validate `Logger` format strings at compile time.
 
 ## 4.22.0
 
