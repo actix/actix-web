@@ -8,16 +8,14 @@ use actix_http::{
     header::HeaderMap,
     Extensions, Response, ResponseHead, StatusCode,
 };
-#[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+#[cfg(feature = "cookies")]
 use actix_http::{
     error::HttpError,
     header::{self, HeaderValue},
 };
-#[cfg(feature = "cookies")]
-use cookie::Cookie;
-#[cfg(all(feature = "cookies-0_18", not(feature = "cookies")))]
-use cookie_0_18::Cookie;
 
+#[cfg(feature = "cookies")]
+use crate::cookie::Cookie;
 use crate::{error::Error, HttpRequest, HttpResponseBuilder, Responder};
 
 /// An outgoing response.
@@ -104,121 +102,30 @@ impl<B> HttpResponse<B> {
         self.res.headers_mut()
     }
 
-    /// Iterates over the response cookies that cookie (v0.18) can parse.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookies_0_18(&self) -> impl Iterator<Item = cookie_0_18::Cookie<'_>> {
-        self.headers()
-            .get_all(header::SET_COOKIE)
-            .filter_map(|header| cookie_0_18::Cookie::parse_encoded(header.to_str().ok()?).ok())
-    }
-
-    /// Appends a cookie (v0.18) Set-Cookie header.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn add_cookie_0_18(&mut self, cookie: &cookie_0_18::Cookie<'_>) -> Result<(), HttpError> {
-        let value = HeaderValue::from_str(&cookie.to_string())?;
-        self.headers_mut().append(header::SET_COOKIE, value);
-        Ok(())
-    }
-
-    /// Appends a removal cookie with the given name, path, and domain using cookie (v0.18).
-    #[cfg(feature = "cookies-0_18")]
-    pub fn add_removal_cookie_0_18(
-        &mut self,
-        cookie: &cookie_0_18::Cookie<'_>,
-    ) -> Result<(), HttpError> {
-        let mut cookie = cookie.clone();
-        cookie.make_removal();
-        self.add_cookie_0_18(&cookie)
-    }
-
-    /// Get an iterator for the cookies set by this response.
-    #[cfg(feature = "cookies")]
-    pub fn cookies(&self) -> CookieIter<'_> {
-        CookieIter {
-            iter: self.headers().get_all(header::SET_COOKIE),
-        }
-    }
-
     /// Add a cookie to this response.
     ///
     /// # Errors
     /// Returns an error if the cookie results in a malformed `Set-Cookie` header.
     #[cfg(feature = "cookies")]
     pub fn add_cookie(&mut self, cookie: &Cookie<'_>) -> Result<(), HttpError> {
-        HeaderValue::from_str(&cookie.to_string())
+        HeaderValue::from_str(&crate::cookie::encode(cookie.clone()))
             .map(|cookie| self.headers_mut().append(header::SET_COOKIE, cookie))
             .map_err(Into::into)
     }
 
-    /// Add a "removal" cookie to the response that matches attributes of given cookie.
-    ///
-    /// This will cause browsers/clients to remove stored cookies with this name.
-    ///
-    /// The `Set-Cookie` header added to the response will have:
-    /// - name matching given cookie;
-    /// - domain matching given cookie;
-    /// - path matching given cookie;
-    /// - an empty value;
-    /// - a max-age of `0`;
-    /// - an expiration date far in the past.
-    ///
-    /// If the cookie you're trying to remove has an explicit path or domain set, those attributes
-    /// will need to be included in the cookie passed in here.
+    /// Sends the cookie with an empty value and a max-age of zero. Keep the original path, domain,
+    /// and partition attributes so the browser can identify the cookie to remove.
     ///
     /// # Errors
     /// Returns an error if the given name results in a malformed `Set-Cookie` header.
     #[cfg(feature = "cookies")]
     pub fn add_removal_cookie(&mut self, cookie: &Cookie<'_>) -> Result<(), HttpError> {
-        let mut removal_cookie = cookie.to_owned();
-        removal_cookie.make_removal();
-
-        HeaderValue::from_str(&removal_cookie.to_string())
-            .map(|cookie| self.headers_mut().append(header::SET_COOKIE, cookie))
-            .map_err(Into::into)
-    }
-
-    /// Removes all `Set-Cookie` headers for cookies with the given name.
-    ///
-    /// Returns the number of cookies removed.
-    ///
-    /// To remove a cookie stored by the client, send a removal cookie.
-    ///
-    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
-    #[cfg_attr(
-        feature = "cookies",
-        doc = "- For cookie (v0.16), use [`add_removal_cookie()`](Self::add_removal_cookie)."
-    )]
-    #[cfg_attr(
-        feature = "cookies-0_18",
-        doc = "- For cookie (v0.18), use [`add_removal_cookie_0_18()`](Self::add_removal_cookie_0_18)."
-    )]
-    pub fn del_cookie(&mut self, name: &str) -> usize {
-        let headers = self.headers_mut();
-
-        let vals = headers
-            .get_all(header::SET_COOKIE)
-            .map(|v| v.to_owned())
-            .collect::<Vec<_>>();
-
-        headers.remove(header::SET_COOKIE);
-
-        let mut count: usize = 0;
-
-        for v in vals {
-            if let Ok(s) = v.to_str() {
-                if let Ok(c) = Cookie::parse_encoded(s) {
-                    if c.name() == name {
-                        count += 1;
-                        continue;
-                    }
-                }
-            }
-
-            // put set-cookie header head back if it does not validate
-            headers.append(header::SET_COOKIE, v);
-        }
-
-        count
+        let removal = cookie
+            .clone()
+            .set_value("")
+            .set_max_age(biscotti::time::SignedDuration::ZERO)
+            .unset_expires();
+        self.add_cookie(&removal)
     }
 
     /// Connection upgrade status
@@ -406,32 +313,12 @@ where
     }
 }
 
-#[cfg(feature = "cookies")]
-pub struct CookieIter<'a> {
-    iter: std::slice::Iter<'a, HeaderValue>,
-}
-
-#[cfg(feature = "cookies")]
-impl<'a> Iterator for CookieIter<'a> {
-    type Item = Cookie<'a>;
-
-    #[inline]
-    fn next(&mut self) -> Option<Cookie<'a>> {
-        for v in self.iter.by_ref() {
-            if let Ok(c) = Cookie::parse_encoded(v.to_str().ok()?) {
-                return Some(c);
-            }
-        }
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use static_assertions::assert_impl_all;
 
     use super::*;
-    use crate::http::header::COOKIE;
+    use crate::http::header::{HeaderValue, COOKIE};
 
     assert_impl_all!(HttpResponse: Responder);
     assert_impl_all!(HttpResponse<String>: Responder);
@@ -457,14 +344,15 @@ mod cookie_tests {
     #[test]
     fn removal_cookies() {
         let mut res = HttpResponse::Ok().finish();
-        let cookie = Cookie::new("foo", "");
+        let cookie = Cookie::new("foo", "value")
+            .set_path("/app")
+            .set_partitioned(true);
         res.add_removal_cookie(&cookie).unwrap();
         let set_cookie_hdr = res.headers().get(header::SET_COOKIE).unwrap();
-        assert_eq!(
-            &set_cookie_hdr.as_bytes()[..25],
-            &b"foo=; Max-Age=0; Expires="[..],
-            "unexpected set-cookie value: {:?}",
-            set_cookie_hdr.to_str()
-        );
+        let value = set_cookie_hdr.to_str().unwrap();
+        assert!(value.starts_with("foo=;"));
+        for attr in ["Max-Age=0", "Path=/app", "Partitioned", "Secure"] {
+            assert!(value.split("; ").any(|part| part == attr));
+        }
     }
 }

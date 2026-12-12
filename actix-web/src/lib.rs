@@ -58,9 +58,7 @@
 //! - Runs on stable Rust 1.89+
 //!
 //! # Crate Features
-//! - `cookies` - cookie (v0.16) support (enabled by default)
-//! - `cookies-0_18` - cookie (v0.18) support through `cookie_0_18` and methods ending in `_0_18`.
-//!   Both cookie features can be enabled together.
+//! - `cookies` - cookie support through biscotti (enabled by default)
 //! - `macros` - routing and runtime macros (enabled by default)
 //! - `compress-brotli` - brotli content encoding compression support (enabled by default)
 //! - `compress-gzip` - gzip and deflate content encoding compression support (enabled by default)
@@ -71,7 +69,6 @@
 //! - `rustls-0_21` - HTTPS support via `rustls` 0.21 crate
 //! - `rustls-0_22` - HTTPS support via `rustls` 0.22 crate
 //! - `rustls-0_23` - HTTPS support via `rustls` 0.23 crate
-//! - `secure-cookies` - secure cookies support
 //!
 //! ## Experimental features
 //! To enable faster release iterations, we mark some features as experimental.
@@ -90,11 +87,7 @@ extern crate self as actix_web;
 
 pub use actix_http::{body, HttpMessage};
 #[cfg(feature = "cookies")]
-#[doc(inline)]
-pub use cookie;
-#[cfg(feature = "cookies-0_18")]
-#[doc(inline)]
-pub use cookie_0_18;
+pub mod cookie;
 pub use mime;
 mod app;
 mod app_service;
