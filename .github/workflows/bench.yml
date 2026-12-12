@@ -32,7 +32,7 @@ jobs:
           cache: true
 
       - name: Install cargo-codspeed and cargo-ci-cache-clean
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-codspeed,cargo-ci-cache-clean
 
@@ -77,7 +77,7 @@ jobs:
           cache: false
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-codspeed
 
@@ -91,7 +91,7 @@ jobs:
         run: tar --zstd -xf benchmarks.tar.zst
 
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@v5.6.3
+        uses: CodSpeedHQ/action@v5.8.1
         env:
           DIVAN_MIN_TIME: "1"
           DIVAN_MAX_TIME: "1"
