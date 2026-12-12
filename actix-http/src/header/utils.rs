@@ -31,6 +31,10 @@ pub fn is_token(value: &[u8]) -> bool {
 /// A comma inside a quoted string does not delimit list elements. See [RFC 9110 §5.6.1] and
 /// [RFC 9110 §5.6.4].
 ///
+/// Field values can contain obs-text ([RFC 9110 §5.5]). Each element is parsed separately.
+/// Empty elements, invalid UTF-8, and elements rejected by `T` are skipped.
+///
+/// [RFC 9110 §5.5]: https://www.rfc-editor.org/info/rfc9110/#section-5.5
 /// [RFC 9110 §5.6.1]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.1
 /// [RFC 9110 §5.6.4]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.4
 #[inline]
@@ -43,16 +47,13 @@ where
     let mut result = Vec::with_capacity(size_guess);
 
     for h in all {
-        let s = h.to_str().map_err(|_| ParseError::Header)?;
-
         result.extend(
-            split_list_elements(s)
-                .filter_map(|x| match x.trim() {
-                    "" => None,
-                    y => Some(y),
-                })
-                .filter_map(|x| x.trim().parse().ok()),
-        )
+            split_list_elements(h.as_bytes())
+                .filter_map(|item| std::str::from_utf8(item).ok())
+                .map(|item| item.trim_matches([' ', '\t']))
+                .filter(|item| !item.is_empty())
+                .filter_map(|item| item.parse().ok()),
+        );
     }
 
     Ok(result)
@@ -62,33 +63,24 @@ where
 ///
 /// A backslash inside a quoted string escapes the next character (a quoted-pair), so an
 /// escaped double quote does not end the quoted string.
-fn split_list_elements(value: &str) -> impl Iterator<Item = &str> {
-    let mut rest = Some(value);
+fn split_list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut quoted = false;
+    let mut escaped = false;
 
-    std::iter::from_fn(move || {
-        let value = rest?;
-        let mut in_quoted_string = false;
-        let mut escaped = false;
-
-        for (idx, byte) in value.bytes().enumerate() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-
-            match byte {
-                b'\\' if in_quoted_string => escaped = true,
-                b'"' => in_quoted_string = !in_quoted_string,
-                b',' if !in_quoted_string => {
-                    rest = Some(&value[idx + 1..]);
-                    return Some(&value[..idx]);
-                }
-                _ => {}
-            }
+    value.split(move |&byte| {
+        if escaped {
+            escaped = false;
+            return false;
         }
 
-        rest = None;
-        Some(value)
+        match byte {
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b',' if !quoted => return true,
+            _ => {}
+        }
+
+        false
     })
 }
 
@@ -192,5 +184,22 @@ mod tests {
         let headers = [HeaderValue::from_static(r#"a="x\", y", b"#)];
         let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
         assert_eq!(res, [r#"a="x\", y""#, "b"]);
+    }
+
+    #[test]
+    fn comma_delimited_parsing_accepts_obs_text() {
+        let headers = [
+            HeaderValue::from_bytes("\"é\", 1".as_bytes()).unwrap(),
+            HeaderValue::from_bytes(b"\"\xE9,3\", 2").unwrap(),
+        ];
+        let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
+        assert_eq!(res, ["\"é\"", "1", "2"]);
+    }
+
+    #[test]
+    fn comma_delimited_parsing_keeps_commas_with_obs_text() {
+        let headers = [HeaderValue::from_bytes("\"a,é\", \"b\"".as_bytes()).unwrap()];
+        let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
+        assert_eq!(res, ["\"a,é\"", "\"b\""]);
     }
 }

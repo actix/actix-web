@@ -47,6 +47,15 @@ common_header! {
     (CacheControl, header::CACHE_CONTROL) => (CacheDirective)+
 
     test_parse_and_format {
+        common_header_test!(
+            quoted_utf8_argument,
+            [r#"example="café", no-store"#.as_bytes()],
+            Some(CacheControl(vec![
+                CacheDirective::Extension("example".into(), Some("café".into())),
+                CacheDirective::NoStore,
+            ]))
+        );
+
         #[test]
         fn extension_arguments_preserve_quoted_text() {
             for raw in [r#"example="café""#, r#"foo="a, \"b\"\\""#, r#"empty="""#] {
