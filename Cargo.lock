@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "actix-web-codegen"
-version = "4.6.0"
+version = "4.7.0"
 dependencies = [
  "actix-macros",
  "actix-router",
