@@ -4,6 +4,7 @@
 
 - Outline cold error paths in `HttpResponse::from_error` and `HttpResponseBuilder` with `#[cold]` to reduce hot-path code size and response build latency.
 - Add `Route::app_data` to override application data for a single route.
+- Add `Logger::custom_level` and `Logger::custom_error_resp_level` methods to select access-log and response-error log levels from the response status code.
 
 ## 4.22.0
 

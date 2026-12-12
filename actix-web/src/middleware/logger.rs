@@ -27,7 +27,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::{
     body::{BodySize, MessageBody},
-    http::header::HeaderName,
+    http::{header::HeaderName, StatusCode},
     service::{ServiceRequest, ServiceResponse},
     Error, Result,
 };
@@ -93,7 +93,32 @@ struct Inner {
     exclude: HashSet<String>,
     exclude_regex: Vec<Regex>,
     log_target: Cow<'static, str>,
-    log_level: Level,
+    log_level: LogLevel,
+    error_log_level: LogLevel,
+}
+
+#[derive(Clone)]
+enum LogLevel {
+    Static(Level),
+    Dynamic(Rc<dyn Fn(StatusCode) -> Level>),
+}
+
+impl LogLevel {
+    fn resolve(&self, status: StatusCode) -> Level {
+        match self {
+            LogLevel::Static(level) => *level,
+            LogLevel::Dynamic(level_fn) => level_fn(status),
+        }
+    }
+}
+
+impl fmt::Debug for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LogLevel::Static(level) => fmt::Debug::fmt(level, f),
+            LogLevel::Dynamic(_) => f.write_str("custom_level_fn"),
+        }
+    }
 }
 
 impl Logger {
@@ -104,7 +129,8 @@ impl Logger {
             exclude: HashSet::new(),
             exclude_regex: Vec::new(),
             log_target: Cow::Borrowed(module_path!()),
-            log_level: Level::Info,
+            log_level: LogLevel::Static(Level::Info),
+            error_log_level: LogLevel::Static(Level::Debug),
         }))
     }
 
@@ -155,7 +181,58 @@ impl Logger {
     /// ```
     pub fn log_level(mut self, level: log::Level) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
-        inner.log_level = level;
+        inner.log_level = LogLevel::Static(level);
+        self
+    }
+
+    /// Sets a function that selects the log level for each access log entry from the response
+    /// [`StatusCode`].
+    ///
+    /// By default, all access logs use [`Level::Info`]. Calling [`log_level`](Self::log_level)
+    /// replaces any previously configured custom level function, and vice versa.
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::{http::StatusCode, middleware::Logger};
+    /// use log::Level;
+    ///
+    /// let logger = Logger::default().custom_level(|status| {
+    ///     if status.is_server_error() {
+    ///         Level::Error
+    ///     } else if status == StatusCode::NOT_FOUND {
+    ///         Level::Warn
+    ///     } else {
+    ///         Level::Info
+    ///     }
+    /// });
+    /// ```
+    pub fn custom_level(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+        let inner = Rc::get_mut(&mut self.0).unwrap();
+        inner.log_level = LogLevel::Dynamic(Rc::new(f));
+        self
+    }
+
+    /// Sets a function that selects the log level for response errors from the response
+    /// [`StatusCode`].
+    ///
+    /// By default, response errors are logged at [`Level::Debug`].
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::middleware::Logger;
+    /// use log::Level;
+    ///
+    /// let logger = Logger::default().custom_error_resp_level(|status| {
+    ///     if status.is_server_error() {
+    ///         Level::Error
+    ///     } else {
+    ///         Level::Debug
+    ///     }
+    /// });
+    /// ```
+    pub fn custom_error_resp_level(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+        let inner = Rc::get_mut(&mut self.0).unwrap();
+        inner.error_log_level = LogLevel::Dynamic(Rc::new(f));
         self
     }
 
@@ -262,7 +339,8 @@ impl Default for Logger {
             exclude: HashSet::new(),
             exclude_regex: Vec::new(),
             log_target: Cow::Borrowed(module_path!()),
-            log_level: Level::Info,
+            log_level: LogLevel::Static(Level::Info),
+            error_log_level: LogLevel::Static(Level::Debug),
         }))
     }
 }
@@ -334,7 +412,8 @@ where
                 format: None,
                 time: OffsetDateTime::now_utc(),
                 log_target: Cow::Borrowed(""),
-                log_level: self.inner.log_level,
+                log_level: self.inner.log_level.clone(),
+                error_log_level: self.inner.error_log_level.clone(),
                 _phantom: PhantomData,
             }
         } else {
@@ -350,7 +429,8 @@ where
                 format: Some(format),
                 time: now,
                 log_target: self.inner.log_target.clone(),
-                log_level: self.inner.log_level,
+                log_level: self.inner.log_level.clone(),
+                error_log_level: self.inner.error_log_level.clone(),
                 _phantom: PhantomData,
             }
         }
@@ -368,7 +448,8 @@ pin_project! {
         time: OffsetDateTime,
         format: Option<Format>,
         log_target: Cow<'static, str>,
-        log_level: Level,
+        log_level: LogLevel,
+        error_log_level: LogLevel,
         _phantom: PhantomData<B>,
     }
 }
@@ -389,7 +470,8 @@ where
         };
 
         if let Some(error) = res.response().error() {
-            debug!("Error in response: {:?}", error);
+            let error_level = this.error_log_level.resolve(res.status());
+            log::log!(error_level, "Error in response: {:?}", error);
         }
 
         let res = if let Some(ref mut format) = this.format {
@@ -415,7 +497,11 @@ where
         let time = *this.time;
         let format = this.format.take();
         let log_target = this.log_target.clone();
-        let log_level = *this.log_level;
+        let log_level = if format.is_some() {
+            this.log_level.resolve(res.status())
+        } else {
+            Level::Info
+        };
 
         Poll::Ready(Ok(res.map_body(move |_, body| StreamLog {
             body,
@@ -1052,5 +1138,131 @@ mod tests {
 
         let req = TestRequest::default().to_srv_request();
         srv.call(req).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_custom_level() {
+        let srv = |req: ServiceRequest| {
+            let status = match req.path() {
+                "/not-found" => StatusCode::NOT_FOUND,
+                "/error" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::OK,
+            };
+
+            ready(Ok(req.into_response(HttpResponse::build(status).finish())))
+        };
+
+        let logger = Logger::default()
+            .exclude("/excluded")
+            .custom_level(|status| {
+                if status.is_server_error() {
+                    Level::Error
+                } else if status == StatusCode::NOT_FOUND {
+                    Level::Warn
+                } else {
+                    Level::Info
+                }
+            });
+
+        let srv = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv
+            .call(TestRequest::with_uri("/").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Info);
+
+        let res = srv
+            .call(TestRequest::with_uri("/not-found").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Warn);
+
+        let res = srv
+            .call(TestRequest::with_uri("/error").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Error);
+
+        let res = srv
+            .call(TestRequest::with_uri("/excluded").to_srv_request())
+            .await
+            .unwrap();
+        assert!(res.into_body().format.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_custom_level_and_log_level_override() {
+        let srv = |req: ServiceRequest| {
+            ready(Ok(
+                req.into_response(HttpResponse::InternalServerError().finish())
+            ))
+        };
+
+        let logger = Logger::default()
+            .custom_level(|_| Level::Error)
+            .log_level(Level::Debug);
+        let srv_static = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv_static
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Debug);
+
+        let logger = Logger::default()
+            .log_level(Level::Debug)
+            .custom_level(|_| Level::Error);
+        let srv_dynamic = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv_dynamic
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Error);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_custom_level_skipped_for_excluded_path() {
+        use std::cell::Cell;
+
+        let called = Rc::new(Cell::new(false));
+        let called_clone = Rc::clone(&called);
+
+        let logger = Logger::default().exclude("/health").custom_level(move |_| {
+            called_clone.set(true);
+            Level::Error
+        });
+
+        let srv = logger.new_transform(test::ok_service()).await.unwrap();
+        let req = TestRequest::with_uri("/health").to_srv_request();
+        srv.call(req).await.unwrap();
+
+        assert!(!called.get());
+    }
+
+    #[test]
+    fn test_default_log_levels() {
+        let logger = Logger::default();
+        assert_eq!(logger.0.log_level.resolve(StatusCode::OK), Level::Info);
+        assert_eq!(
+            logger
+                .0
+                .log_level
+                .resolve(StatusCode::INTERNAL_SERVER_ERROR),
+            Level::Info
+        );
+
+        assert_eq!(
+            logger.0.error_log_level.resolve(StatusCode::BAD_REQUEST),
+            Level::Debug
+        );
+        assert_eq!(
+            logger
+                .0
+                .error_log_level
+                .resolve(StatusCode::INTERNAL_SERVER_ERROR),
+            Level::Debug
+        );
     }
 }
