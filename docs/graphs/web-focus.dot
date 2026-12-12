@@ -1,46 +1,34 @@
 digraph {
-    subgraph cluster_web {
-        label="actix/web"
+    graph [labelloc=t, fontname="Helvetica", rankdir=LR, ranksep=0.95, nodesep=0.28, pad=0.2]
+    label=<<B>Actix dependencies of actix-web</B><BR/><FONT POINT-SIZE="11">Dashed arrows mark optional dependencies</FONT><BR/> >
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12]
+    edge [color="#475569", arrowsize=0.7]
 
-        "awc"
-        "web"
-        "files"
-        "http"
-        "multipart"
-        "web-actors"
-        "web-codegen"
-        "http-test"
-        "router"
-
-        { rank=same; "multipart" "web-actors" "http-test" };
-        { rank=same; "files" "awc" "web" };
-        { rank=same; "web-codegen" "http" };
+    subgraph web {
+        node [color="#2563a6", fillcolor="#eff6ff"]
+        "actix-http" "actix-router" "actix-web" "actix-web-codegen"
     }
 
-    "web" -> { "codec" "service" "utils" "router" "rt" "server" "macros" "web-codegen" "http" "awc" }
-    "web" -> { "tls" }[color=blue] // optional
-    "web-codegen" -> { "router" }
-    "awc" -> { "codec" "service" "http" "rt" }
-    "web-actors" -> { "actix" "web" "http" "codec" }
-    "multipart" -> { "web" "service" "utils" }
-    "http" -> { "service" "codec" "utils" "rt" }
-    "http" -> { "tls" }[color=blue] // optional
-    "files" -> { "web" }
-    "http-test" -> { "service" "codec" "utils" "rt" "server" "awc" }
-    "http-test" -> { "tls" }[color=blue] // optional
+    subgraph net {
+        node [color="#13766b", fillcolor="#edfcf6"]
+        "actix-codec" "actix-macros" "actix-rt" "actix-server" "actix-service"
+        "actix-tls" "actix-utils" "bytestring" "local-channel" "local-waker"
+    }
 
-    // net
+    "actix-web" -> { "actix-http" "actix-router" }
+    "actix-web" -> { "actix-codec" "actix-rt" "actix-server" "actix-service" "actix-utils" "bytestring" }
+    "actix-web-codegen" -> "actix-router"
+    "actix-http" -> { "actix-codec" "actix-service" "actix-utils" "bytestring" }
+    "actix-router" -> "bytestring"
 
-    "utils" -> { "service" "rt" "codec" }
-    "tracing" -> { "service" }
-    "tls" -> { "service" "codec" "utils" }
-    "server" -> { "service" "rt" "utils" }
-    "rt" -> { "macros" }
+    "actix-server" -> { "actix-rt" "actix-service" }
+    "actix-tls" -> { "actix-rt" "actix-service" "actix-utils" }
+    "actix-utils" -> "local-waker"
+    "local-channel" -> "local-waker"
 
-    { rank=same; "utils" "codec" };
-    { rank=same; "rt" "macros" "service" };
-
-    // actix
-
-    "actix" -> { "rt" }
+    // Optional dependencies
+    edge [style=dashed, color="#b45309"]
+    "actix-web" -> { "actix-macros" "actix-tls" "actix-web-codegen" }
+    "actix-http" -> { "actix-tls" "local-channel" }
+    "actix-rt" -> "actix-macros"
 }
