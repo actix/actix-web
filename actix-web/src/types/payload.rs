@@ -398,7 +398,7 @@ impl HttpMessageBody {
             stream,
             limit: DEFAULT_CONFIG_LIMIT,
             length,
-            buf: BytesMut::with_capacity(8192),
+            buf: BytesMut::new(),
             err,
         }
     }
@@ -433,21 +433,66 @@ impl Future for HttpMessageBody {
             return Poll::Ready(Err(err));
         }
 
-        loop {
-            let res = ready!(Pin::new(&mut this.stream).poll_next(cx));
-            match res {
-                Some(chunk) => {
-                    let chunk = chunk?;
-                    if this.buf.len() + chunk.len() > this.limit {
-                        return Poll::Ready(Err(PayloadError::Overflow));
-                    } else {
-                        this.buf.extend_from_slice(&chunk);
-                    }
+        let body = ready!(poll_collect_body(
+            &mut this.stream,
+            &mut this.buf,
+            this.limit,
+            cx
+        ))?;
+        Poll::Ready(Ok(body.unwrap_or_else(|| this.buf.split().freeze())))
+    }
+}
+
+/// Collects a body stream, failing with [`PayloadError::Overflow`] once it exceeds `limit` bytes.
+///
+/// A body that arrives as one chunk is returned as `Some(chunk)`, without allocating or copying.
+/// Otherwise, chunks are gathered in `buf` and `None` is returned once the stream ends.
+pub(crate) fn poll_collect_body<S>(
+    stream: &mut S,
+    buf: &mut BytesMut,
+    limit: usize,
+    cx: &mut Context<'_>,
+) -> Poll<Result<Option<Bytes>, PayloadError>>
+where
+    S: Stream<Item = Result<Bytes, PayloadError>> + Unpin,
+{
+    let mut next = ready!(Pin::new(&mut *stream).poll_next(cx));
+
+    loop {
+        let chunk = match next {
+            Some(chunk) => chunk?,
+            None => return Poll::Ready(Ok(None)),
+        };
+
+        if buf.len() + chunk.len() > limit {
+            return Poll::Ready(Err(PayloadError::Overflow));
+        }
+
+        if buf.is_empty() {
+            // peek at the stream: if this chunk is the whole body, hand it out without a copy
+            match Pin::new(&mut *stream).poll_next(cx) {
+                Poll::Ready(None) => return Poll::Ready(Ok(Some(chunk))),
+                Poll::Ready(Some(item)) => {
+                    start_multi_chunk_buf(buf, &chunk);
+                    next = Some(item);
+                    continue;
                 }
-                None => return Poll::Ready(Ok(this.buf.split().freeze())),
+                Poll::Pending => {
+                    start_multi_chunk_buf(buf, &chunk);
+                    return Poll::Pending;
+                }
             }
         }
+
+        buf.extend_from_slice(&chunk);
+        next = ready!(Pin::new(&mut *stream).poll_next(cx));
     }
+}
+
+/// The body spans several chunks: keep the 8 KiB starting capacity so small bodies don't regrow.
+fn start_multi_chunk_buf(buf: &mut BytesMut, first: &Bytes) {
+    buf.reserve(first.len().max(8192));
+    buf.extend_from_slice(first);
 }
 
 #[cfg(test)]
@@ -661,5 +706,60 @@ mod tests {
             PayloadError::Overflow => {}
             _ => unreachable!("error"),
         }
+    }
+
+    #[test]
+    fn collect_body_single_chunk_is_not_copied() {
+        let chunk = Bytes::from_static(b"hello world");
+        let (mut tx, mut rx) = actix_http::h1::Payload::create(false);
+        tx.feed_data(chunk.clone());
+        tx.feed_eof();
+
+        let mut buf = BytesMut::new();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let body = match poll_collect_body(&mut rx, &mut buf, 64, &mut cx) {
+            Poll::Ready(Ok(Some(body))) => body,
+            res => panic!("unexpected: {res:?}"),
+        };
+
+        assert_eq!(body, chunk);
+        assert_eq!(body.as_ptr(), chunk.as_ptr());
+        assert_eq!(buf.capacity(), 0);
+    }
+
+    #[test]
+    fn collect_body_across_polls() {
+        let (mut tx, mut rx) = actix_http::h1::Payload::create(false);
+        let mut buf = BytesMut::new();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+
+        assert!(poll_collect_body(&mut rx, &mut buf, 64, &mut cx).is_pending());
+
+        tx.feed_data(Bytes::from_static(b"hello "));
+        assert!(poll_collect_body(&mut rx, &mut buf, 64, &mut cx).is_pending());
+        assert!(buf.capacity() >= 8192);
+
+        tx.feed_data(Bytes::from_static(b"wor"));
+        tx.feed_data(Bytes::from_static(b"ld"));
+        tx.feed_eof();
+        match poll_collect_body(&mut rx, &mut buf, 64, &mut cx) {
+            Poll::Ready(Ok(None)) => assert_eq!(buf, "hello world"),
+            res => panic!("unexpected: {res:?}"),
+        }
+    }
+
+    #[test]
+    fn collect_body_overflow() {
+        let (mut tx, mut rx) = actix_http::h1::Payload::create(false);
+        tx.feed_data(Bytes::from_static(b"hello "));
+        tx.feed_data(Bytes::from_static(b"world"));
+        tx.feed_eof();
+
+        let mut buf = BytesMut::new();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            poll_collect_body(&mut rx, &mut buf, 8, &mut cx),
+            Poll::Ready(Err(PayloadError::Overflow))
+        ));
     }
 }

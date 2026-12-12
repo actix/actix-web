@@ -10,7 +10,7 @@ use std::{
 
 use actix_http::{error::PayloadError, Payload};
 use bytes::BytesMut;
-use futures_core::{ready, Stream as _};
+use futures_core::ready;
 use serde::{de::DeserializeOwned, Serialize};
 
 #[cfg(feature = "__compress")]
@@ -21,6 +21,7 @@ use crate::{
     extract::FromRequest,
     http::header::{ContentLength, Header as _},
     request::HttpRequest,
+    types::payload::poll_collect_body,
     web, HttpMessage, HttpResponse, Responder,
 };
 
@@ -349,7 +350,7 @@ impl<T: DeserializeOwned> JsonBody<T> {
             limit: DEFAULT_LIMIT,
             length,
             payload,
-            buf: BytesMut::with_capacity(8192),
+            buf: BytesMut::new(),
             _res: PhantomData,
         }
     }
@@ -400,28 +401,19 @@ impl<T: DeserializeOwned> Future for JsonBody<T> {
                 buf,
                 payload,
                 ..
-            } => loop {
-                let res = ready!(Pin::new(&mut *payload).poll_next(cx));
-                match res {
-                    Some(chunk) => {
-                        let chunk = chunk.map_err(|err| match err {
+            } => {
+                let body =
+                    ready!(poll_collect_body(payload, buf, *limit, cx)).map_err(
+                        |err| match err {
                             PayloadError::Overflow => JsonPayloadError::Overflow { limit: *limit },
                             err => JsonPayloadError::Payload(err),
-                        })?;
-                        let buf_len = buf.len() + chunk.len();
-                        if buf_len > *limit {
-                            return Poll::Ready(Err(JsonPayloadError::Overflow { limit: *limit }));
-                        } else {
-                            buf.extend_from_slice(&chunk);
-                        }
-                    }
-                    None => {
-                        let json = serde_json::from_slice::<T>(buf)
-                            .map_err(JsonPayloadError::Deserialize)?;
-                        return Poll::Ready(Ok(json));
-                    }
-                }
-            },
+                        },
+                    )?;
+
+                let json = serde_json::from_slice::<T>(body.as_deref().unwrap_or(buf))
+                    .map_err(JsonPayloadError::Deserialize)?;
+                Poll::Ready(Ok(json))
+            }
             JsonBody::Error(err) => Poll::Ready(Err(err.take().unwrap())),
         }
     }

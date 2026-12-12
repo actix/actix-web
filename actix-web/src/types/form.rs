@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    future::Future,
+    future::{poll_fn, Future},
     pin::Pin,
     rc::Rc,
     task::{Context, Poll},
@@ -12,14 +12,15 @@ use actix_http::{error::PayloadError, Payload};
 use bytes::BytesMut;
 use encoding_rs::{Encoding, UTF_8};
 use futures_core::{future::LocalBoxFuture, ready};
-use futures_util::{FutureExt as _, StreamExt as _};
+use futures_util::FutureExt as _;
 use serde::{de::DeserializeOwned, Serialize};
 
 #[cfg(feature = "__compress")]
 use crate::dev::Decompress;
 use crate::{
     body::EitherBody, error::UrlencodedError, extract::FromRequest, http::header::CONTENT_LENGTH,
-    web, Error, HttpMessage, HttpRequest, HttpResponse, Responder,
+    types::payload::poll_collect_body, web, Error, HttpMessage, HttpRequest, HttpResponse,
+    Responder,
 };
 
 /// URL-encoded payload extractor and responder.
@@ -366,26 +367,20 @@ where
 
         self.fut = Some(
             async move {
-                let mut body = BytesMut::with_capacity(8192);
-
-                while let Some(item) = stream.next().await {
-                    let chunk = item.map_err(|err| match err {
+                let mut buf = BytesMut::new();
+                let body = poll_fn(|cx| poll_collect_body(&mut stream, &mut buf, limit, cx))
+                    .await
+                    .map_err(|err| match err {
                         PayloadError::Overflow => UrlencodedError::OverflowUnknownLength { limit },
                         err => UrlencodedError::Payload(err),
                     })?;
-
-                    if (body.len() + chunk.len()) > limit {
-                        return Err(UrlencodedError::OverflowUnknownLength { limit });
-                    } else {
-                        body.extend_from_slice(&chunk);
-                    }
-                }
+                let body = body.as_deref().unwrap_or(&buf);
 
                 if encoding == UTF_8 {
-                    serde_urlencoded::from_bytes::<T>(&body).map_err(UrlencodedError::Parse)
+                    serde_urlencoded::from_bytes::<T>(body).map_err(UrlencodedError::Parse)
                 } else {
                     let body = encoding
-                        .decode_without_bom_handling_and_without_replacement(&body)
+                        .decode_without_bom_handling_and_without_replacement(body)
                         .map(Cow::into_owned)
                         .ok_or(UrlencodedError::Encoding)?;
 
