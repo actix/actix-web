@@ -221,7 +221,7 @@ macro_rules! common_header {
         }
     };
 
-    // List header, one or more items with "*" option
+    // Entity-tag list with "*" option
     ($(#[$attrs:meta])*($id:ident, $name:expr) => {Any / ($item:ty)+}) => {
         $(#[$attrs])*
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,14 +244,13 @@ macro_rules! common_header {
                 let is_any = msg
                     .headers()
                     .get(Self::name())
-                    .and_then(|hdr| hdr.to_str().ok())
-                    .map(|hdr| hdr.trim() == "*");
+                    .is_some_and(|hdr| hdr.as_bytes().trim_ascii() == b"*");
 
-                if let Some(true) = is_any {
+                if is_any {
                     Ok($id::Any)
                 } else {
                     let headers = msg.headers().get_all(Self::name());
-                    Ok($id::Items($crate::http::header::from_comma_delimited(headers)?))
+                    Ok($id::Items(<$item>::parse_list(headers)))
                 }
             }
         }
@@ -272,10 +271,10 @@ macro_rules! common_header {
 
             #[inline]
             fn try_into_value(self) -> Result<$crate::http::header::HeaderValue, Self::Error> {
-                use ::core::fmt::Write;
-                let mut writer = $crate::http::header::Writer::new();
-                let _ = write!(&mut writer, "{}", self);
-                $crate::http::header::HeaderValue::from_maybe_shared(writer.take())
+                match self {
+                    Self::Any => Ok($crate::http::header::HeaderValue::from_static("*")),
+                    Self::Items(tags) => <$item>::list_value(&tags),
+                }
             }
         }
     };

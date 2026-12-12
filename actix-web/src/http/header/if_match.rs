@@ -55,6 +55,33 @@ common_header! {
     (IfMatch, IF_MATCH) => {Any / (EntityTag)+}
 
     test_parse_and_format {
+        #[test]
+        fn opaque_tags_keep_their_bytes() {
+            let raw = b"\"\xe9\", \"\xea\", \"\xef\xbf\xbd\", W/\"\xe9\"";
+            let req = test::TestRequest::default()
+                .insert_header((IF_MATCH, &raw[..]))
+                .finish();
+
+            let parsed = IfMatch::parse(&req).unwrap();
+            let IfMatch::Items(tags) = &parsed else { panic!("expected entity tags") };
+
+            assert_eq!(tags.len(), 4);
+            assert!(!tags[0].strong_eq(&tags[1]));
+            assert!(!tags[0].weak_eq(&tags[2]));
+            assert!(tags[0].weak_eq(&tags[3]));
+            assert!(!tags[0].strong_eq(&tags[3]));
+
+            let mut tag = tags[0].clone();
+            assert_eq!(tag.clone().try_into_value().unwrap().as_bytes(), b"\"\xe9\"");
+
+            let range = IfRange::EntityTag(tag.clone());
+            assert_eq!(range.try_into_value().unwrap().as_bytes(), b"\"\xe9\"");
+
+            tag.set_tag("new");
+            assert_eq!(tag.try_into_value().unwrap().as_bytes(), b"\"new\"");
+            assert_eq!(parsed.try_into_value().unwrap().as_bytes(), raw);
+        }
+
         crate::http::header::common_header_test!(
             test1,
             [b"\"xyzzy\""],

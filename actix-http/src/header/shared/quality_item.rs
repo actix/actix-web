@@ -93,10 +93,6 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
     type Err = ParseError;
 
     fn from_str(q_item_str: &str) -> Result<Self, Self::Err> {
-        if !q_item_str.is_ascii() {
-            return Err(ParseError::Header);
-        }
-
         let mut parameter_start = None;
         let mut quality_parameter = None;
         let mut quoted = false;
@@ -111,6 +107,9 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
             }
 
             match byte {
+                // Only quoted parameter values can contain obs-text.
+                0x80..=0xff if !quoted => return Err(ParseError::Header),
+
                 b'\\' if quoted => escaped = true,
 
                 b'"' => quoted = !quoted,

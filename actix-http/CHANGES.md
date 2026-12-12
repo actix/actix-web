@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Fix `header::from_comma_delimited()` failing on a field value that holds obs-text (bytes `0x80`-`0xFF`). Each field line is now decoded as UTF-8, with U+FFFD for an invalid sequence.
+- Fix `header::from_comma_delimited()` rejecting a whole field when one element contains non-ASCII bytes. Skip individual elements with invalid UTF-8 and trim only spaces and tabs.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
 
 ## 3.22.6
 

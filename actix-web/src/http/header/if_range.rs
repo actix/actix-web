@@ -1,8 +1,8 @@
-use std::fmt::{self, Display, Write};
+use std::fmt::{self, Display};
 
 use super::{
     from_one_raw_str, EntityTag, Header, HeaderName, HeaderValue, HttpDate, InvalidHeaderValue,
-    TryIntoHeaderValue, Writer,
+    TryIntoHeaderValue,
 };
 use crate::{error::ParseError, http::header, HttpMessage};
 
@@ -98,9 +98,10 @@ impl TryIntoHeaderValue for IfRange {
     type Error = InvalidHeaderValue;
 
     fn try_into_value(self) -> Result<HeaderValue, Self::Error> {
-        let mut writer = Writer::new();
-        let _ = write!(&mut writer, "{}", self);
-        HeaderValue::from_maybe_shared(writer.take())
+        match self {
+            Self::EntityTag(tag) => tag.try_into_value(),
+            Self::Date(date) => date.try_into_value(),
+        }
     }
 }
 

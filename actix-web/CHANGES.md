@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Fix typed list headers, such as `IfMatch` and `IfNoneMatch`, failing to parse a field value that holds obs-text (bytes `0x80`-`0xFF`).
+- Preserve opaque entity-tag bytes and literal backslashes in `IfMatch` and `IfNoneMatch` when parsing, comparing, and serializing header values.
+- Fix `CacheControl` parsing invalid directive names and formatting extension arguments that require quotes.
+- Preserve UTF-8 in quoted media type parameters in `Accept`.
 
 ## 4.23.0
 
