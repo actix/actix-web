@@ -246,7 +246,7 @@ pub fn scope(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Creates a `Logger` middleware after validating the log format string at compile time.
 ///
 /// Unlike `Logger::new`, this macro rejects unknown or malformed format specifiers during
-/// compilation and pre-parses the format string without runtime regex matching.
+/// compilation.
 ///
 /// # Format
 ///

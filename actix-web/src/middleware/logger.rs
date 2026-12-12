@@ -121,57 +121,6 @@ impl Logger {
         }))
     }
 
-    #[doc(hidden)]
-    pub fn __from_format_units(units: &[__LoggerFormatUnit]) -> Logger {
-        let format = Format(
-            units
-                .iter()
-                .map(|unit| match unit {
-                    __LoggerFormatUnit::Str(s) => FormatText::Str((*s).to_owned()),
-                    __LoggerFormatUnit::Percent => FormatText::Percent,
-                    __LoggerFormatUnit::RequestLine => FormatText::RequestLine,
-                    __LoggerFormatUnit::RedactedRequestLine(replacement) => {
-                        FormatText::RedactedRequestLine(Cow::Borrowed(replacement))
-                    }
-                    __LoggerFormatUnit::RequestTime => FormatText::RequestTime,
-                    __LoggerFormatUnit::ResponseStatus => FormatText::ResponseStatus,
-                    __LoggerFormatUnit::ResponseSize => FormatText::ResponseSize,
-                    __LoggerFormatUnit::Time => FormatText::Time,
-                    __LoggerFormatUnit::TimeMillis => FormatText::TimeMillis,
-                    __LoggerFormatUnit::RemoteAddr => FormatText::RemoteAddr,
-                    __LoggerFormatUnit::RealIpRemoteAddr => FormatText::RealIpRemoteAddr,
-                    __LoggerFormatUnit::UrlPath => FormatText::UrlPath,
-                    __LoggerFormatUnit::RedactedUrlPath(replacement) => {
-                        FormatText::RedactedUrlPath(Cow::Borrowed(replacement))
-                    }
-                    __LoggerFormatUnit::RequestHeader(name) => {
-                        FormatText::RequestHeader(HeaderName::from_static(name))
-                    }
-                    __LoggerFormatUnit::ResponseHeader(name) => {
-                        FormatText::ResponseHeader(HeaderName::from_static(name))
-                    }
-                    __LoggerFormatUnit::EnvironHeader(name) => {
-                        FormatText::EnvironHeader((*name).to_owned())
-                    }
-                    __LoggerFormatUnit::CustomRequest(label) => {
-                        FormatText::CustomRequest((*label).to_owned(), None)
-                    }
-                    __LoggerFormatUnit::CustomResponse(label) => {
-                        FormatText::CustomResponse((*label).to_owned(), None)
-                    }
-                })
-                .collect(),
-        );
-
-        Logger(Rc::new(Inner {
-            format,
-            exclude: HashSet::new(),
-            exclude_regex: Vec::new(),
-            log_target: Cow::Borrowed(module_path!()),
-            log_level: Level::Info,
-        }))
-    }
-
     /// Ignore and do not log access info for specified path.
     pub fn exclude<T: Into<String>>(mut self, path: T) -> Self {
         Rc::get_mut(&mut self.0)
@@ -657,29 +606,6 @@ enum FormatText {
     EnvironHeader(String),
     CustomRequest(String, Option<CustomRequestFn>),
     CustomResponse(String, Option<CustomResponseFn>),
-}
-
-#[doc(hidden)]
-#[derive(Debug)]
-pub enum __LoggerFormatUnit {
-    Str(&'static str),
-    Percent,
-    RequestLine,
-    RedactedRequestLine(&'static str),
-    RequestTime,
-    ResponseStatus,
-    ResponseSize,
-    Time,
-    TimeMillis,
-    RemoteAddr,
-    RealIpRemoteAddr,
-    UrlPath,
-    RedactedUrlPath(&'static str),
-    RequestHeader(&'static str),
-    ResponseHeader(&'static str),
-    EnvironHeader(&'static str),
-    CustomRequest(&'static str),
-    CustomResponse(&'static str),
 }
 
 #[derive(Clone)]

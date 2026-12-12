@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Support repeated `app_data = expression` attributes on method handlers and `#[route]`.
-- Add `logger!` macro to validate `Logger` format strings at compile time and emit pre-parsed format units.
+- Add `logger!` macro to validate `Logger` format strings at compile time.
 
 ## 4.6.0
 

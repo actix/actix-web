@@ -260,8 +260,6 @@ pub use actix_web_codegen::logger;
 
 #[cfg(feature = "__compress")]
 pub use self::compress::Compress;
-#[doc(hidden)]
-pub use self::logger::__LoggerFormatUnit;
 pub use self::{
     compat::Compat,
     condition::Condition,
