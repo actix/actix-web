@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Outline cold allocation, error, and rare-protocol paths with `#[cold]` or `#[inline(never)]` across object pools, response builders, compression selection, and HTTP/1 encoding and dispatch.
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
 
 ## 3.22.5
 

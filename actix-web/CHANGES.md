@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- Outline cold error paths in `HttpResponse::from_error` and `HttpResponseBuilder` with `#[cold]` to reduce hot-path code size and response build latency.
-- Add `Route::app_data` to override application data for a single route.
 - Add `Logger::custom_level` and `Logger::custom_error_resp_level` methods to select access-log and response-error log levels from the response status code.
+
+## 4.23.0
+
+- Add `Route::app_data()` method to override application data for a single route.
+- Add `%{redacted}U`, `%{redacted:FOO}U`, `%{redacted}r`, and `%{redacted:FOO}r` format specifiers to `middleware::Logger` to replace query parameter values with `***` or a custom string.
+- Add `middleware::logger!` macro to validate `Logger` format strings at compile time.
 
 ## 4.22.0
 

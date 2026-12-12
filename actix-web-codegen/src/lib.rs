@@ -82,6 +82,7 @@
 use proc_macro::TokenStream;
 use quote::quote;
 
+mod logger;
 mod route;
 mod scope;
 
@@ -240,6 +241,49 @@ method_macro!(Trace, trace);
 #[proc_macro_attribute]
 pub fn scope(args: TokenStream, input: TokenStream) -> TokenStream {
     scope::with_scope(args, input)
+}
+
+/// Creates a `Logger` middleware after validating the log format string at compile time.
+///
+/// Unlike `Logger::new`, this macro rejects unknown or malformed format specifiers during
+/// compilation.
+///
+/// # Format
+///
+/// | Variable | Description |
+/// | -------- | ----------- |
+/// | `%%` | The percent sign |
+/// | `%a` | Peer IP address (or IP address of reverse proxy if used) |
+/// | `%t` | Time when the request started processing (in RFC 3339 format) |
+/// | `%r` | First line of request (Example: `GET /test HTTP/1.1`) |
+/// | `%{redacted}r` | First line of request with query parameter values replaced by `***` |
+/// | `%{redacted:TEXT}r` | First line of request with query parameter values replaced by `TEXT` |
+/// | `%s` | Response status code |
+/// | `%b` | Size of response in bytes, including HTTP headers |
+/// | `%T` | Time taken to serve the request, in seconds to 6 decimal places |
+/// | `%D` | Time taken to serve the request, in milliseconds |
+/// | `%U` | Request URL |
+/// | `%{redacted}U` | Request URL with query parameter values replaced by `***` |
+/// | `%{redacted:TEXT}U` | Request URL with query parameter values replaced by `TEXT` |
+/// | `%{r}a` | "Real IP" remote address |
+/// | `%{FOO}i` | `request.headers["FOO"]` |
+/// | `%{FOO}o` | `response.headers["FOO"]` |
+/// | `%{FOO}e` | `env_var["FOO"]` |
+/// | `%{FOO}xi` | Custom request replacement labelled `"FOO"` |
+/// | `%{FOO}xo` | Custom response replacement labelled `"FOO"` |
+///
+/// # Examples
+///
+/// ```
+/// use actix_web::App;
+/// use actix_web_codegen::logger;
+///
+/// let app = App::new()
+///     .wrap(logger!("%a \"%r\" %s %{User-Agent}i %T"));
+/// ```
+#[proc_macro]
+pub fn logger(input: TokenStream) -> TokenStream {
+    logger::expand_logger(input)
 }
 
 /// Marks async main function as the Actix Web system entry-point.

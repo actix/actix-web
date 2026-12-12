@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.8
+
+- Always respond with 200 OK when serving zero-length files, ignoring `Range` headers.
+
 ## 0.7.7
 
 - Add `HiddenFilesPolicy` enum.
