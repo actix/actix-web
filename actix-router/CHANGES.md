@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.8
+
 - Compile each distinct route pattern once per process instead of once per worker.
 
 ## 0.5.7
