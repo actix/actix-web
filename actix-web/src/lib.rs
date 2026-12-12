@@ -53,6 +53,7 @@
 //! - Multipart streams
 //! - Static assets
 //! - SSL support using OpenSSL or Rustls
+//! - FastCGI server support using `FcgiServer` (optional, enabled with the `fcgi` feature)
 //! - Middlewares ([Logger, Session, CORS, etc](middleware))
 //! - Integrates with the [`awc` HTTP client](https://docs.rs/awc/)
 //! - Runs on stable Rust 1.89+
@@ -61,6 +62,7 @@
 //! - `cookies` - cookie (v0.16) support (enabled by default)
 //! - `cookies-0_18` - cookie (v0.18) support through `cookie_0_18` and methods ending in `_0_18`.
 //!   Both cookie features can be enabled together.
+//! - `fcgi` - FastCGI server support via `FcgiServer`
 //! - `macros` - routing and runtime macros (enabled by default)
 //! - `compress-brotli` - brotli content encoding compression support (enabled by default)
 //! - `compress-gzip` - gzip and deflate content encoding compression support (enabled by default)
@@ -103,6 +105,10 @@ mod data;
 pub mod dev;
 pub mod error;
 mod extract;
+#[cfg(feature = "fcgi")]
+mod fcgi;
+#[cfg(feature = "fcgi")]
+mod fcgi_server;
 pub mod guard;
 mod handler;
 mod helpers;
@@ -130,6 +136,9 @@ pub mod introspection;
 
 #[doc(inline)]
 pub use crate::error::Result;
+#[cfg(feature = "fcgi")]
+#[cfg_attr(docsrs, doc(cfg(feature = "fcgi")))]
+pub use crate::fcgi_server::FcgiServer;
 pub use crate::{
     app::App,
     error::{Error, ResponseError},

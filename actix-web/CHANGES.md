@@ -6,6 +6,7 @@
 - Add `Route::app_data` to override application data for a single route.
 - Add `%{redacted}U`, `%{redacted:FOO}U`, `%{redacted}r`, and `%{redacted:FOO}r` format specifiers to `middleware::Logger` to replace query parameter values with `***` or a custom string.
 - Add `logger!` macro (re-exported as `actix_web::middleware::logger!` under the `macros` feature) to validate `Logger` format strings at compile time.
+- Add `FcgiServer` behind the `fcgi` crate feature for serving Actix Web applications over FastCGI, including TCP/Unix listeners and an inherited-socket mode (`listen_stdio()`) for Apache process managers.
 
 ## 4.22.0
 

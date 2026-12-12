@@ -35,6 +35,7 @@
 - Multipart streams
 - Static assets
 - SSL support using OpenSSL or Rustls
+- FastCGI server support via `FcgiServer` (optional, enabled with the `fcgi` feature)
 - Middlewares ([Logger, Session, CORS, etc](https://actix.rs/docs/middleware/))
 - Integrates with the [`awc` HTTP client](https://docs.rs/awc/)
 - Runs on stable Rust 1.89+

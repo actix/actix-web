@@ -30,6 +30,7 @@ features = [
   "compress-zstd",
   "cookies",
   "cookies-0_18",
+  "fcgi",
   "secure-cookies",
 ]
 
@@ -84,6 +85,9 @@ macros = ["dep:actix-macros", "dep:actix-web-codegen"]
 # Cookies support
 cookies = ["dep:cookie"]
 cookies-0_18 = ["dep:cookie_0_18"]
+
+# FastCGI server support
+fcgi = ["tokio/io-util", "tokio/sync"]
 
 # Secure & signed cookies
 secure-cookies = ["cookies", "cookie/secure", "cookie_0_18?/secure"]
@@ -205,6 +209,10 @@ required-features = ["compress-brotli", "compress-gzip", "compress-zstd", "cooki
 name = "compression"
 required-features = ["compress-brotli", "compress-gzip", "compress-zstd"]
 
+[[test]]
+name = "test_fcgi"
+required-features = ["fcgi"]
+
 [[example]]
 name = "basic"
 required-features = ["compress-gzip"]
@@ -216,6 +224,10 @@ required-features = ["compress-gzip"]
 [[example]]
 name = "on-connect"
 required-features = []
+
+[[example]]
+name = "fcgi"
+required-features = ["fcgi", "macros"]
 
 [[bench]]
 name = "server"
