@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.8
+
 - Ignore `Range` headers when serving zero-length files instead of underflowing on suffix ranges.
 
 ## 0.7.7
