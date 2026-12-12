@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `header::is_token()` to validate HTTP tokens directly from bytes.
+
 ## 3.22.6
 
 - Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
