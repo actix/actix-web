@@ -102,6 +102,15 @@ struct Inner {
 
 impl Logger {
     /// Create `Logger` middleware with the specified `format`.
+    ///
+    #[cfg_attr(
+        feature = "macros",
+        doc = "When the `macros` feature is enabled, use [`logger!`](macro@crate::middleware::logger) to validate literal format strings at compile time."
+    )]
+    #[cfg_attr(
+        not(feature = "macros"),
+        doc = "When the `macros` feature is enabled, use `actix_web::middleware::logger!` to validate literal format strings at compile time."
+    )]
     pub fn new(format: &str) -> Logger {
         Logger(Rc::new(Inner {
             format: Format::new(format),
@@ -1263,6 +1272,87 @@ mod tests {
                 "/test?a=1"
             ),
             "%{redacted}U %{redacted}r %{redacted:[redacted]}U"
+        );
+    }
+
+    #[cfg(feature = "macros")]
+    #[tokio::test(flavor = "local")]
+    async fn test_logger_macro_matches_runtime_format() {
+        let mut macro_logger = crate::middleware::logger!(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let mut runtime_logger = Logger::new(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#,
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let macro_format = &mut Rc::get_mut(&mut macro_logger.0).unwrap().format;
+        let runtime_format = &mut Rc::get_mut(&mut runtime_logger.0).unwrap().format;
+
+        let req = TestRequest::default()
+            .uri("/hello?a=1")
+            .peer_addr("127.0.0.1:8081".parse().unwrap())
+            .insert_header((
+                header::USER_AGENT,
+                header::HeaderValue::from_static("ACTIX-WEB"),
+            ))
+            .insert_header((
+                header::FORWARDED,
+                header::HeaderValue::from_static("for=192.0.2.60;proto=http;by=203.0.113.43"),
+            ))
+            .to_srv_request();
+
+        let now = OffsetDateTime::now_utc();
+
+        for unit in &mut macro_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let http_req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(
+            http_req,
+            HttpResponse::Ok()
+                .insert_header(("X-Test", "res-header"))
+                .finish(),
+        );
+
+        for unit in &mut macro_format.0 {
+            unit.render_response(&res);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_response(&res);
+        }
+
+        let macro_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &macro_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let runtime_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &runtime_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let macro_output = FormatDisplay(&macro_render).to_string();
+        let runtime_output = FormatDisplay(&runtime_render).to_string();
+
+        assert_eq!(macro_output, runtime_output);
+        assert_eq!(
+            macro_output,
+            r#"% 127.0.0.1 "GET /hello?a=1 HTTP/1.1" "GET /hello?a=*** HTTP/1.1" "/hello?a=[hidden]" 200 256 /hello 192.0.2.60 "ACTIX-WEB" "res-header" req_val res_val"#
         );
     }
 }

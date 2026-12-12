@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Support repeated `app_data = expression` attributes on method handlers and `#[route]`.
+## 4.7.0
+
+- Add `logger!` macro to validate `Logger` format strings at compile time.
+- Accept repeated `app_data = expression` attributes on `#[get]`, `#[post]`, etc. and `#[route]` for local app data overrides.
 
 ## 4.6.0
 
