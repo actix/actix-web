@@ -4,7 +4,7 @@
 
 ## 0.7.8
 
-- Ignore `Range` headers when serving zero-length files instead of underflowing on suffix ranges.
+- Always respond with 200 OK when serving zero-length files, ignoring `Range` headers.
 
 ## 0.7.7
 
