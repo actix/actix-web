@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compile each distinct route pattern once per process instead of once per worker.
+
 ## 0.5.7
 
 - Improve performance for paths that do not contain any `%` characters.
