@@ -253,8 +253,15 @@ mod identity;
 mod logger;
 mod normalize;
 
+/// See [`Logger`], [`Logger::new`], [`Logger::custom_request_replace`], and
+/// [`Logger::custom_response_replace`] for configuration options.
+#[cfg(feature = "macros")]
+pub use actix_web_codegen::logger;
+
 #[cfg(feature = "__compress")]
 pub use self::compress::Compress;
+#[doc(hidden)]
+pub use self::logger::__LoggerFormatUnit;
 pub use self::{
     compat::Compat,
     condition::Condition,

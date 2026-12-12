@@ -1,0 +1,19 @@
+error: missing format string literal for logger macro; expected: logger!("%a \"%r\" %s")
+ --> tests/trybuild/fail/logger-invalid-args-fail.rs:6:13
+  |
+6 |     let _ = logger!();
+  |             ^^^^^^^^^
+  |
+  = note: this error originates in the macro `logger` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: argument to logger macro must be a string literal
+ --> tests/trybuild/fail/logger-invalid-args-fail.rs:7:21
+  |
+7 |     let _ = logger!(FMT);
+  |                     ^^^
+
+error: argument to logger macro must be a string literal
+ --> tests/trybuild/fail/logger-invalid-args-fail.rs:8:21
+  |
+8 |     let _ = logger!(123);
+  |                     ^^^

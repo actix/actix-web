@@ -1,0 +1,17 @@
+error: unknown logger format specifier '%z'; valid specifiers are %%, %a, %t, %r, %s, %b, %T, %D, %U, or %{...}a/i/o/e/r/U/xi/xo
+ --> tests/trybuild/fail/logger-invalid-specifier-fail.rs:4:21
+  |
+4 |     let _ = logger!("%z");
+  |                     ^^^^
+
+error: unknown logger format specifier '%P'; valid specifiers are %%, %a, %t, %r, %s, %b, %T, %D, %U, or %{...}a/i/o/e/r/U/xi/xo
+ --> tests/trybuild/fail/logger-invalid-specifier-fail.rs:5:21
+  |
+5 |     let _ = logger!("%P");
+  |                     ^^^^
+
+error: incomplete format specifier at end of logger format string; use '%%' for a literal '%'
+ --> tests/trybuild/fail/logger-invalid-specifier-fail.rs:6:21
+  |
+6 |     let _ = logger!("%a %");
+  |                     ^^^^^^

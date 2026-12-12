@@ -155,6 +155,9 @@ codegen_reexport!(connect);
 codegen_reexport!(delete);
 codegen_reexport!(get);
 codegen_reexport!(head);
+/// See [`middleware::Logger`] for configuration options.
+#[cfg(feature = "macros")]
+pub use actix_web_codegen::logger;
 codegen_reexport!(main);
 codegen_reexport!(options);
 codegen_reexport!(patch);
