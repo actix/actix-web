@@ -232,10 +232,13 @@ macro_rules! common_header {
         $(#[$attrs])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $id {
-            /// Any value is a match
+            /// Matches any current representation.
+            ///
+            /// A wildcard must stand alone. For malformed lists, the parser uses `Any` only
+            /// if it finds an unquoted `*` and no valid entity tags across all field lines.
             Any,
 
-            /// Only the listed items are a match
+            /// Matches only the listed entity tags. A quoted `"*"` is a literal entity tag.
             Items(Vec<$item>),
         }
 
@@ -247,17 +250,9 @@ macro_rules! common_header {
 
             #[inline]
             fn parse<M: $crate::HttpMessage>(msg: &M) -> Result<Self, $crate::error::ParseError> {
-                let is_any = msg
-                    .headers()
-                    .get(Self::name())
-                    .is_some_and(|hdr| hdr.as_bytes().trim_ascii() == b"*");
+                let headers = msg.headers().get_all(Self::name());
 
-                if is_any {
-                    Ok($id::Any)
-                } else {
-                    let headers = msg.headers().get_all(Self::name());
-                    Ok($id::Items(<$item>::parse_list(headers)))
-                }
+                Ok(<$item>::parse_list(headers).map_or(Self::Any, Self::Items))
             }
         }
 

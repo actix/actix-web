@@ -165,8 +165,12 @@ impl EntityTag {
         Ok(Self { weak, tag, raw })
     }
 
-    pub(super) fn parse_list<'a>(headers: impl Iterator<Item = &'a HeaderValue>) -> Vec<Self> {
+    /// Returns `None` only when a wildcard occurs without any valid entity tags.
+    pub(super) fn parse_list<'a>(
+        headers: impl Iterator<Item = &'a HeaderValue>,
+    ) -> Option<Vec<Self>> {
         let mut tags = Vec::new();
+        let mut wildcard = false;
 
         for header in headers {
             // Backslashes are literal in opaque tags (RFC 9110 §8.8.3).
@@ -179,10 +183,22 @@ impl EntityTag {
                 byte == b',' && !quoted
             });
 
-            tags.extend(items.filter_map(|item| Self::from_bytes(item.trim_ascii()).ok()));
+            for item in items {
+                let item = item.trim_ascii();
+
+                if item == b"*" {
+                    wildcard = true;
+                } else if let Ok(tag) = Self::from_bytes(item) {
+                    tags.push(tag);
+                }
+            }
         }
 
-        tags
+        if wildcard && tags.is_empty() {
+            None
+        } else {
+            Some(tags)
+        }
     }
 
     pub(super) fn list_value(tags: &[Self]) -> Result<HeaderValue, InvalidHeaderValue> {
@@ -234,7 +250,83 @@ impl TryIntoHeaderValue for EntityTag {
 
 #[cfg(test)]
 mod tests {
+    use actix_http::test::TestRequest;
+
     use super::EntityTag;
+    use crate::http::header::{Header, IfMatch, IfNoneMatch, IF_MATCH, IF_NONE_MATCH};
+
+    fn parse_conditions(lines: &[&str]) -> (IfMatch, IfNoneMatch) {
+        let mut req = TestRequest::default();
+
+        for &line in lines {
+            req.append_header((IF_MATCH, line));
+            req.append_header((IF_NONE_MATCH, line));
+        }
+
+        let req = req.finish();
+
+        (
+            IfMatch::parse(&req).unwrap(),
+            IfNoneMatch::parse(&req).unwrap(),
+        )
+    }
+
+    #[test]
+    fn wildcard_matches_any_without_valid_tags() {
+        for lines in [
+            &["*", "*"][..],
+            &["*, *"],
+            &[" *\t,\t* "],
+            &["*, foo"],
+            &["foo", "*"],
+        ] {
+            assert_eq!(
+                parse_conditions(lines),
+                (IfMatch::Any, IfNoneMatch::Any),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_entity_tags_take_precedence_over_wildcards() {
+        for lines in [
+            &["*", "\"a\""][..],
+            &["\"a\"", "*"],
+            &["*, \"a\""],
+            &["\"a\", *"],
+            &["*, foo", "\"a\", *"],
+        ] {
+            let tags = vec![EntityTag::new_strong("a".to_owned())];
+
+            assert_eq!(
+                parse_conditions(lines),
+                (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_asterisks_are_entity_tags() {
+        let tags = vec![
+            EntityTag::new_strong("*".to_owned()),
+            EntityTag::new_weak("a,*,b".to_owned()),
+        ];
+
+        assert_eq!(
+            parse_conditions(&[r#"*, "*""#, r#"W/"a,*,b", *"#]),
+            (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags))
+        );
+    }
+
+    #[test]
+    fn invalid_members_without_a_wildcard_keep_the_empty_list() {
+        assert_eq!(
+            parse_conditions(&["*foo, foo"]),
+            (IfMatch::Items(vec![]), IfNoneMatch::Items(vec![]))
+        );
+    }
 
     #[test]
     fn test_etag_parse_success() {
