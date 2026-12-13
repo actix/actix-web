@@ -36,11 +36,7 @@ pub enum Message<T> {
     Chunk(Option<Bytes>),
 }
 
-impl<T> From<T> for Message<T> {
-    fn from(item: T) -> Self {
-        Message::Item(item)
-    }
-}
+impl_more::impl_enum_from!(<T> in T => Message<T>::Item);
 
 /// Incoming request type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

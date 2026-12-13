@@ -399,14 +399,11 @@ pub(crate) struct MethodGuard(HttpMethod);
 
 impl Guard for MethodGuard {
     fn check(&self, ctx: &GuardContext<'_>) -> bool {
-        let registered = ctx.req_data_mut().remove::<RegisteredMethods>();
+        let mut extensions = ctx.req_data_mut();
+        let methods = extensions.get_or_insert_with(|| RegisteredMethods(Vec::new()));
 
-        if let Some(mut methods) = registered {
+        if !methods.0.contains(&self.0) {
             methods.0.push(self.0.clone());
-            ctx.req_data_mut().insert(methods);
-        } else {
-            ctx.req_data_mut()
-                .insert(RegisteredMethods(vec![self.0.clone()]));
         }
 
         ctx.head().method == self.0

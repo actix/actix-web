@@ -53,7 +53,9 @@ pub use self::{
         parse_extended_value, q, Charset, ContentEncoding, ExtendedValue, HttpDate, LanguageTag,
         Quality, QualityItem,
     },
-    utils::{fmt_comma_delimited, from_comma_delimited, from_one_raw_str, http_percent_encode},
+    utils::{
+        fmt_comma_delimited, from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
+    },
 };
 
 /// An interface for types that already represent a valid header.
@@ -66,7 +68,7 @@ pub trait Header: TryIntoHeaderValue {
 }
 
 /// This encode set is used for HTTP header values and is defined at
-/// <https://datatracker.ietf.org/doc/html/rfc5987#section-3.2>.
+/// <https://www.rfc-editor.org/info/rfc5987/#section-3.2>.
 pub(crate) const HTTP_VALUE: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')

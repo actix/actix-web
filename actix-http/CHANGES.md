@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- Add `header::is_token()` to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Fix `header::from_comma_delimited()` rejecting a whole field when one element contains non-ASCII bytes. Skip individual elements with invalid UTF-8 and trim only spaces and tabs.
+
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
+## 3.22.2
+
+- Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
+- Reject HTTP/1 requests with user info, path, query, or fragment delimiters in `Host`.
+- Reject HTTP/1 request targets with a fragment.
+- Reject HTTP/1 requests with asterisk-form request target not using `OPTIONS` method.
+- Reject HTTP/1 requests with multiple `Content-Type` header fields.
+
+## 3.22.1
+
+- Apply client request timeout while auto-h2c mode waits for the first bytes on a connection. [GHSA-p4cp-vhp5-73wj](https://github.com/actix/actix-web/security/advisories/GHSA-p4cp-vhp5-73wj)
+- Enforce client request (head) timeout on the first HTTP/2 request.
+- Reduce inline size of `HeaderMap` values from 4 to 2, making most operations faster in the common case.
+
 ## 3.22.0
 
 - Allow `InfallibleStream` to wrap streams with any item type.

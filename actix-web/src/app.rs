@@ -488,6 +488,27 @@ mod tests {
     };
 
     #[tokio::test(flavor = "local")]
+    async fn test_overlapping_routes_list_allowed_method_once() {
+        let srv = init_service(
+            App::new()
+                .route("/test", web::get().to(HttpResponse::Ok))
+                .route("/{id}", web::get().to(HttpResponse::Created)),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/test").to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let req = TestRequest::with_uri("/test")
+            .method(Method::OPTIONS)
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "GET");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_default_resource() {
         let srv =
             init_service(App::new().service(web::resource("/test").to(HttpResponse::Ok))).await;

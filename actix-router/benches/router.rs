@@ -2,7 +2,7 @@
 
 use std::hint::black_box;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use divan::Bencher;
 
 macro_rules! register {
     (colon) => {{
@@ -165,62 +165,59 @@ fn call() -> impl Iterator<Item = &'static str> {
     IntoIterator::into_iter(arr)
 }
 
-fn compare_routers(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Compare Routers");
-
-    let mut actix = actix_router::Router::<bool>::build();
+#[divan::bench]
+fn actix_router_recognize_routes(b: Bencher<'_, '_>) {
+    let mut router = actix_router::Router::<bool>::build();
     for route in register!(brackets) {
-        actix.path(route, true);
+        router.path(route, true);
     }
-    let actix = actix.finish();
-    group.bench_function("actix", |b| {
-        b.iter(|| {
-            for route in call() {
-                let mut path = actix_router::Path::new(route);
-                black_box(actix.recognize(&mut path).unwrap());
-            }
-        });
-    });
+    let router = router.finish();
 
-    let regex_set = regex::RegexSet::new(register!(regex)).unwrap();
-    group.bench_function("regex", |b| {
-        b.iter(|| {
-            for route in call() {
-                black_box(regex_set.matches(route));
-            }
-        });
+    b.bench_local(|| {
+        for route in call() {
+            let mut path = actix_router::Path::new(route);
+            black_box(router.recognize(&mut path).unwrap());
+        }
     });
-
-    group.finish();
 }
 
-fn bench_engine_comparison(c: &mut Criterion) {
-    let mut group = c.benchmark_group("Dynamic Engine Comparison");
+#[divan::bench]
+fn actix_router_match_routes_with_regex_set(b: Bencher<'_, '_>) {
+    let regex_set = regex::RegexSet::new(register!(regex)).unwrap();
+    b.bench_local(|| {
+        for route in call() {
+            black_box(regex_set.matches(route));
+        }
+    });
+}
 
-    // 1. Auto-detected SimpleDynamic fast path
+#[divan::bench]
+fn actix_router_simple_dynamic_fast_path(b: Bencher<'_, '_>) {
+    // Auto-detected SimpleDynamic fast path
     let fast_rdef = actix_router::ResourceDef::new("/users/{id}/posts/{slug}");
-
-    // 2. Heavy Regex path (bypasses fast path with custom regex constraint)
-    let regex_rdef = actix_router::ResourceDef::new(r"/users/{id:[^/]+}/posts/{slug:[^/]+}");
-
     let sample_url = "/users/1337/posts/systems-design-in-rust";
 
-    group.bench_function("simple_dynamic (fast-path)", |b| {
-        b.iter(|| {
-            let mut path = actix_router::Path::new(std::hint::black_box(sample_url));
-            std::hint::black_box(fast_rdef.capture_match_info(&mut path))
-        });
+    b.bench_local(|| {
+        let mut path = actix_router::Path::new(black_box(sample_url));
+        black_box(fast_rdef.capture_match_info(&mut path));
     });
-
-    group.bench_function("regex_dynamic (heavy DFA)", |b| {
-        b.iter(|| {
-            let mut path = actix_router::Path::new(std::hint::black_box(sample_url));
-            std::hint::black_box(regex_rdef.capture_match_info(&mut path))
-        });
-    });
-
-    group.finish();
 }
 
-criterion_group!(benches, compare_routers, bench_engine_comparison);
-criterion_main!(benches);
+#[divan::bench]
+fn actix_router_regex_dynamic_heavy_dfa(b: Bencher<'_, '_>) {
+    // Heavy Regex path (bypasses fast path with custom regex constraint)
+    let regex_rdef = actix_router::ResourceDef::new(r"/users/{id:[^/]+}/posts/{slug:[^/]+}");
+    let sample_url = "/users/1337/posts/systems-design-in-rust";
+
+    b.bench_local(|| {
+        let mut path = actix_router::Path::new(black_box(sample_url));
+        black_box(regex_rdef.capture_match_info(&mut path));
+    });
+}
+
+#[global_allocator]
+static ALLOC: divan::AllocProfiler = divan::AllocProfiler::system();
+
+fn main() {
+    divan::main();
+}
