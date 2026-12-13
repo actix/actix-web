@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `header::is_token()` to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
 
 ## 3.22.6
 
