@@ -26,6 +26,8 @@ pub fn is_token(value: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
 }
 
+// TODO(v5): This parser skips invalid members and always returns Ok. Decide whether to return
+// Vec<T> directly and whether to add a fallible variant that reports invalid members.
 /// Reads a comma-delimited raw header into a Vec.
 ///
 /// A comma inside a quoted string does not delimit list elements. See [RFC 9110 §5.6.1] and
