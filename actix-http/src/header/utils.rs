@@ -5,6 +5,27 @@ use std::{fmt, str::FromStr};
 use super::HeaderValue;
 use crate::{error::ParseError, header::HTTP_VALUE};
 
+/// Returns `true` if the bytes form a non-empty HTTP token as defined in [RFC 9110 §5.6.2].
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::is_token;
+///
+/// assert!(is_token(b"max-age"));
+/// assert!(!is_token(b"max age"));
+/// assert!(!is_token(b""));
+/// ```
+///
+/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+#[inline]
+pub fn is_token(value: &[u8]) -> bool {
+    !value.is_empty()
+        && value
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
 /// Reads a comma-delimited raw header into a Vec.
 ///
 /// A comma inside a quoted string does not delimit list elements. See [RFC 9110 §5.6.1] and
@@ -117,6 +138,20 @@ pub fn http_percent_encode(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_grammar() {
+        assert!(!is_token(b""));
+        assert!(is_token(b"max-age"));
+
+        for byte in 0..=u8::MAX {
+            // A token can contain any visible ASCII byte except a delimiter.
+            let expected = byte.is_ascii_graphic() && !b"\"(),/:;<=>?@[\\]{}".contains(&byte);
+
+            assert_eq!(is_token(&[byte]), expected, "byte {byte:#04x}");
+            assert_eq!(is_token(&[b'a', byte, b'z']), expected, "byte {byte:#04x}");
+        }
+    }
 
     #[test]
     fn comma_delimited_parsing() {
