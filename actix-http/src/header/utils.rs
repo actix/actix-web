@@ -18,6 +18,7 @@ use crate::{error::ParseError, header::HTTP_VALUE};
 /// ```
 ///
 /// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+#[doc(alias = "tchar", alias = "is_http_token")]
 #[inline]
 pub fn is_token(value: &[u8]) -> bool {
     !value.is_empty()
@@ -49,6 +50,11 @@ pub fn is_token(value: &[u8]) -> bool {
 ///
 /// [token]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
 /// [quoted string]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+#[doc(
+    alias = "parse_token_or_quoted_string",
+    alias = "unquote",
+    alias = "quoted-string"
+)]
 pub fn parse_parameter_value(arg: &str) -> Option<Cow<'_, str>> {
     if is_token(arg.as_bytes()) {
         return Some(Cow::Borrowed(arg));
@@ -94,6 +100,11 @@ pub fn parse_parameter_value(arg: &str) -> Option<Cow<'_, str>> {
 /// assert_eq!(param, r#"filename="my report.pdf""#);
 /// assert_eq!(display_parameter_value("report.pdf").to_string(), "report.pdf");
 /// ```
+#[doc(
+    alias = "fmt_parameter_value",
+    alias = "quote",
+    alias = "quoted-string"
+)]
 pub fn display_parameter_value(value: &str) -> impl fmt::Display + '_ {
     DisplayParameterValue(value)
 }
@@ -136,6 +147,7 @@ impl fmt::Display for DisplayParameterValue<'_> {
 /// [RFC 9110 §5.5]: https://www.rfc-editor.org/info/rfc9110/#section-5.5
 /// [RFC 9110 §5.6.1]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.1
 /// [RFC 9110 §5.6.4]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.4
+#[doc(alias = "parse_comma_delimited", alias = "parse_list")]
 #[inline]
 pub fn from_comma_delimited<'a, I, T>(all: I) -> Result<Vec<T>, ParseError>
 where
@@ -198,6 +210,7 @@ pub fn from_one_raw_str<T: FromStr>(val: Option<&HeaderValue>) -> Result<T, Pars
 }
 
 /// Format an array into a comma-delimited string.
+#[doc(alias = "fmt_list", alias = "format_list")]
 #[inline]
 pub fn fmt_comma_delimited<T>(f: &mut fmt::Formatter<'_>, parts: &[T]) -> fmt::Result
 where
