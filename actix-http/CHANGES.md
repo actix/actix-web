@@ -4,6 +4,7 @@
 
 - Add `header::is_token()` to validate HTTP tokens directly from bytes.
 - Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Fix `header::from_comma_delimited()` rejecting a whole field when one element contains non-ASCII bytes. Skip individual elements with invalid UTF-8 and trim only spaces and tabs.
 
 ## 3.22.6
 

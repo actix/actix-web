@@ -79,6 +79,18 @@ common_header! {
     (Accept, header::ACCEPT) => (QualityItem<Mime>)*
 
     test_parse_and_format {
+        #[test]
+        fn accepts_obs_text_in_quoted_parameters() {
+            let raw = r#"text/plain;foo="café"; q=0.5"#;
+            let req = test::TestRequest::default()
+                .insert_header((header::ACCEPT, raw.as_bytes()))
+                .finish();
+
+            let parsed = Accept::parse(&req).unwrap();
+            assert_eq!(parsed.preference().get_param("foo").unwrap(), "café");
+            assert_eq!(parsed.try_into_value().unwrap().as_bytes(), raw.as_bytes());
+        }
+
         // Tests from the RFC
          crate::http::header::common_header_test!(
             test1,

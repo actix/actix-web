@@ -48,6 +48,15 @@ crate::http::header::common_header! {
     (Allow, header::ALLOW) => (Method)*
 
     test_parse_and_format {
+        #[test]
+        fn trims_only_http_whitespace() {
+            let req = test::TestRequest::default()
+                .insert_header((header::ALLOW, "GET\u{a0}, \tPOST\t".as_bytes()))
+                .finish();
+
+            assert_eq!(Allow::parse(&req).unwrap(), Allow(vec![Method::POST]));
+        }
+
         // from the RFC
 
         crate::http::header::common_header_test!(
