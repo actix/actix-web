@@ -26,25 +26,30 @@ pub fn is_token(value: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
 }
 
-/// Parses one HTTP token or quoted string ([RFC 9110 §5.6.2] and [§5.6.4]).
+/// Parses the value after `=` in an HTTP header parameter.
 ///
-/// Pass only the value, without surrounding whitespace. Returns `None` for invalid syntax.
-/// Tokens are borrowed. Quoted strings are unquoted and backslash escapes are decoded.
-/// This helper accepts UTF-8 text only.
+/// Use this when the parameter allows a [token] or a [quoted string]. Pass only the UTF-8
+/// value, without surrounding whitespace. For extended parameters such as `filename*`,
+/// use [`parse_extended_value`](crate::header::parse_extended_value).
+///
+/// Returns a borrowed token or an owned string with the surrounding quotes removed and
+/// backslash escapes decoded. Returns `None` for invalid syntax.
 ///
 /// # Examples
 ///
 /// ```
-/// use actix_http::header::parse_token_or_quoted_string;
+/// use actix_http::header::parse_parameter_value;
 ///
-/// assert_eq!(parse_token_or_quoted_string("abc").as_deref(), Some("abc"));
-/// assert_eq!(parse_token_or_quoted_string(r#""a\"b""#).as_deref(), Some("a\"b"));
-/// assert_eq!(parse_token_or_quoted_string("a b"), None);
+/// let (_, value) = r#"filename="my report.pdf""#.split_once('=').unwrap();
+/// assert_eq!(parse_parameter_value(value).as_deref(), Some("my report.pdf"));
+/// assert_eq!(parse_parameter_value("report.pdf").as_deref(), Some("report.pdf"));
+/// assert_eq!(parse_parameter_value(r#""a\"b""#).as_deref(), Some("a\"b"));
+/// assert_eq!(parse_parameter_value("a b"), None);
 /// ```
 ///
-/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
-/// [§5.6.4]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
-pub fn parse_token_or_quoted_string(arg: &str) -> Option<Cow<'_, str>> {
+/// [token]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+/// [quoted string]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+pub fn parse_parameter_value(arg: &str) -> Option<Cow<'_, str>> {
     if is_token(arg.as_bytes()) {
         return Some(Cow::Borrowed(arg));
     }
@@ -70,7 +75,11 @@ pub fn parse_token_or_quoted_string(arg: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(value))
 }
 
-/// Formats a value as an HTTP token if possible, or as a quoted string otherwise.
+/// Formats an HTTP header parameter value, adding quotes and escapes when needed.
+///
+/// Use this to write the value after `=` when the parameter allows a token or a quoted
+/// string. Pass the decoded value without surrounding quotes. For extended parameters
+/// such as `filename*`, use [`ExtendedValue`](crate::header::ExtendedValue).
 ///
 /// Escapes double quotes and backslashes directly in the formatter. Other characters are
 /// written unchanged. The caller must ensure that the value contains no ASCII control
@@ -79,18 +88,19 @@ pub fn parse_token_or_quoted_string(arg: &str) -> Option<Cow<'_, str>> {
 /// # Examples
 ///
 /// ```
-/// use actix_http::header::token_or_quoted_string;
+/// use actix_http::header::display_parameter_value;
 ///
-/// assert_eq!(token_or_quoted_string("abc").to_string(), "abc");
-/// assert_eq!(token_or_quoted_string("a,b").to_string(), r#""a,b""#);
+/// let param = format!("filename={}", display_parameter_value("my report.pdf"));
+/// assert_eq!(param, r#"filename="my report.pdf""#);
+/// assert_eq!(display_parameter_value("report.pdf").to_string(), "report.pdf");
 /// ```
-pub fn token_or_quoted_string(value: &str) -> impl fmt::Display + '_ {
-    TokenOrQuotedString(value)
+pub fn display_parameter_value(value: &str) -> impl fmt::Display + '_ {
+    DisplayParameterValue(value)
 }
 
-struct TokenOrQuotedString<'a>(&'a str);
+struct DisplayParameterValue<'a>(&'a str);
 
-impl fmt::Display for TokenOrQuotedString<'_> {
+impl fmt::Display for DisplayParameterValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let arg = self.0;
 
@@ -235,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn token_or_quoted_string_round_trip() {
+    fn parameter_value_round_trip() {
         for (value, encoded) in [
             ("max-age", "max-age"),
             ("", r#""""#),
@@ -244,25 +254,19 @@ mod tests {
             ("a\tb", "\"a\tb\""),
             (r#"a"b\"#, r#""a\"b\\""#),
         ] {
-            assert_eq!(token_or_quoted_string(value).to_string(), encoded);
-            assert_eq!(
-                parse_token_or_quoted_string(encoded).as_deref(),
-                Some(value)
-            );
+            assert_eq!(display_parameter_value(value).to_string(), encoded);
+            assert_eq!(parse_parameter_value(encoded).as_deref(), Some(value));
         }
 
         assert!(matches!(
-            parse_token_or_quoted_string("token"),
+            parse_parameter_value("token"),
             Some(Cow::Borrowed("token"))
         ));
-        assert_eq!(
-            parse_token_or_quoted_string(r#""a\b""#).as_deref(),
-            Some("ab")
-        );
+        assert_eq!(parse_parameter_value(r#""a\b""#).as_deref(), Some("ab"));
     }
 
     #[test]
-    fn invalid_token_or_quoted_string() {
+    fn invalid_parameter_value() {
         for value in [
             "",
             " token",
@@ -274,7 +278,7 @@ mod tests {
             "\"a\\\rb\"",
             "\"\x7f\"",
         ] {
-            assert_eq!(parse_token_or_quoted_string(value), None, "{value:?}");
+            assert_eq!(parse_parameter_value(value), None, "{value:?}");
         }
     }
 

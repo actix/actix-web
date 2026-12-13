@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `header::parse_token_or_quoted_string()` and `header::token_or_quoted_string()` to parse and format HTTP tokens and quoted strings.
+- Add `header::parse_parameter_value()` and `header::display_parameter_value()` to parse and format HTTP header parameter values.
 - Add `header::is_token()` to validate HTTP tokens directly from bytes.
 - Allow UTF-8 in quoted parameters of `QualityItem` values.
 - Fix `header::from_comma_delimited()` rejecting a whole field when one element contains non-ASCII bytes. Skip individual elements with invalid UTF-8 and trim only spaces and tabs.

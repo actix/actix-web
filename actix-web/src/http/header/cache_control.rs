@@ -172,7 +172,7 @@ impl_more::impl_display_enum! {
     ProxyRevalidate => "proxy-revalidate",
     SMaxAge(secs) => "s-maxage={secs}",
     Extension(name, None) => "{name}",
-    Extension(name, Some(arg)) => ("{name}={}", header::token_or_quoted_string(arg)),
+    Extension(name, Some(arg)) => ("{name}={}", header::display_parameter_value(arg)),
 }
 
 impl str::FromStr for CacheDirective {
@@ -197,7 +197,7 @@ impl str::FromStr for CacheDirective {
 
             _ => match s.split_once('=') {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
-                    let arg = header::parse_token_or_quoted_string(arg).ok_or(None)?;
+                    let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
                     match name {
                         "max-age" => arg.parse().map(MaxAge).map_err(Some),
