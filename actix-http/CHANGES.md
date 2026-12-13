@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `header::display_comma_delimited()` to format a slice as a comma-delimited header list.
 - Add `header::parse_parameter_value()` and `header::display_parameter_value()` to parse and format HTTP header parameter values.
 - Add `header::is_token()` to validate HTTP tokens directly from bytes.
 - Allow UTF-8 in quoted parameters of `QualityItem` values.

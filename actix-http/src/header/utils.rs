@@ -209,7 +209,9 @@ pub fn from_one_raw_str<T: FromStr>(val: Option<&HeaderValue>) -> Result<T, Pars
     Err(ParseError::Header)
 }
 
-/// Format an array into a comma-delimited string.
+/// Writes a comma-delimited list directly to a formatter.
+///
+/// Use [`display_comma_delimited`] to include the list in a format string.
 #[doc(alias = "fmt_list", alias = "format_list")]
 #[inline]
 pub fn fmt_comma_delimited<T>(f: &mut fmt::Formatter<'_>, parts: &[T]) -> fmt::Result
@@ -228,6 +230,34 @@ where
     }
 
     Ok(())
+}
+
+/// Formats a slice as a comma-delimited HTTP header list.
+///
+/// Uses [`fmt_comma_delimited`] to write each item with its own [`Display`](fmt::Display)
+/// implementation, separated by a comma and a space. An empty slice writes nothing.
+/// Any required quoting or escaping is up to each item.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::display_comma_delimited;
+///
+/// let methods = ["GET", "HEAD", "POST"];
+/// let line = format!("Allow: {}", display_comma_delimited(&methods));
+/// assert_eq!(line, "Allow: GET, HEAD, POST");
+/// ```
+#[doc(alias = "display_list")]
+pub fn display_comma_delimited<T: fmt::Display>(parts: &[T]) -> impl fmt::Display + '_ {
+    DisplayCommaDelimited(parts)
+}
+
+struct DisplayCommaDelimited<'a, T>(&'a [T]);
+
+impl<T: fmt::Display> fmt::Display for DisplayCommaDelimited<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_comma_delimited(f, self.0)
+    }
 }
 
 /// Percent encode a sequence of bytes with a character set defined in [RFC 5987 §3.2].
@@ -293,6 +323,18 @@ mod tests {
         ] {
             assert_eq!(parse_parameter_value(value), None, "{value:?}");
         }
+    }
+
+    #[test]
+    fn comma_delimited_display() {
+        let parts = ["one", "two,three"].map(display_parameter_value);
+
+        assert_eq!(display_comma_delimited(&parts[..0]).to_string(), "");
+        assert_eq!(display_comma_delimited(&parts[..1]).to_string(), "one");
+        assert_eq!(
+            display_comma_delimited(&parts).to_string(),
+            r#"one, "two,three""#
+        );
     }
 
     #[test]
