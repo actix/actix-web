@@ -1,4 +1,4 @@
-use std::{borrow::Cow, str};
+use std::{borrow::Cow, fmt, str};
 
 use super::common_header;
 use crate::http::header;
@@ -58,7 +58,12 @@ common_header! {
 
         #[test]
         fn extension_arguments_preserve_quoted_text() {
-            for raw in [r#"example="café""#, r#"foo="a, \"b\"\\""#, r#"empty="""#] {
+            for raw in [
+                r#"example="café""#,
+                r#"foo="a, \"b\"\\""#,
+                r#"foo="\"\\é\\\"""#,
+                r#"empty="""#,
+            ] {
                 let parsed = raw.parse::<CacheDirective>().unwrap();
                 assert_eq!(parsed.to_string(), raw);
             }
@@ -167,28 +172,33 @@ impl_more::impl_display_enum! {
     ProxyRevalidate => "proxy-revalidate",
     SMaxAge(secs) => "s-maxage={secs}",
     Extension(name, None) => "{name}",
-    Extension(name, Some(arg)) => ("{name}={}", format_argument(arg)),
+    Extension(name, Some(arg)) => ("{name}={}", DirectiveArgument(arg)),
 }
 
-/// Borrows HTTP tokens unchanged. Otherwise, returns an owned quoted string with embedded
-/// double quotes and backslashes escaped.
-fn format_argument(arg: &str) -> Cow<'_, str> {
-    if header::is_token(arg.as_bytes()) {
-        return Cow::Borrowed(arg);
-    }
+/// Writes tokens unchanged and quotes other arguments directly into the formatter.
+struct DirectiveArgument<'a>(&'a str);
 
-    let mut quoted = String::with_capacity(arg.len() + 2);
-    quoted.push('"');
+impl fmt::Display for DirectiveArgument<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let arg = self.0;
 
-    for ch in arg.chars() {
-        if matches!(ch, '"' | '\\') {
-            quoted.push('\\');
+        if header::is_token(arg.as_bytes()) {
+            return f.write_str(arg);
         }
-        quoted.push(ch);
-    }
 
-    quoted.push('"');
-    Cow::Owned(quoted)
+        f.write_str("\"")?;
+
+        let mut start = 0;
+        for (idx, _) in arg.match_indices(['"', '\\']) {
+            f.write_str(&arg[start..idx])?;
+            f.write_str("\\")?;
+            // Include the escaped character at the start of the next slice.
+            start = idx;
+        }
+
+        f.write_str(&arg[start..])?;
+        f.write_str("\"")
+    }
 }
 
 /// Parses the argument after `=`. Returns `Some` with a borrowed token or an owned, unescaped
