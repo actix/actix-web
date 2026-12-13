@@ -238,7 +238,27 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub(crate) fn new(secure: bool, host: String, addr: SocketAddr) -> Self {
+    /// Creates a new `AppConfig`.
+    ///
+    /// `secure` controls whether the connection is considered secure when the request does not
+    /// provide a scheme. `host` is used for URL generation when the request does not provide a
+    /// `Host` header. `addr` is the local address of the connection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_web::dev::AppConfig;
+    ///
+    /// let config = AppConfig::new(
+    ///     false,
+    ///     "localhost:8080".to_owned(),
+    ///     "127.0.0.1:8080".parse().unwrap(),
+    /// );
+    ///
+    /// assert_eq!(config.host(), "localhost:8080");
+    /// assert_eq!(config.local_addr(), "127.0.0.1:8080".parse().unwrap());
+    /// ```
+    pub fn new(secure: bool, host: String, addr: SocketAddr) -> Self {
         AppConfig { secure, host, addr }
     }
 

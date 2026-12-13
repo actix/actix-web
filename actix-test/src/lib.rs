@@ -167,8 +167,7 @@ where
             let srv = match srv_cfg.stream {
                 StreamType::Tcp => match srv_cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -180,8 +179,7 @@ where
                             .tcp()
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -193,8 +191,7 @@ where
                             .tcp()
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -209,8 +206,7 @@ where
                 #[cfg(feature = "openssl")]
                 StreamType::Openssl(acceptor) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -222,8 +218,7 @@ where
                             .openssl(acceptor.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -235,8 +230,7 @@ where
                             .openssl(acceptor.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -251,8 +245,7 @@ where
                 #[cfg(feature = "rustls-0_20")]
                 StreamType::Rustls020(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -264,8 +257,7 @@ where
                             .rustls(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -277,8 +269,7 @@ where
                             .rustls(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -293,8 +284,7 @@ where
                 #[cfg(feature = "rustls-0_21")]
                 StreamType::Rustls021(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -306,8 +296,7 @@ where
                             .rustls_021(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -319,8 +308,7 @@ where
                             .rustls_021(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -335,8 +323,7 @@ where
                 #[cfg(feature = "rustls-0_22")]
                 StreamType::Rustls022(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -348,8 +335,7 @@ where
                             .rustls_0_22(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -361,8 +347,7 @@ where
                             .rustls_0_22(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -377,8 +362,7 @@ where
                 #[cfg(feature = "rustls-0_23")]
                 StreamType::Rustls023(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -390,8 +374,7 @@ where
                             .rustls_0_23(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
@@ -403,8 +386,7 @@ where
                             .rustls_0_23(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
+                        let app_cfg = AppConfig::new(false, local_addr.to_string(), local_addr);
 
                         let fac = factory()
                             .into_factory()
