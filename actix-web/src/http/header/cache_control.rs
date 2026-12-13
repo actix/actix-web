@@ -1,4 +1,4 @@
-use std::str;
+use std::{borrow::Cow, str};
 
 use super::common_header;
 use crate::http::header;
@@ -47,6 +47,21 @@ common_header! {
     (CacheControl, header::CACHE_CONTROL) => (CacheDirective)+
 
     test_parse_and_format {
+        #[test]
+        fn extension_arguments_preserve_quoted_text() {
+            for raw in [r#"example="café""#, r#"foo="a, \"b\"\\""#, r#"empty="""#] {
+                let parsed = raw.parse::<CacheDirective>().unwrap();
+                assert_eq!(parsed.to_string(), raw);
+            }
+        }
+
+        #[test]
+        fn directive_names_and_unquoted_arguments_must_be_tokens() {
+            for invalid in ["télé", "télé=1", "a b", "a=b c", "a=café", "a=\"unterminated"] {
+                assert!(invalid.parse::<CacheDirective>().is_err(), "{invalid}");
+            }
+        }
+
         common_header_test!(no_headers, [b""; 0], None);
         common_header_test!(empty_header, [b""; 1], None);
         common_header_test!(bad_syntax, [b"foo="], None);
@@ -143,10 +158,64 @@ impl_more::impl_display_enum! {
     ProxyRevalidate => "proxy-revalidate",
     SMaxAge(secs) => "s-maxage={secs}",
     Extension(name, None) => "{name}",
-    Extension(name, Some(arg)) => "{name}={arg}",
+    Extension(name, Some(arg)) => ("{name}={}", format_argument(arg)),
+}
+
+/// Borrows HTTP tokens unchanged. Otherwise, returns an owned quoted string with embedded
+/// double quotes and backslashes escaped.
+fn format_argument(arg: &str) -> Cow<'_, str> {
+    if header::is_token(arg.as_bytes()) {
+        return Cow::Borrowed(arg);
+    }
+
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+
+    for ch in arg.chars() {
+        if matches!(ch, '"' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(ch);
+    }
+
+    quoted.push('"');
+    Cow::Owned(quoted)
+}
+
+/// Parses the argument after `=`. Returns `Some` with a borrowed token or an owned, unescaped
+/// string for a quoted argument. The quoted argument `""` yields an empty string.
+///
+/// Returns `None` for invalid syntax, including an empty bare argument, an unescaped double
+/// quote inside a quoted string, or a trailing escape.
+fn parse_argument(arg: &str) -> Option<Cow<'_, str>> {
+    if header::is_token(arg.as_bytes()) {
+        return Some(Cow::Borrowed(arg));
+    }
+
+    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    let mut value = String::with_capacity(inner.len());
+
+    while let Some(ch) = chars.next() {
+        let ch = match ch {
+            '"' => return None,
+            '\\' => chars.next()?,
+            ch => ch,
+        };
+
+        if ch.is_ascii_control() && ch != '\t' {
+            return None;
+        }
+
+        value.push(ch);
+    }
+
+    Some(Cow::Owned(value))
 }
 
 impl str::FromStr for CacheDirective {
+    /// `Some` carries the integer parse error for a numeric directive. `None` indicates invalid
+    /// directive or argument syntax.
     type Err = Option<<u32 as str::FromStr>::Err>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -164,18 +233,20 @@ impl str::FromStr for CacheDirective {
             "private" => Ok(Private),
             "proxy-revalidate" => Ok(ProxyRevalidate),
 
-            _ => match s.find('=') {
-                Some(idx) if idx + 1 < s.len() => {
-                    match (&s[..idx], s[idx + 1..].trim_matches('"')) {
-                        ("max-age", secs) => secs.parse().map(MaxAge).map_err(Some),
-                        ("max-stale", secs) => secs.parse().map(MaxStale).map_err(Some),
-                        ("min-fresh", secs) => secs.parse().map(MinFresh).map_err(Some),
-                        ("s-maxage", secs) => secs.parse().map(SMaxAge).map_err(Some),
-                        (left, right) => Ok(Extension(left.to_owned(), Some(right.to_owned()))),
+            _ => match s.split_once('=') {
+                Some((name, arg)) if header::is_token(name.as_bytes()) => {
+                    let arg = parse_argument(arg).ok_or(None)?;
+
+                    match name {
+                        "max-age" => arg.parse().map(MaxAge).map_err(Some),
+                        "max-stale" => arg.parse().map(MaxStale).map_err(Some),
+                        "min-fresh" => arg.parse().map(MinFresh).map_err(Some),
+                        "s-maxage" => arg.parse().map(SMaxAge).map_err(Some),
+                        _ => Ok(Extension(name.to_owned(), Some(arg.into_owned()))),
                     }
                 }
-                Some(_) => Err(None),
-                None => Ok(Extension(s.to_owned(), None)),
+                None if header::is_token(s.as_bytes()) => Ok(Extension(s.to_owned(), None)),
+                _ => Err(None),
             },
         }
     }
