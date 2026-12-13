@@ -161,6 +161,8 @@ impl_more::impl_display_enum! {
     Extension(name, Some(arg)) => ("{name}={}", format_argument(arg)),
 }
 
+/// Borrows HTTP tokens unchanged. Otherwise, returns an owned quoted string with embedded
+/// double quotes and backslashes escaped.
 fn format_argument(arg: &str) -> Cow<'_, str> {
     if header::is_token(arg.as_bytes()) {
         return Cow::Borrowed(arg);
@@ -180,6 +182,11 @@ fn format_argument(arg: &str) -> Cow<'_, str> {
     Cow::Owned(quoted)
 }
 
+/// Parses the argument after `=`. Returns `Some` with a borrowed token or an owned, unescaped
+/// string for a quoted argument. The quoted argument `""` yields an empty string.
+///
+/// Returns `None` for invalid syntax, including an empty bare argument, an unescaped double
+/// quote inside a quoted string, or a trailing escape.
 fn parse_argument(arg: &str) -> Option<Cow<'_, str>> {
     if header::is_token(arg.as_bytes()) {
         return Some(Cow::Borrowed(arg));
@@ -207,6 +214,8 @@ fn parse_argument(arg: &str) -> Option<Cow<'_, str>> {
 }
 
 impl str::FromStr for CacheDirective {
+    /// `Some` carries the integer parse error for a numeric directive. `None` indicates invalid
+    /// directive or argument syntax.
     type Err = Option<<u32 as str::FromStr>::Err>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
