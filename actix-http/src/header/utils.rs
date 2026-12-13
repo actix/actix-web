@@ -1,6 +1,6 @@
 //! Header parsing utilities.
 
-use std::{fmt, str::FromStr};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 use super::HeaderValue;
 use crate::{error::ParseError, header::HTTP_VALUE};
@@ -24,6 +24,93 @@ pub fn is_token(value: &[u8]) -> bool {
         && value
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+/// Parses one HTTP token or quoted string ([RFC 9110 §5.6.2] and [§5.6.4]).
+///
+/// Pass only the value, without surrounding whitespace. Returns `None` for invalid syntax.
+/// Tokens are borrowed. Quoted strings are unquoted and backslash escapes are decoded.
+/// This helper accepts UTF-8 text only.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::parse_token_or_quoted_string;
+///
+/// assert_eq!(parse_token_or_quoted_string("abc").as_deref(), Some("abc"));
+/// assert_eq!(parse_token_or_quoted_string(r#""a\"b""#).as_deref(), Some("a\"b"));
+/// assert_eq!(parse_token_or_quoted_string("a b"), None);
+/// ```
+///
+/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+/// [§5.6.4]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+pub fn parse_token_or_quoted_string(arg: &str) -> Option<Cow<'_, str>> {
+    if is_token(arg.as_bytes()) {
+        return Some(Cow::Borrowed(arg));
+    }
+
+    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    let mut value = String::with_capacity(inner.len());
+
+    while let Some(ch) = chars.next() {
+        let ch = match ch {
+            '"' => return None,
+            '\\' => chars.next()?,
+            ch => ch,
+        };
+
+        if ch.is_ascii_control() && ch != '\t' {
+            return None;
+        }
+
+        value.push(ch);
+    }
+
+    Some(Cow::Owned(value))
+}
+
+/// Formats a value as an HTTP token if possible, or as a quoted string otherwise.
+///
+/// Escapes double quotes and backslashes directly in the formatter. Other characters are
+/// written unchanged. The caller must ensure that the value contains no ASCII control
+/// characters except horizontal tabs.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::token_or_quoted_string;
+///
+/// assert_eq!(token_or_quoted_string("abc").to_string(), "abc");
+/// assert_eq!(token_or_quoted_string("a,b").to_string(), r#""a,b""#);
+/// ```
+pub fn token_or_quoted_string(value: &str) -> impl fmt::Display + '_ {
+    TokenOrQuotedString(value)
+}
+
+struct TokenOrQuotedString<'a>(&'a str);
+
+impl fmt::Display for TokenOrQuotedString<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let arg = self.0;
+
+        if is_token(arg.as_bytes()) {
+            return f.write_str(arg);
+        }
+
+        f.write_str("\"")?;
+
+        let mut start = 0;
+        for (idx, _) in arg.match_indices(['"', '\\']) {
+            f.write_str(&arg[start..idx])?;
+            f.write_str("\\")?;
+            // Include the escaped character at the start of the next slice.
+            start = idx;
+        }
+
+        f.write_str(&arg[start..])?;
+        f.write_str("\"")
+    }
 }
 
 // TODO(v5): This parser skips invalid members and always returns Ok. Decide whether to return
@@ -144,6 +231,50 @@ mod tests {
 
             assert_eq!(is_token(&[byte]), expected, "byte {byte:#04x}");
             assert_eq!(is_token(&[b'a', byte, b'z']), expected, "byte {byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn token_or_quoted_string_round_trip() {
+        for (value, encoded) in [
+            ("max-age", "max-age"),
+            ("", r#""""#),
+            ("a,b", r#""a,b""#),
+            ("café", r#""café""#),
+            ("a\tb", "\"a\tb\""),
+            (r#"a"b\"#, r#""a\"b\\""#),
+        ] {
+            assert_eq!(token_or_quoted_string(value).to_string(), encoded);
+            assert_eq!(
+                parse_token_or_quoted_string(encoded).as_deref(),
+                Some(value)
+            );
+        }
+
+        assert!(matches!(
+            parse_token_or_quoted_string("token"),
+            Some(Cow::Borrowed("token"))
+        ));
+        assert_eq!(
+            parse_token_or_quoted_string(r#""a\b""#).as_deref(),
+            Some("ab")
+        );
+    }
+
+    #[test]
+    fn invalid_token_or_quoted_string() {
+        for value in [
+            "",
+            " token",
+            "café",
+            r#""unterminated"#,
+            r#""trailing\""#,
+            r#""a"b""#,
+            "\"a\nb\"",
+            "\"a\\\rb\"",
+            "\"\x7f\"",
+        ] {
+            assert_eq!(parse_token_or_quoted_string(value), None, "{value:?}");
         }
     }
 
