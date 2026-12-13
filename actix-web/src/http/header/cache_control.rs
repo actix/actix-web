@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, str};
+use std::str;
 
 use super::common_header;
 use crate::http::header;
@@ -172,64 +172,7 @@ impl_more::impl_display_enum! {
     ProxyRevalidate => "proxy-revalidate",
     SMaxAge(secs) => "s-maxage={secs}",
     Extension(name, None) => "{name}",
-    Extension(name, Some(arg)) => ("{name}={}", DirectiveArgument(arg)),
-}
-
-/// Writes tokens unchanged and quotes other arguments directly into the formatter.
-struct DirectiveArgument<'a>(&'a str);
-
-impl fmt::Display for DirectiveArgument<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let arg = self.0;
-
-        if header::is_token(arg.as_bytes()) {
-            return f.write_str(arg);
-        }
-
-        f.write_str("\"")?;
-
-        let mut start = 0;
-        for (idx, _) in arg.match_indices(['"', '\\']) {
-            f.write_str(&arg[start..idx])?;
-            f.write_str("\\")?;
-            // Include the escaped character at the start of the next slice.
-            start = idx;
-        }
-
-        f.write_str(&arg[start..])?;
-        f.write_str("\"")
-    }
-}
-
-/// Parses the argument after `=`. Returns `Some` with a borrowed token or an owned, unescaped
-/// string for a quoted argument. The quoted argument `""` yields an empty string.
-///
-/// Returns `None` for invalid syntax, including an empty bare argument, an unescaped double
-/// quote inside a quoted string, or a trailing escape.
-fn parse_argument(arg: &str) -> Option<Cow<'_, str>> {
-    if header::is_token(arg.as_bytes()) {
-        return Some(Cow::Borrowed(arg));
-    }
-
-    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
-    let mut chars = inner.chars();
-    let mut value = String::with_capacity(inner.len());
-
-    while let Some(ch) = chars.next() {
-        let ch = match ch {
-            '"' => return None,
-            '\\' => chars.next()?,
-            ch => ch,
-        };
-
-        if ch.is_ascii_control() && ch != '\t' {
-            return None;
-        }
-
-        value.push(ch);
-    }
-
-    Some(Cow::Owned(value))
+    Extension(name, Some(arg)) => ("{name}={}", header::display_parameter_value(arg)),
 }
 
 impl str::FromStr for CacheDirective {
@@ -254,7 +197,7 @@ impl str::FromStr for CacheDirective {
 
             _ => match s.split_once('=') {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
-                    let arg = parse_argument(arg).ok_or(None)?;
+                    let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
                     match name {
                         "max-age" => arg.parse().map(MaxAge).map_err(Some),

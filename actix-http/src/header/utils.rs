@@ -1,6 +1,6 @@
 //! Header parsing utilities.
 
-use std::{fmt, str::FromStr};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 use super::HeaderValue;
 use crate::{error::ParseError, header::HTTP_VALUE};
@@ -18,12 +18,120 @@ use crate::{error::ParseError, header::HTTP_VALUE};
 /// ```
 ///
 /// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+#[doc(alias = "tchar", alias = "is_http_token")]
 #[inline]
 pub fn is_token(value: &[u8]) -> bool {
     !value.is_empty()
         && value
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+/// Parses the value after `=` in an HTTP header parameter.
+///
+/// Use this when the parameter allows a [token] or a [quoted string]. Pass only the UTF-8
+/// value, without surrounding whitespace. For extended parameters such as `filename*`,
+/// use [`parse_extended_value`](crate::header::parse_extended_value).
+///
+/// Returns a borrowed token or an owned string with the surrounding quotes removed and
+/// backslash escapes decoded. Returns `None` for invalid syntax.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::parse_parameter_value;
+///
+/// let (_, value) = r#"filename="my report.pdf""#.split_once('=').unwrap();
+/// assert_eq!(parse_parameter_value(value).as_deref(), Some("my report.pdf"));
+/// assert_eq!(parse_parameter_value("report.pdf").as_deref(), Some("report.pdf"));
+/// assert_eq!(parse_parameter_value(r#""a\"b""#).as_deref(), Some("a\"b"));
+/// assert_eq!(parse_parameter_value("a b"), None);
+/// ```
+///
+/// [token]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+/// [quoted string]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+#[doc(
+    alias = "parse_token_or_quoted_string",
+    alias = "unquote",
+    alias = "quoted-string"
+)]
+pub fn parse_parameter_value(arg: &str) -> Option<Cow<'_, str>> {
+    if is_token(arg.as_bytes()) {
+        return Some(Cow::Borrowed(arg));
+    }
+
+    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    let mut value = String::with_capacity(inner.len());
+
+    while let Some(ch) = chars.next() {
+        let ch = match ch {
+            '"' => return None,
+            '\\' => chars.next()?,
+            ch => ch,
+        };
+
+        if ch.is_ascii_control() && ch != '\t' {
+            return None;
+        }
+
+        value.push(ch);
+    }
+
+    Some(Cow::Owned(value))
+}
+
+/// Formats an HTTP header parameter value, adding quotes and escapes when needed.
+///
+/// Use this to write the value after `=` when the parameter allows a token or a quoted
+/// string. Pass the decoded value without surrounding quotes. For extended parameters
+/// such as `filename*`, use [`ExtendedValue`](crate::header::ExtendedValue).
+///
+/// Escapes double quotes and backslashes directly in the formatter. Other characters are
+/// written unchanged. The caller must ensure that the value contains no ASCII control
+/// characters except horizontal tabs.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::display_parameter_value;
+///
+/// let param = format!("filename={}", display_parameter_value("my report.pdf"));
+/// assert_eq!(param, r#"filename="my report.pdf""#);
+/// assert_eq!(display_parameter_value("report.pdf").to_string(), "report.pdf");
+/// ```
+#[doc(
+    alias = "fmt_parameter_value",
+    alias = "quote",
+    alias = "quoted-string"
+)]
+pub fn display_parameter_value(value: &str) -> impl fmt::Display + '_ {
+    DisplayParameterValue(value)
+}
+
+struct DisplayParameterValue<'a>(&'a str);
+
+impl fmt::Display for DisplayParameterValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let arg = self.0;
+
+        if is_token(arg.as_bytes()) {
+            return f.write_str(arg);
+        }
+
+        f.write_str("\"")?;
+
+        let mut start = 0;
+        for (idx, _) in arg.match_indices(['"', '\\']) {
+            f.write_str(&arg[start..idx])?;
+            f.write_str("\\")?;
+            // Include the escaped character at the start of the next slice.
+            start = idx;
+        }
+
+        f.write_str(&arg[start..])?;
+        f.write_str("\"")
+    }
 }
 
 // TODO(v5): This parser skips invalid members and always returns Ok. Decide whether to return
@@ -39,6 +147,7 @@ pub fn is_token(value: &[u8]) -> bool {
 /// [RFC 9110 §5.5]: https://www.rfc-editor.org/info/rfc9110/#section-5.5
 /// [RFC 9110 §5.6.1]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.1
 /// [RFC 9110 §5.6.4]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.4
+#[doc(alias = "parse_comma_delimited", alias = "parse_list")]
 #[inline]
 pub fn from_comma_delimited<'a, I, T>(all: I) -> Result<Vec<T>, ParseError>
 where
@@ -100,7 +209,10 @@ pub fn from_one_raw_str<T: FromStr>(val: Option<&HeaderValue>) -> Result<T, Pars
     Err(ParseError::Header)
 }
 
-/// Format an array into a comma-delimited string.
+/// Writes a comma-delimited list directly to a formatter.
+///
+/// Use [`display_comma_delimited`] to include the list in a format string.
+#[doc(alias = "fmt_list", alias = "format_list")]
 #[inline]
 pub fn fmt_comma_delimited<T>(f: &mut fmt::Formatter<'_>, parts: &[T]) -> fmt::Result
 where
@@ -118,6 +230,34 @@ where
     }
 
     Ok(())
+}
+
+/// Formats a slice as a comma-delimited HTTP header list.
+///
+/// Uses [`fmt_comma_delimited`] to write each item with its own [`Display`](fmt::Display)
+/// implementation, separated by a comma and a space. An empty slice writes nothing.
+/// Any required quoting or escaping is up to each item.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::display_comma_delimited;
+///
+/// let methods = ["GET", "HEAD", "POST"];
+/// let line = format!("Allow: {}", display_comma_delimited(&methods));
+/// assert_eq!(line, "Allow: GET, HEAD, POST");
+/// ```
+#[doc(alias = "display_list")]
+pub fn display_comma_delimited<T: fmt::Display>(parts: &[T]) -> impl fmt::Display + '_ {
+    DisplayCommaDelimited(parts)
+}
+
+struct DisplayCommaDelimited<'a, T>(&'a [T]);
+
+impl<T: fmt::Display> fmt::Display for DisplayCommaDelimited<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_comma_delimited(f, self.0)
+    }
 }
 
 /// Percent encode a sequence of bytes with a character set defined in [RFC 5987 §3.2].
@@ -145,6 +285,56 @@ mod tests {
             assert_eq!(is_token(&[byte]), expected, "byte {byte:#04x}");
             assert_eq!(is_token(&[b'a', byte, b'z']), expected, "byte {byte:#04x}");
         }
+    }
+
+    #[test]
+    fn parameter_value_round_trip() {
+        for (value, encoded) in [
+            ("max-age", "max-age"),
+            ("", r#""""#),
+            ("a,b", r#""a,b""#),
+            ("café", r#""café""#),
+            ("a\tb", "\"a\tb\""),
+            (r#"a"b\"#, r#""a\"b\\""#),
+        ] {
+            assert_eq!(display_parameter_value(value).to_string(), encoded);
+            assert_eq!(parse_parameter_value(encoded).as_deref(), Some(value));
+        }
+
+        assert!(matches!(
+            parse_parameter_value("token"),
+            Some(Cow::Borrowed("token"))
+        ));
+        assert_eq!(parse_parameter_value(r#""a\b""#).as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn invalid_parameter_value() {
+        for value in [
+            "",
+            " token",
+            "café",
+            r#""unterminated"#,
+            r#""trailing\""#,
+            r#""a"b""#,
+            "\"a\nb\"",
+            "\"a\\\rb\"",
+            "\"\x7f\"",
+        ] {
+            assert_eq!(parse_parameter_value(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn comma_delimited_display() {
+        let parts = ["one", "two,three"].map(display_parameter_value);
+
+        assert_eq!(display_comma_delimited(&parts[..0]).to_string(), "");
+        assert_eq!(display_comma_delimited(&parts[..1]).to_string(), "one");
+        assert_eq!(
+            display_comma_delimited(&parts).to_string(),
+            r#"one, "two,three""#
+        );
     }
 
     #[test]
