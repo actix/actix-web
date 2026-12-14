@@ -225,25 +225,25 @@ impl Logger {
         self
     }
 
-    /// Selects the log level for the separate `Error in response: ...` entry that contains
-    /// the underlying error.
+    /// Selects the log level for the separate `Error in response: ...` entry that contains the
+    /// underlying error.
     ///
     /// `Logger` calls this function with the response status code only when
-    /// [`HttpResponse::error()`](crate::HttpResponse::error) returns `Some`. For example, a
-    /// handler can return HTTP 500 in two ways:
+    /// [`HttpResponse::error()`](crate::HttpResponse::error) returns `Some`. For example, a handler
+    /// can return HTTP 500 in two ways:
     ///
-    /// - `Err(ErrorInternalServerError("boom"))` attaches the error to the response, so
-    ///   `Logger` calls this function.
-    /// - `HttpResponse::InternalServerError().finish()` has no attached error, so `Logger`
-    ///   skips this function and the error entry.
+    /// - `Err(ErrorInternalServerError("boom"))` attaches the error to the response, so `Logger`
+    ///   calls this function.
+    /// - `HttpResponse::InternalServerError().finish()` has no attached error, so `Logger` skips
+    ///   this function and the error entry.
     ///
-    /// The error entry defaults to [`Level::Debug`]. Access log exclusions do not suppress it.
-    /// To select the level of the access log entry for either response, use
+    /// The error entry defaults to [`Level::Debug`]. Access log exclusions do not suppress it. To
+    /// select the level of the access log entry for either response, use
     /// [`log_level_fn`](Self::log_level_fn).
     ///
     /// # Examples
-    /// Log the underlying error at [`Level::Error`] for 5xx responses and keep the access
-    /// log at its default level of [`Level::Info`].
+    /// Log the underlying error at [`Level::Error`] for 5xx responses and keep the access log at
+    /// its default level of [`Level::Info`].
     ///
     /// ```
     /// use actix_web::middleware::Logger;
