@@ -1355,6 +1355,67 @@ mod tests {
         assert!(!called.get());
     }
 
+    #[tokio::test(flavor = "local")]
+    async fn test_error_log_level_fn() {
+        use std::cell::RefCell;
+
+        use log::{LevelFilter, Log, Metadata, Record};
+
+        use crate::{error, web, App, HttpRequest};
+
+        // The logger is process-wide. Only inspect records from this test's thread.
+        thread_local! {
+            static LEVELS: RefCell<Vec<Level>> = const { RefCell::new(Vec::new()) };
+        }
+
+        struct ErrorLogs;
+
+        impl Log for ErrorLogs {
+            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+                metadata.target() == "actix_web::middleware::logger"
+            }
+
+            fn log(&self, record: &Record<'_>) {
+                if self.enabled(record.metadata())
+                    && record.args().to_string().starts_with("Error in response: ")
+                {
+                    LEVELS.with_borrow_mut(|levels| levels.push(record.level()));
+                }
+            }
+
+            fn flush(&self) {}
+        }
+
+        log::set_logger(&ErrorLogs).unwrap();
+        let previous_level = log::max_level();
+        log::set_max_level(LevelFilter::Debug);
+
+        let logger = Logger::default().error_log_level_fn(|status| match status {
+            StatusCode::BAD_REQUEST => Level::Warn,
+            StatusCode::INTERNAL_SERVER_ERROR => Level::Error,
+            _ => panic!("unexpected response error: {status}"),
+        });
+
+        let handler = |req: HttpRequest| async move {
+            match req.path() {
+                "/bad-request" => Err(error::ErrorBadRequest("invalid input")),
+                "/server-error" => Err(error::ErrorInternalServerError("boom")),
+                _ => Ok(HttpResponse::Ok().finish()),
+            }
+        };
+
+        let app =
+            test::init_service(App::new().wrap(logger).default_service(web::to(handler))).await;
+
+        for path in ["/", "/bad-request", "/server-error"] {
+            test::call_service(&app, TestRequest::get().uri(path).to_request()).await;
+        }
+
+        log::set_max_level(previous_level);
+
+        assert_eq!(LEVELS.take(), [Level::Warn, Level::Error]);
+    }
+
     #[test]
     fn test_default_log_levels() {
         let logger = Logger::default();
