@@ -24,14 +24,14 @@ impl Log for ErrorLogs {
 }
 
 #[tokio::test(flavor = "local")]
-async fn custom_error_resp_level() {
+async fn error_log_level_fn() {
     // Keep the process-wide logger in a separate test binary.
     static LOGS: ErrorLogs = ErrorLogs(Mutex::new(Vec::new()));
 
     log::set_logger(&LOGS).unwrap();
     log::set_max_level(LevelFilter::Trace);
 
-    let logger = Logger::default().custom_error_resp_level(|status| match status {
+    let logger = Logger::default().error_log_level_fn(|status| match status {
         StatusCode::BAD_REQUEST => Level::Warn,
         StatusCode::INTERNAL_SERVER_ERROR => Level::Error,
         _ => panic!("unexpected response error: {status}"),

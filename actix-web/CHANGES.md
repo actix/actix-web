@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `Logger::custom_level` and `Logger::custom_error_resp_level` methods to select access-log and response-error log levels from the response status code.
+- Add `Logger::log_level_fn` and `Logger::error_log_level_fn` methods to select access-log and response-error log levels from the response status code.
 
 ## 4.23.1
 

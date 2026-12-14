@@ -120,7 +120,7 @@ impl fmt::Debug for LogLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LogLevel::Static(level) => fmt::Debug::fmt(level, f),
-            LogLevel::Dynamic(_) => f.write_str("custom_level_fn"),
+            LogLevel::Dynamic(_) => f.write_str("<function>"),
         }
     }
 }
@@ -209,7 +209,7 @@ impl Logger {
     /// use actix_web::{http::StatusCode, middleware::Logger};
     /// use log::Level;
     ///
-    /// let logger = Logger::default().custom_level(|status| {
+    /// let logger = Logger::default().log_level_fn(|status| {
     ///     if status.is_server_error() {
     ///         Level::Error
     ///     } else if status == StatusCode::NOT_FOUND {
@@ -219,7 +219,7 @@ impl Logger {
     ///     }
     /// });
     /// ```
-    pub fn custom_level(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+    pub fn log_level_fn(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
         inner.log_level = LogLevel::Dynamic(Rc::new(f));
         self
@@ -239,7 +239,7 @@ impl Logger {
     ///
     /// The error entry defaults to [`Level::Debug`]. Access log exclusions do not suppress it.
     /// To select the level of the access log entry for either response, use
-    /// [`custom_level`](Self::custom_level).
+    /// [`log_level_fn`](Self::log_level_fn).
     ///
     /// # Examples
     /// Log the underlying error at [`Level::Error`] for 5xx responses and keep the access
@@ -249,7 +249,7 @@ impl Logger {
     /// use actix_web::middleware::Logger;
     /// use log::Level;
     ///
-    /// let logger = Logger::default().custom_error_resp_level(|status| {
+    /// let logger = Logger::default().error_log_level_fn(|status| {
     ///     if status.is_server_error() {
     ///         Level::Error
     ///     } else {
@@ -257,7 +257,7 @@ impl Logger {
     ///     }
     /// });
     /// ```
-    pub fn custom_error_resp_level(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+    pub fn error_log_level_fn(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
         inner.error_log_level = LogLevel::Dynamic(Rc::new(f));
         self
@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn test_custom_level() {
+    async fn test_log_level_fn() {
         let srv = |req: ServiceRequest| {
             let status = match req.path() {
                 "/not-found" => StatusCode::NOT_FOUND,
@@ -1268,7 +1268,7 @@ mod tests {
 
         let logger = Logger::default()
             .exclude("/excluded")
-            .custom_level(|status| {
+            .log_level_fn(|status| {
                 if status.is_server_error() {
                     Level::Error
                 } else if status == StatusCode::NOT_FOUND {
@@ -1306,7 +1306,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn test_custom_level_and_log_level_override() {
+    async fn test_log_level_fn_and_log_level_override() {
         let srv = |req: ServiceRequest| {
             ready(Ok(
                 req.into_response(HttpResponse::InternalServerError().finish())
@@ -1314,7 +1314,7 @@ mod tests {
         };
 
         let logger = Logger::default()
-            .custom_level(|_| Level::Error)
+            .log_level_fn(|_| Level::Error)
             .log_level(Level::Debug);
         let srv_static = logger.new_transform(srv.into_service()).await.unwrap();
 
@@ -1326,7 +1326,7 @@ mod tests {
 
         let logger = Logger::default()
             .log_level(Level::Debug)
-            .custom_level(|_| Level::Error);
+            .log_level_fn(|_| Level::Error);
         let srv_dynamic = logger.new_transform(srv.into_service()).await.unwrap();
 
         let res = srv_dynamic
@@ -1337,13 +1337,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn test_custom_level_skipped_for_excluded_path() {
+    async fn test_log_level_fn_skipped_for_excluded_path() {
         use std::cell::Cell;
 
         let called = Rc::new(Cell::new(false));
         let called_clone = Rc::clone(&called);
 
-        let logger = Logger::default().exclude("/health").custom_level(move |_| {
+        let logger = Logger::default().exclude("/health").log_level_fn(move |_| {
             called_clone.set(true);
             Level::Error
         });
