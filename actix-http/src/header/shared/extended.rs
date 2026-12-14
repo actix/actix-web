@@ -138,7 +138,7 @@ mod tests {
         let result = parse_extended_value("UTF-8''%c2%a3%20and%20%e2%82%ac%20rates");
         assert!(result.is_ok());
         let extended_value = result.unwrap();
-        assert_eq!(Charset::Ext("UTF-8".to_string()), extended_value.charset);
+        assert_eq!(Charset::Utf_8, extended_value.charset);
         assert!(extended_value.language_tag.is_none());
         assert_eq!(
             vec![
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn test_fmt_extended_value_with_encoding() {
         let extended_value = ExtendedValue {
-            charset: Charset::Ext("UTF-8".to_string()),
+            charset: Charset::Utf_8,
             language_tag: None,
             value: vec![
                 194, 163, b' ', b'a', b'n', b'd', b' ', 226, 130, 172, b' ', b'r', b'a', b't',

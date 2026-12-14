@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add named `Charset` variants for `UTF-8`, `UTF-16`, `UTF-16LE`, `UTF-16BE`, `windows-1252`, `GBK`, `GB18030`, `Big5-HKSCS` and `KOI8-U`, and parse the IANA `Shift_JIS` spelling.
+
 ## 3.23.0
 
 - Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.
