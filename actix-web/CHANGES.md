@@ -4,6 +4,13 @@
 
 - Add `Logger::custom_level` and `Logger::custom_error_resp_level` methods to select access-log and response-error log levels from the response status code.
 
+## 4.23.1
+
+- Preserve opaque entity-tag bytes and literal backslashes in `ETag`, `IfMatch`, `IfNoneMatch`, and `IfRange` when parsing, comparing, and serializing header values.
+- Validate `CacheDirective` names and unquoted arguments as HTTP tokens. Quote and escape extension arguments when necessary.
+- Preserve UTF-8 in quoted `Accept` and `CacheControl` parameters and retain valid list members when other members contain invalid UTF-8.
+- Parse repeated wildcards consistently in `IfMatch` and `IfNoneMatch`. Valid entity tags take precedence over wildcards across all field lines.
+
 ## 4.23.0
 
 - Add `Route::app_data()` method to override application data for a single route.
