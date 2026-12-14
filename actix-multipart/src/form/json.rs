@@ -76,7 +76,10 @@ pub enum JsonFieldError {
 
 impl ResponseError for JsonFieldError {
     fn status_code(&self) -> StatusCode {
-        StatusCode::BAD_REQUEST
+        match self {
+            Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Deserialize(_) => StatusCode::BAD_REQUEST,
+        }
     }
 }
 
@@ -194,7 +197,7 @@ mod tests {
         let mut req = srv.post("/");
         *req.headers_mut() = headers;
         let res = req.send_body(body).await.unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         // Allow because correct content type
         let (body, headers) = crate::test::create_form_data_payload_and_headers(

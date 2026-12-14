@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 3.23.0
+
+- Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.
+- Add `header::parse_parameter_value()` utility function to parse HTTP header parameter values.
+- Add `header::display_parameter_value()` utility function to format HTTP header parameter values.
+- Add `header::is_token()` utility function to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Invalid elements found when `header::from_comma_delimited()` is parsing a list-style field are now skipped.
+
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
 ## 3.22.3
 
 - Fix `tokio-util` version requirement.

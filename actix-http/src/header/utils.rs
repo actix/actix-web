@@ -1,17 +1,153 @@
 //! Header parsing utilities.
 
-use std::{fmt, str::FromStr};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 use super::HeaderValue;
 use crate::{error::ParseError, header::HTTP_VALUE};
 
+/// Returns `true` if the bytes form a non-empty HTTP token as defined in [RFC 9110 §5.6.2].
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::is_token;
+///
+/// assert!(is_token(b"max-age"));
+/// assert!(!is_token(b"max age"));
+/// assert!(!is_token(b""));
+/// ```
+///
+/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+#[doc(alias = "tchar", alias = "is_http_token")]
+#[inline]
+pub fn is_token(value: &[u8]) -> bool {
+    !value.is_empty()
+        && value
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+/// Parses the value after `=` in an HTTP header parameter.
+///
+/// Use this when the parameter allows a [token] or a [quoted string]. Pass only the UTF-8
+/// value, without surrounding whitespace. For extended parameters such as `filename*`,
+/// use [`parse_extended_value`](crate::header::parse_extended_value).
+///
+/// Returns a borrowed token or an owned string with the surrounding quotes removed and
+/// backslash escapes decoded. Returns `None` for invalid syntax.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::parse_parameter_value;
+///
+/// let (_, value) = r#"filename="my report.pdf""#.split_once('=').unwrap();
+/// assert_eq!(parse_parameter_value(value).as_deref(), Some("my report.pdf"));
+/// assert_eq!(parse_parameter_value("report.pdf").as_deref(), Some("report.pdf"));
+/// assert_eq!(parse_parameter_value(r#""a\"b""#).as_deref(), Some("a\"b"));
+/// assert_eq!(parse_parameter_value("a b"), None);
+/// ```
+///
+/// [token]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+/// [quoted string]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+#[doc(
+    alias = "parse_token_or_quoted_string",
+    alias = "unquote",
+    alias = "quoted-string"
+)]
+pub fn parse_parameter_value(arg: &str) -> Option<Cow<'_, str>> {
+    if is_token(arg.as_bytes()) {
+        return Some(Cow::Borrowed(arg));
+    }
+
+    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = inner.chars();
+    let mut value = String::with_capacity(inner.len());
+
+    while let Some(ch) = chars.next() {
+        let ch = match ch {
+            '"' => return None,
+            '\\' => chars.next()?,
+            ch => ch,
+        };
+
+        if ch.is_ascii_control() && ch != '\t' {
+            return None;
+        }
+
+        value.push(ch);
+    }
+
+    Some(Cow::Owned(value))
+}
+
+/// Formats an HTTP header parameter value, adding quotes and escapes when needed.
+///
+/// Use this to write the value after `=` when the parameter allows a token or a quoted
+/// string. Pass the decoded value without surrounding quotes. For extended parameters
+/// such as `filename*`, use [`ExtendedValue`](crate::header::ExtendedValue).
+///
+/// Escapes double quotes and backslashes directly in the formatter. Other characters are
+/// written unchanged. The caller must ensure that the value contains no ASCII control
+/// characters except horizontal tabs.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::display_parameter_value;
+///
+/// let param = format!("filename={}", display_parameter_value("my report.pdf"));
+/// assert_eq!(param, r#"filename="my report.pdf""#);
+/// assert_eq!(display_parameter_value("report.pdf").to_string(), "report.pdf");
+/// ```
+#[doc(
+    alias = "fmt_parameter_value",
+    alias = "quote",
+    alias = "quoted-string"
+)]
+pub fn display_parameter_value(value: &str) -> impl fmt::Display + '_ {
+    DisplayParameterValue(value)
+}
+
+struct DisplayParameterValue<'a>(&'a str);
+
+impl fmt::Display for DisplayParameterValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let arg = self.0;
+
+        if is_token(arg.as_bytes()) {
+            return f.write_str(arg);
+        }
+
+        f.write_str("\"")?;
+
+        let mut start = 0;
+        for (idx, _) in arg.match_indices(['"', '\\']) {
+            f.write_str(&arg[start..idx])?;
+            f.write_str("\\")?;
+            // Include the escaped character at the start of the next slice.
+            start = idx;
+        }
+
+        f.write_str(&arg[start..])?;
+        f.write_str("\"")
+    }
+}
+
+// TODO(v5): This parser skips invalid members and always returns Ok. Decide whether to return
+// Vec<T> directly and whether to add a fallible variant that reports invalid members.
 /// Reads a comma-delimited raw header into a Vec.
 ///
 /// A comma inside a quoted string does not delimit list elements. See [RFC 9110 §5.6.1] and
 /// [RFC 9110 §5.6.4].
 ///
+/// Field values can contain obs-text ([RFC 9110 §5.5]). Each element is parsed separately.
+/// Empty elements, invalid UTF-8, and elements rejected by `T` are skipped.
+///
+/// [RFC 9110 §5.5]: https://www.rfc-editor.org/info/rfc9110/#section-5.5
 /// [RFC 9110 §5.6.1]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.1
 /// [RFC 9110 §5.6.4]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.4
+#[doc(alias = "parse_comma_delimited", alias = "parse_list")]
 #[inline]
 pub fn from_comma_delimited<'a, I, T>(all: I) -> Result<Vec<T>, ParseError>
 where
@@ -22,16 +158,13 @@ where
     let mut result = Vec::with_capacity(size_guess);
 
     for h in all {
-        let s = h.to_str().map_err(|_| ParseError::Header)?;
-
         result.extend(
-            split_list_elements(s)
-                .filter_map(|x| match x.trim() {
-                    "" => None,
-                    y => Some(y),
-                })
-                .filter_map(|x| x.trim().parse().ok()),
-        )
+            split_list_elements(h.as_bytes())
+                .filter_map(|item| std::str::from_utf8(item).ok())
+                .map(|item| item.trim_matches([' ', '\t']))
+                .filter(|item| !item.is_empty())
+                .filter_map(|item| item.parse().ok()),
+        );
     }
 
     Ok(result)
@@ -41,33 +174,24 @@ where
 ///
 /// A backslash inside a quoted string escapes the next character (a quoted-pair), so an
 /// escaped double quote does not end the quoted string.
-fn split_list_elements(value: &str) -> impl Iterator<Item = &str> {
-    let mut rest = Some(value);
+fn split_list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut quoted = false;
+    let mut escaped = false;
 
-    std::iter::from_fn(move || {
-        let value = rest?;
-        let mut in_quoted_string = false;
-        let mut escaped = false;
-
-        for (idx, byte) in value.bytes().enumerate() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-
-            match byte {
-                b'\\' if in_quoted_string => escaped = true,
-                b'"' => in_quoted_string = !in_quoted_string,
-                b',' if !in_quoted_string => {
-                    rest = Some(&value[idx + 1..]);
-                    return Some(&value[..idx]);
-                }
-                _ => {}
-            }
+    value.split(move |&byte| {
+        if escaped {
+            escaped = false;
+            return false;
         }
 
-        rest = None;
-        Some(value)
+        match byte {
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b',' if !quoted => return true,
+            _ => {}
+        }
+
+        false
     })
 }
 
@@ -85,7 +209,10 @@ pub fn from_one_raw_str<T: FromStr>(val: Option<&HeaderValue>) -> Result<T, Pars
     Err(ParseError::Header)
 }
 
-/// Format an array into a comma-delimited string.
+/// Writes a comma-delimited list directly to a formatter.
+///
+/// Use [`display_comma_delimited`] to include the list in a format string.
+#[doc(alias = "fmt_list", alias = "format_list")]
 #[inline]
 pub fn fmt_comma_delimited<T>(f: &mut fmt::Formatter<'_>, parts: &[T]) -> fmt::Result
 where
@@ -105,6 +232,34 @@ where
     Ok(())
 }
 
+/// Formats a slice as a comma-delimited HTTP header list.
+///
+/// Uses [`fmt_comma_delimited`] to write each item with its own [`Display`](fmt::Display)
+/// implementation, separated by a comma and a space. An empty slice writes nothing.
+/// Any required quoting or escaping is up to each item.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header::display_comma_delimited;
+///
+/// let methods = ["GET", "HEAD", "POST"];
+/// let line = format!("Allow: {}", display_comma_delimited(&methods));
+/// assert_eq!(line, "Allow: GET, HEAD, POST");
+/// ```
+#[doc(alias = "display_list")]
+pub fn display_comma_delimited<T: fmt::Display>(parts: &[T]) -> impl fmt::Display + '_ {
+    DisplayCommaDelimited(parts)
+}
+
+struct DisplayCommaDelimited<'a, T>(&'a [T]);
+
+impl<T: fmt::Display> fmt::Display for DisplayCommaDelimited<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_comma_delimited(f, self.0)
+    }
+}
+
 /// Percent encode a sequence of bytes with a character set defined in [RFC 5987 §3.2].
 ///
 /// [RFC 5987 §3.2]: https://www.rfc-editor.org/info/rfc5987/#section-3.2
@@ -117,6 +272,70 @@ pub fn http_percent_encode(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_grammar() {
+        assert!(!is_token(b""));
+        assert!(is_token(b"max-age"));
+
+        for byte in 0..=u8::MAX {
+            // A token can contain any visible ASCII byte except a delimiter.
+            let expected = byte.is_ascii_graphic() && !b"\"(),/:;<=>?@[\\]{}".contains(&byte);
+
+            assert_eq!(is_token(&[byte]), expected, "byte {byte:#04x}");
+            assert_eq!(is_token(&[b'a', byte, b'z']), expected, "byte {byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn parameter_value_round_trip() {
+        for (value, encoded) in [
+            ("max-age", "max-age"),
+            ("", r#""""#),
+            ("a,b", r#""a,b""#),
+            ("café", r#""café""#),
+            ("a\tb", "\"a\tb\""),
+            (r#"a"b\"#, r#""a\"b\\""#),
+        ] {
+            assert_eq!(display_parameter_value(value).to_string(), encoded);
+            assert_eq!(parse_parameter_value(encoded).as_deref(), Some(value));
+        }
+
+        assert!(matches!(
+            parse_parameter_value("token"),
+            Some(Cow::Borrowed("token"))
+        ));
+        assert_eq!(parse_parameter_value(r#""a\b""#).as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn invalid_parameter_value() {
+        for value in [
+            "",
+            " token",
+            "café",
+            r#""unterminated"#,
+            r#""trailing\""#,
+            r#""a"b""#,
+            "\"a\nb\"",
+            "\"a\\\rb\"",
+            "\"\x7f\"",
+        ] {
+            assert_eq!(parse_parameter_value(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn comma_delimited_display() {
+        let parts = ["one", "two,three"].map(display_parameter_value);
+
+        assert_eq!(display_comma_delimited(&parts[..0]).to_string(), "");
+        assert_eq!(display_comma_delimited(&parts[..1]).to_string(), "one");
+        assert_eq!(
+            display_comma_delimited(&parts).to_string(),
+            r#"one, "two,three""#
+        );
+    }
 
     #[test]
     fn comma_delimited_parsing() {
@@ -157,5 +376,22 @@ mod tests {
         let headers = [HeaderValue::from_static(r#"a="x\", y", b"#)];
         let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
         assert_eq!(res, [r#"a="x\", y""#, "b"]);
+    }
+
+    #[test]
+    fn comma_delimited_parsing_accepts_obs_text() {
+        let headers = [
+            HeaderValue::from_bytes("\"é\", 1".as_bytes()).unwrap(),
+            HeaderValue::from_bytes(b"\"\xE9,3\", 2").unwrap(),
+        ];
+        let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
+        assert_eq!(res, ["\"é\"", "1", "2"]);
+    }
+
+    #[test]
+    fn comma_delimited_parsing_keeps_commas_with_obs_text() {
+        let headers = [HeaderValue::from_bytes("\"a,é\", \"b\"".as_bytes()).unwrap()];
+        let res: Vec<String> = from_comma_delimited(headers.iter()).unwrap();
+        assert_eq!(res, ["\"a,é\"", "\"b\""]);
     }
 }

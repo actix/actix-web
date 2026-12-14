@@ -43,7 +43,7 @@ impl HttpResponse<BoxBody> {
     }
 
     /// Create an error response.
-    #[inline]
+    #[cold]
     pub fn from_error(error: impl Into<Error>) -> Self {
         let error = error.into();
         let mut response = error.as_response_error().error_response();

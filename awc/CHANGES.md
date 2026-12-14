@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.11.2
+
+- Report an incomplete body when the response stream closes unexpectedly.
+
 ## 3.11.1
 
 - Use the same request method and body when following a 301 or 302 redirect for methods other than `POST`, aligning with RFC 9110 and Fetch specs.

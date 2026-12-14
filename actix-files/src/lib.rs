@@ -31,6 +31,7 @@ mod directory;
 mod encoding;
 mod error;
 mod files;
+mod hidden_files;
 mod named;
 mod path_buf;
 mod range;
@@ -41,6 +42,7 @@ pub use self::{
     directory::Directory,
     error::UriSegmentError,
     files::{Files, FilesDirs},
+    hidden_files::HiddenFilesPolicy,
     named::NamedFile,
     path_buf::PathBufWrap,
     range::HttpRange,
@@ -623,6 +625,40 @@ mod tests {
                     .unwrap()
                     .is_empty(),
                 "Range {range:?} should have an empty response body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_ignores_range_for_empty_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for range in ["bytes=-1", "bytes=0-5,-1", "bytes=0-0", "bytes=-0"] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "Range {range:?} on 0-byte file should return 200"
+            );
+            assert!(
+                !response.headers().contains_key(header::CONTENT_RANGE),
+                "Range {range:?} on 0-byte file should omit Content-Range"
+            );
+            assert_eq!(
+                body::MessageBody::size(response.body()),
+                body::BodySize::Sized(0),
+                "Range {range:?} on 0-byte file should report 0-byte body size"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} on 0-byte file should have an empty body"
             );
         }
     }
@@ -1457,8 +1493,8 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn test_hidden_files_reject_cur_dir_segment() {
         let service = Files::new("/", Vec::<PathBuf>::new())
-            .use_hidden_files()
-            .default_handler(Files::new("/", ".").use_hidden_files())
+            .hidden_files_policy(HiddenFilesPolicy::AllowAll)
+            .default_handler(Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll))
             .new_service(())
             .await
             .unwrap();
@@ -1673,7 +1709,10 @@ mod tests {
 
         for (files, expected) in [
             (Files::new("/", &root), StatusCode::NOT_FOUND),
-            (Files::new("/", &root).use_hidden_files(), StatusCode::OK),
+            (
+                Files::new("/", &root).hidden_files_policy(HiddenFilesPolicy::AllowAll),
+                StatusCode::OK,
+            ),
         ] {
             let app = test::init_service(App::new().service(files)).await;
             let req = TestRequest::with_uri("/link.txt").to_request();

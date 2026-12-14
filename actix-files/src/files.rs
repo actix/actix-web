@@ -22,7 +22,7 @@ use futures_core::future::LocalBoxFuture;
 use crate::{
     directory_listing, named,
     service::{FilesService, FilesServiceInner},
-    Directory, DirectoryRenderer, HttpNewService, MimeOverride, PathFilter,
+    Directory, DirectoryRenderer, HiddenFilesPolicy, HttpNewService, MimeOverride, PathFilter,
 };
 
 /// Static files handling service.
@@ -52,7 +52,7 @@ pub struct Files {
     use_guards: Option<Rc<dyn Guard>>,
     guards: Vec<Rc<dyn Guard>>,
     follow_symlinks: bool,
-    hidden_files: bool,
+    hidden_files: HiddenFilesPolicy,
     try_compressed: bool,
     read_mode_threshold: u64,
 }
@@ -259,7 +259,7 @@ impl Files {
             use_guards: None,
             guards: Vec::new(),
             follow_symlinks: true,
-            hidden_files: false,
+            hidden_files: HiddenFilesPolicy::default(),
             try_compressed: false,
             read_mode_threshold: 0,
         }
@@ -501,10 +501,25 @@ impl Files {
         self
     }
 
-    /// Enables serving hidden files and directories, allowing a leading dots in url fragments.
-    pub fn use_hidden_files(mut self) -> Self {
-        self.hidden_files = true;
+    /// Sets the policy for serving hidden files and directories (leading `.` path segments).
+    ///
+    /// By default, the top-level `.well-known` directory is allowed and all other hidden files and
+    /// directories are denied ([`HiddenFilesPolicy::AllowWellKnown`]).
+    ///
+    /// For more complex rules, combine [`HiddenFilesPolicy::AllowAll`] with
+    /// [`Files::path_filter()`].
+    pub fn hidden_files_policy(mut self, policy: HiddenFilesPolicy) -> Self {
+        self.hidden_files = policy;
         self
+    }
+
+    /// Enables serving hidden files and directories, allowing a leading dots in url fragments.
+    ///
+    /// This is equivalent to calling [`Files::hidden_files_policy()`] with
+    /// [`HiddenFilesPolicy::AllowAll`].
+    #[deprecated(note = "Use `Files::hidden_files_policy(HiddenFilesPolicy::AllowAll)` instead.")]
+    pub fn use_hidden_files(self) -> Self {
+        self.hidden_files_policy(HiddenFilesPolicy::AllowAll)
     }
 
     /// Attempts to search for a suitable pre-compressed version of a file on disk before falling

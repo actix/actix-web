@@ -3,6 +3,27 @@
 ## Unreleased
 
 - The `Range` and `ContentRange` typed headers now reject byte positions and complete lengths with a leading `+`.
+- Add `Logger::log_level_fn` and `Logger::error_log_level_fn` methods to select access-log and response-error log levels from the response status code.
+
+## 4.23.1
+
+- Preserve opaque entity-tag bytes and literal backslashes in `ETag`, `IfMatch`, `IfNoneMatch`, and `IfRange` when parsing, comparing, and serializing header values.
+- Validate `CacheDirective` names and unquoted arguments as HTTP tokens. Quote and escape extension arguments when necessary.
+- Preserve UTF-8 in quoted `Accept` and `CacheControl` parameters and retain valid list members when other members contain invalid UTF-8.
+- Parse repeated wildcards consistently in `IfMatch` and `IfNoneMatch`. Valid entity tags take precedence over wildcards across all field lines.
+
+## 4.23.0
+
+- Add `Route::app_data()` method to override application data for a single route.
+- Add `%{redacted}U`, `%{redacted:FOO}U`, `%{redacted}r`, and `%{redacted:FOO}r` format specifiers to `middleware::Logger` to replace query parameter values with `***` or a custom string.
+- Add `middleware::logger!` macro to validate `Logger` format strings at compile time.
+
+## 4.22.0
+
+- Add `Acceptable::match_structured_suffix(true)` method so structured syntax suffixes such as `application/problem+json` can be matched as a `application/json` would.
+- The `web::{Json, Form, Readlines}` extractors now respond with a 415 Unsupported Media Type status on content type errors.
+- The `web::Readlines` extractor now responds with a 413 Content Too Large status on payload overflow error.
+- The `web::Form` now responds with a 500 Internal Server Error status when response fails to serialize.
 
 ## 4.21.0
 

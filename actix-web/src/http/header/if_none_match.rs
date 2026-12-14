@@ -57,6 +57,22 @@ crate::http::header::common_header! {
     (IfNoneMatch, IF_NONE_MATCH) => {Any / (EntityTag)+}
 
     test_parse_and_format {
+        #[test]
+        fn backslash_is_literal_in_entity_tags() {
+            let raw = r#""a,é\", "current""#.as_bytes();
+            let req = test::TestRequest::default()
+                .insert_header((IF_NONE_MATCH, raw))
+                .finish();
+
+            let parsed = IfNoneMatch::parse(&req).unwrap();
+            let IfNoneMatch::Items(tags) = &parsed else { panic!("expected entity tags") };
+
+            assert_eq!(tags.len(), 2);
+            assert_eq!(tags[0].tag(), "a,é\\");
+            assert_eq!(tags[1].tag(), "current");
+            assert_eq!(parsed.try_into_value().unwrap().as_bytes(), raw);
+        }
+
         crate::http::header::common_header_test!(test1, [b"\"xyzzy\""]);
         crate::http::header::common_header_test!(test2, [b"W/\"xyzzy\""]);
         crate::http::header::common_header_test!(test3, [b"\"xyzzy\", \"r2d2xxxx\", \"c3piozzzz\""]);
