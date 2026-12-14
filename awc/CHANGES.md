@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Keep the extra headers of a `FrozenClientRequest`, including the `Content-Type` set by `send_json()` and `send_form()`, when following a redirect.
+- Remove `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` when a redirect changes the method to `GET`, and `Expect` when the redirected request has no body.
+- Remove an explicit `Host` header when a redirect goes to another origin.
 
 ## 3.11.2
 
