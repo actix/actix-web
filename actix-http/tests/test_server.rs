@@ -1273,7 +1273,7 @@ async fn h1_on_connect() {
 }
 
 /// Tests compliance with 304 Not Modified spec in RFC 7232 §4.1.
-/// https://datatracker.ietf.org/doc/html/rfc7232#section-4.1
+/// https://www.rfc-editor.org/info/rfc7232/#section-4.1
 #[tokio::test(flavor = "local")]
 async fn not_modified_spec_h1() {
     static CL: header::HeaderName = header::CONTENT_LENGTH;
@@ -1386,6 +1386,29 @@ async fn h2c_auto() {
 
     assert!(head.status.is_success());
     assert_eq!(body, &b"h2"[..]);
+
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2c_auto_peek_timeout() {
+    let mut srv = test_server(|| {
+        HttpService::build()
+            .client_request_timeout(Duration::from_millis(100))
+            .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+            .tcp_auto_h2c()
+    })
+    .await;
+
+    let mut tcp = TcpStream::connect(srv.addr()).await.unwrap();
+    let mut buf = [0; 1];
+    let bytes = tcp
+        .read(&mut buf)
+        .timeout(Duration::from_secs(2))
+        .await
+        .expect("idle connection should close")
+        .unwrap();
+    assert_eq!(bytes, 0);
 
     srv.stop().await;
 }

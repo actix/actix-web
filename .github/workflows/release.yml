@@ -30,7 +30,7 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
 
       - name: release-plz
-        uses: release-plz/action@v0.5.148
+        uses: release-plz/action@v0.5.149
         id: release-plz
         with:
           command: release
@@ -39,7 +39,7 @@ jobs:
 
       - name: Install Nix
         if: steps.release-plz.outputs.releases_created == 'true'
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
 
       - name: Enter Nix devshell
         if: steps.release-plz.outputs.releases_created == 'true'
