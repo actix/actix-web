@@ -211,6 +211,13 @@ impl FilesService {
     }
 }
 
+fn is_path_miss(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
+}
+
 impl Service<ServiceRequest> for FilesService {
     type Response = ServiceResponse<BoxBody>;
     type Error = Error;
@@ -278,10 +285,7 @@ impl Service<ServiceRequest> for FilesService {
                 }
 
                 if let Err(err) = resolved {
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) {
+                    if is_path_miss(&err) {
                         last_miss = Some(err);
                         continue;
                     }
@@ -322,12 +326,7 @@ impl Service<ServiceRequest> for FilesService {
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                                Err(err)
-                                    if matches!(
-                                        err.kind(),
-                                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                                    ) =>
-                                {
+                                Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =
                                             Some((directory.to_path_buf(), path.clone()));
@@ -352,12 +351,7 @@ impl Service<ServiceRequest> for FilesService {
                 } else {
                     match NamedFile::open(&path) {
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                        Err(err)
-                            if matches!(
-                                err.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) =>
-                        {
+                        Err(err) if is_path_miss(&err) => {
                             last_miss = Some(err);
                         }
                         Err(err) => return this.handle_err(err, req).await,
@@ -376,7 +370,9 @@ impl Service<ServiceRequest> for FilesService {
                 ));
             }
 
+            // Only NotFound maps to a 404 when there is no default handler.
             let err = last_miss
+                .filter(|err| err.kind() == io::ErrorKind::NotFound)
                 .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
             this.handle_err(err, req).await
         })
