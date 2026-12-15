@@ -820,18 +820,25 @@ mod tests {
         let resp = file.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
 
-        // a validator that no longer matches must yield the whole current representation
-        for stale in ["\"stale\"", "W/\"stale\"", "not a validator"] {
+        // A weak ETag cannot satisfy If-Range even when its opaque value matches.
+        let weak_etag = format!("W/{etag}");
+
+        for validator in [
+            weak_etag.as_str(),
+            "\"stale\"",
+            "W/\"stale\"",
+            "not a validator",
+        ] {
             let file = NamedFile::open("Cargo.toml").unwrap();
             let content = fs::read("Cargo.toml").unwrap();
 
             let req = TestRequest::default()
                 .insert_header((header::RANGE, "bytes=0-9"))
-                .insert_header((header::IF_RANGE, stale))
+                .insert_header((header::IF_RANGE, validator))
                 .to_http_request();
 
             let resp = file.respond_to(&req);
-            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {stale}");
+            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {validator}");
             assert!(!resp.headers().contains_key(header::CONTENT_RANGE));
 
             let body = body::to_bytes(resp.into_body()).await.unwrap();
