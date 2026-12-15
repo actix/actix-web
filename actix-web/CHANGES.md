@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `Range` and `ContentRange` typed headers now reject byte positions and complete lengths with a leading `+`.
 - Add `Logger::log_level_fn` and `Logger::error_log_level_fn` methods to select access-log and response-error log levels from the response status code.
 
 ## 4.23.1
