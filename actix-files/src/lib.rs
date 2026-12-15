@@ -1237,6 +1237,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_file_as_parent() {
+        assert_static_files_path_miss("/Cargo.toml/child").await;
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_name_too_long() {
+        assert_static_files_path_miss(&format!("/{}", "a".repeat(4096))).await;
+    }
+
+    async fn assert_static_files_path_miss(uri: &str) {
+        let service = Files::new("/", ".").new_service(()).await.unwrap();
+        let req = TestRequest::with_uri(uri).to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let app = test::init_service(App::new().default_service(Files::new("/", "."))).await;
+        let req = TestRequest::with_uri(uri).to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_accepts_borrowed_os_string_directory() {
         let dir = OsString::from(".");
         let service = Files::new("/", &dir).new_service(()).await.unwrap();
@@ -1322,6 +1344,26 @@ mod tests {
         let resp = test::call_service(&service, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(test::read_body(resp).await, Bytes::from_static(b"fallback"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_multiple_directories_long_symlink_target_falls_back() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+
+        std::os::unix::fs::symlink("a".repeat(512), first_dir.path().join("asset")).unwrap();
+        fs::write(second_dir.path().join("asset"), "second").unwrap();
+
+        let service = Files::new("/", [first_dir.path(), second_dir.path()])
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/asset").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "second");
     }
 
     #[tokio::test(flavor = "local")]
@@ -1482,12 +1524,16 @@ mod tests {
             .new_service(())
             .await
             .unwrap();
-        let req = TestRequest::with_uri("/missing").to_srv_request();
-        let resp = test::call_service(&st, req).await;
 
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = test::read_body(resp).await;
-        assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        let long_path = format!("/{}", "a".repeat(4096));
+        for uri in ["/missing", "/Cargo.toml/child", &long_path] {
+            let req = TestRequest::with_uri(uri).to_srv_request();
+            let resp = test::call_service(&st, req).await;
+
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = test::read_body(resp).await;
+            assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        }
     }
 
     #[tokio::test(flavor = "local")]
