@@ -191,6 +191,30 @@ fn actix_router_match_routes_with_regex_set(b: Bencher<'_, '_>) {
     });
 }
 
+#[divan::bench]
+fn actix_router_simple_dynamic_fast_path(b: Bencher<'_, '_>) {
+    // Auto-detected SimpleDynamic fast path
+    let fast_rdef = actix_router::ResourceDef::new("/users/{id}/posts/{slug}");
+    let sample_url = "/users/1337/posts/systems-design-in-rust";
+
+    b.bench_local(|| {
+        let mut path = actix_router::Path::new(black_box(sample_url));
+        black_box(fast_rdef.capture_match_info(&mut path));
+    });
+}
+
+#[divan::bench]
+fn actix_router_regex_dynamic_heavy_dfa(b: Bencher<'_, '_>) {
+    // Heavy Regex path (bypasses fast path with custom regex constraint)
+    let regex_rdef = actix_router::ResourceDef::new(r"/users/{id:[^/]+}/posts/{slug:[^/]+}");
+    let sample_url = "/users/1337/posts/systems-design-in-rust";
+
+    b.bench_local(|| {
+        let mut path = actix_router::Path::new(black_box(sample_url));
+        black_box(regex_rdef.capture_match_info(&mut path));
+    });
+}
+
 #[global_allocator]
 static ALLOC: divan::AllocProfiler = divan::AllocProfiler::system();
 

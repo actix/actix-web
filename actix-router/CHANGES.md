@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Optimize `Router::recognize_fn` and `Router::recognize_mut_fn` by evaluating guard predicates before dynamic path matching.
+- Decouple `ResourceDef::capture_match_info` from `capture_match_info_fn` to eliminate dummy closure overhead.
+- Auto-detect slash-bounded dynamic routes to bypass regex DFA execution via fast-path segment slicing.
+
 ## 0.5.8
 
 - Compile each distinct route pattern once per process instead of once per worker.
