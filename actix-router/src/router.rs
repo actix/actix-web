@@ -239,16 +239,16 @@ mod tests {
         let mut router = router.finish();
 
         let mut path = Path::new("/name");
-        path.skip(5);
+        path.skip_bytes(5);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test/name");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test/name/value");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, id) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(id, ResourceId(1));
@@ -263,20 +263,20 @@ mod tests {
 
         // test skip beyond path length
         let mut path = Path::new("/name");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test2/name-test");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name/ttt");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(&path["val"], "ttt");

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix incorrect captures and panics when routing paths longer than 65,535 bytes. [GHSA-5g43-j5fj-2jw8]
+- Deprecate `Path::skip(u16)` in favor of `Path::skip_bytes(usize)`.
+
+[GHSA-5g43-j5fj-2jw8]: https://github.com/actix/actix-web/security/advisories/GHSA-5g43-j5fj-2jw8
+
 ## 0.5.8
 
 - Compile each distinct route pattern once per process instead of once per worker.

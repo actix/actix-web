@@ -700,7 +700,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -724,7 +724,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -748,7 +748,7 @@ impl ResourceDef {
             }
         }
 
-        path.skip(matched_len as u16);
+        path.skip_bytes(matched_len);
 
         true
     }
@@ -1365,6 +1365,17 @@ mod tests {
     }
 
     #[test]
+    fn capture_after_u16_boundary_returns_matched_value() {
+        let prefix = format!("notdigits!{}", "x".repeat(65_518));
+        let raw = format!("/{prefix}/orders/1234567890");
+        let resource = ResourceDef::new("/{prefix}/orders/{id:[0-9]+}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(resource.capture_match_info(&mut path));
+        assert_eq!(path.get("id"), Some("1234567890"));
+    }
+
+    #[test]
     fn same_pattern_shares_compiled_regex() {
         let first = ResourceDef::new("/shared/{id}/{name}");
         let second = ResourceDef::new("/shared/{id}/{name}");
@@ -1682,6 +1693,26 @@ mod tests {
         let resource = ResourceDef::prefix("/user");
         // input string shorter than prefix
         assert!(resource.find_match("/foo").is_none());
+    }
+
+    #[test]
+    fn nested_match_after_u16_boundary_keeps_capture_and_finishes_path() {
+        let raw = format!(
+            "/{}/{}/{}",
+            "a".repeat(40_000),
+            "b".repeat(20_000),
+            "c".repeat(10_000)
+        );
+        let outer = ResourceDef::prefix("/{first}");
+        let inner = ResourceDef::new("/{bb}/{cc}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(outer.capture_match_info(&mut path));
+        assert!(inner.capture_match_info(&mut path));
+
+        let expected = "c".repeat(10_000);
+        assert_eq!(path.get("cc"), Some(expected.as_str()));
+        assert_eq!(path.unprocessed(), "");
     }
 
     #[test]
