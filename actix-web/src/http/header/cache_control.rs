@@ -76,6 +76,23 @@ common_header! {
             }
         }
 
+        #[test]
+        fn directive_names_are_case_insensitive() {
+            for (raw, expected) in [
+                ("No-Store", CacheDirective::NoStore),
+                ("PRIVATE", CacheDirective::Private),
+                ("Max-Age=60", CacheDirective::MaxAge(60)),
+                ("S-MaxAge=\"60\"", CacheDirective::SMaxAge(60)),
+                // extension names and arguments keep their original case
+                (
+                    "Community=UCI",
+                    CacheDirective::Extension("Community".to_owned(), Some("UCI".to_owned())),
+                ),
+            ] {
+                assert_eq!(raw.parse::<CacheDirective>(), Ok(expected), "{raw}");
+            }
+        }
+
         common_header_test!(no_headers, [b""; 0], None);
         common_header_test!(empty_header, [b""; 1], None);
         common_header_test!(bad_syntax, [b"foo="], None);
@@ -183,7 +200,8 @@ impl str::FromStr for CacheDirective {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         use self::CacheDirective::*;
 
-        match s {
+        // directive names are case-insensitive (RFC 9111 §5.2)
+        match s.to_ascii_lowercase().as_str() {
             "" => Err(None),
 
             "no-cache" => Ok(NoCache),
@@ -199,7 +217,7 @@ impl str::FromStr for CacheDirective {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
                     let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
-                    match name {
+                    match name.to_ascii_lowercase().as_str() {
                         "max-age" => arg.parse().map(MaxAge).map_err(Some),
                         "max-stale" => arg.parse().map(MaxStale).map_err(Some),
                         "min-fresh" => arg.parse().map(MinFresh).map_err(Some),
