@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a panic when decoding HTTP/1 requests and responses with oversized header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+
 ## 3.23.0
 
 - Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.

@@ -279,6 +279,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn request_rejects_oversized_header_name() {
+        let mut codec = Codec::default();
+        let mut buf = BytesMut::from("GET / HTTP/1.1\r\nHost: localhost\r\n");
+        buf.resize(buf.len() + 65_536, b'a');
+        buf.extend_from_slice(b": x\r\n\r\n");
+
+        assert!(matches!(codec.decode(&mut buf), Err(ParseError::Header)));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_http_request_rejects_content_length_and_chunked() {
         let mut codec = Codec::default();
         let mut buf = BytesMut::from(

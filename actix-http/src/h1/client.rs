@@ -278,6 +278,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn response_rejects_oversized_header_name() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n");
+        buf.resize(buf.len() + 65_536, b'a');
+        buf.extend_from_slice(b": x\r\n\r\n");
+
+        assert!(matches!(codec.decode(&mut buf), Err(ParseError::Header)));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn content_length_eof_is_incomplete() {
         let (mut codec, mut buf) = payload_after(
             b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial",
