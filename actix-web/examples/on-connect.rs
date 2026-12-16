@@ -10,6 +10,8 @@ use actix_web::{
     dev::Extensions, rt::net::TcpStream, web, App, HttpRequest, HttpResponse, HttpServer, Responder,
 };
 
+mod common;
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 struct ConnectionInfo {
@@ -41,10 +43,10 @@ fn get_conn_info(connection: &dyn Any, data: &mut Extensions) {
 
 #[tokio::main(flavor = "local")]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     let bind = ("127.0.0.1", 8080);
-    log::info!("staring server at http://{}:{}", bind.0, bind.1);
+    tracing::info!("starting HTTP server at http://{}:{}", bind.0, bind.1);
 
     HttpServer::new(|| App::new().default_service(web::to(route_whoami)))
         .on_connect(get_conn_info)

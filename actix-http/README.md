@@ -17,30 +17,39 @@
 
 ## Examples
 
-```rust
-use std::{env, io};
+Enable the `env-filter` feature of `tracing-subscriber` to configure logging with `RUST_LOG`.
 
-use actix_http::{HttpService, Response};
+```rust
+use std::{convert::Infallible, io, time::Duration};
+
+use actix_http::{HttpService, Request, Response, StatusCode};
 use actix_server::Server;
-use futures_util::future;
-use http::header::HeaderValue;
 use tracing::info;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[actix_rt::main]
 async fn main() -> io::Result<()> {
-    env::set_var("RUST_LOG", "hello_world=info");
-    env_logger::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(io::stderr)
+        .init();
 
     Server::build()
         .bind("hello-world", "127.0.0.1:8080", || {
             HttpService::build()
-                .client_timeout(1000)
-                .client_disconnect(1000)
-                .finish(|_req| {
-                    info!("{:?}", _req);
-                    let mut res = Response::Ok();
-                    res.header("x-head", HeaderValue::from_static("dummy value!"));
-                    future::ok::<_, ()>(res.body("Hello world!"))
+                .client_request_timeout(Duration::from_secs(1))
+                .client_disconnect_timeout(Duration::from_secs(1))
+                .finish(|req: Request| async move {
+                    info!("{req:?}");
+
+                    let mut res = Response::build(StatusCode::OK);
+                    res.insert_header(("x-head", "dummy value!"));
+                    Ok::<_, Infallible>(res.body("Hello world!"))
                 })
                 .tcp()
         })?

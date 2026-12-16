@@ -23,12 +23,15 @@ Due to additional requirements for `multipart/form-data` requests, the higher le
 
 ## Examples
 
+Enable the `env-filter` feature of `tracing-subscriber` to configure logging with `RUST_LOG`.
+
 ```rust
 use actix_multipart::form::{
     json::Json as MpJson, tempfile::TempFile, MultipartForm, MultipartFormConfig,
 };
 use actix_web::{middleware::Logger, post, App, HttpServer, Responder};
 use serde::Deserialize;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[derive(Debug, Deserialize)]
 struct Metadata {
@@ -55,7 +58,15 @@ async fn post_video(MultipartForm(form): MultipartForm<UploadForm>) -> impl Resp
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
 
     HttpServer::new(move || {
         App::new()

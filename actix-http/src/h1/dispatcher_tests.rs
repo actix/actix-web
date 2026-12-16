@@ -1140,7 +1140,7 @@ async fn unsupported_websocket_version_closes_connection() {
 #[ignore]
 #[tokio::test(flavor = "local")]
 async fn handler_drop_payload() {
-    let _ = env_logger::try_init();
+    let _ = tracing_subscriber::fmt::try_init();
 
     let mut buf = TestBuffer::new(http_msg(
         r"
@@ -1287,7 +1287,7 @@ async fn handler_drop_payload() {
 // ref. https://github.com/actix/actix-web/issues/2972
 #[tokio::test(flavor = "local")]
 async fn handler_drop_payload_drains_body() {
-    let _ = env_logger::try_init();
+    let _ = tracing_subscriber::fmt::try_init();
 
     let mut buf = TestSeqBuffer::new(http_msg(
         r"

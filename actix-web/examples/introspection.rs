@@ -8,9 +8,10 @@ async fn main() -> std::io::Result<()> {
         use actix_web::{dev::Service, guard, web, App, HttpResponse, HttpServer, Responder};
         use serde::Deserialize;
 
-        // Initialize logging
-        env_logger::Builder::new()
-            .filter_level(log::LevelFilter::Debug)
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .without_time()
+            .with_writer(std::io::stderr)
             .init();
 
         // Custom guard to check if the Content-Type header is present.

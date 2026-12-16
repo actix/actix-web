@@ -7,9 +7,11 @@ use futures_util::StreamExt as _;
 use http::header::HeaderValue;
 use tracing::info;
 
+mod common;
+
 #[actix_rt::main]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     Server::build()
         .bind("echo", ("127.0.0.1", 8080), || {
