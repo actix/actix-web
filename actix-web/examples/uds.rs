@@ -2,6 +2,9 @@ use actix_web::{get, web, HttpRequest};
 #[cfg(unix)]
 use actix_web::{middleware, App, Error, HttpResponse, HttpServer};
 
+#[cfg(unix)]
+mod common;
+
 #[get("/resource1/{name}/index.html")]
 async fn index(req: HttpRequest, name: web::Path<String>) -> String {
     println!("REQ: {:?}", req);
@@ -22,7 +25,7 @@ async fn no_params() -> &'static str {
 #[cfg(unix)]
 #[tokio::main(flavor = "local")]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     HttpServer::new(|| {
         App::new()

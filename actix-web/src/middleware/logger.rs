@@ -34,8 +34,9 @@ use crate::{
 
 /// Middleware for logging request and response summaries to the terminal.
 ///
-/// This middleware uses the `log` crate to output information. Enable `log`'s output for the
-/// "actix_web" scope using [`env_logger`](https://docs.rs/env_logger) or similar crate.
+/// This middleware emits access logs through the `log` crate at the `info` level by default.
+/// To display them with [`tracing-subscriber`](https://docs.rs/tracing-subscriber), keep its
+/// default features and enable `env-filter`. Set `RUST_LOG=actix_web=info` to show Actix Web logs.
 ///
 /// # Default Format
 /// The [`default`](Logger::default) Logger uses the following format:
@@ -50,9 +51,17 @@ use crate::{
 /// # Examples
 /// ```
 /// use actix_web::{middleware::Logger, App};
+/// use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 ///
-/// // access logs are printed with the INFO level so ensure it is enabled by default
-/// env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+/// tracing_subscriber::fmt()
+///     .with_env_filter(
+///         EnvFilter::builder()
+///             .with_default_directive(LevelFilter::INFO.into())
+///             .from_env_lossy(),
+///     )
+///     .without_time()
+///     .with_writer(std::io::stderr)
+///     .init();
 ///
 /// let app = App::new()
 ///     // .wrap(Logger::default())
@@ -171,9 +180,9 @@ impl Logger {
     /// # Examples
     /// Using `.log_target("http_log")` would have this effect on request logs:
     /// ```diff
-    /// - [2015-10-21T07:28:00Z INFO  actix_web::middleware::logger] 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
-    /// + [2015-10-21T07:28:00Z INFO  http_log] 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
-    ///                               ^^^^^^^^
+    /// -  INFO actix_web::middleware::logger: 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
+    /// +  INFO http_log: 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
+    ///         ^^^^^^^^
     /// ```
     pub fn log_target(mut self, target: impl Into<Cow<'static, str>>) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();

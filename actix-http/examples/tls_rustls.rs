@@ -18,9 +18,11 @@ use std::{future::ready, io};
 
 use actix_http::{Error, HttpService, Request, Response};
 
+mod common;
+
 #[actix_rt::main]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     tracing::info!("starting HTTP server at https://127.0.0.1:8443");
 

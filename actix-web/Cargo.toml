@@ -180,7 +180,6 @@ brotli = "9"
 const-str = "1.1"
 core_affinity = "0.8"
 divan = { package = "codspeed-divan-compat", version = "4" }
-env_logger = "0.11"
 flate2 = "1.0.13"
 futures-util = { version = "0.3.17", default-features = false, features = ["std"] }
 rand = "0.10.1"
@@ -192,6 +191,7 @@ tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls = { package = "rustls", version = "0.23" }
 tokio = { version = "1.51", features = ["rt-multi-thread", "macros", "time"] }
 tokio-util = { version = "0.7", default-features = false, features = ["time"] }
+tracing-subscriber.workspace = true
 zstd = "0.14"
 
 [lints]
