@@ -183,6 +183,8 @@ divan = { package = "codspeed-divan-compat", version = "4" }
 env_logger = "0.11"
 flate2 = "1.0.13"
 futures-util = { version = "0.3.17", default-features = false, features = ["std"] }
+quickcheck = { version = "1.1", default-features = false }
+quickcheck_macros = "1"
 rand = "0.10.1"
 rcgen = "0.14"
 rustls-pki-types = "1.13.1"
