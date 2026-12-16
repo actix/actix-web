@@ -76,6 +76,23 @@ common_header! {
             }
         }
 
+        #[test]
+        fn directive_names_are_case_insensitive() {
+            for (raw, expected) in [
+                ("No-Store", CacheDirective::NoStore),
+                ("PRIVATE", CacheDirective::Private),
+                ("Max-Age=60", CacheDirective::MaxAge(60)),
+                ("S-MaxAge=\"60\"", CacheDirective::SMaxAge(60)),
+                // extension names and arguments keep their original case
+                (
+                    "Community=UCI",
+                    CacheDirective::Extension("Community".to_owned(), Some("UCI".to_owned())),
+                ),
+            ] {
+                assert_eq!(raw.parse::<CacheDirective>(), Ok(expected), "{raw}");
+            }
+        }
+
         common_header_test!(no_headers, [b""; 0], None);
         common_header_test!(empty_header, [b""; 1], None);
         common_header_test!(bad_syntax, [b"foo="], None);
@@ -183,27 +200,36 @@ impl str::FromStr for CacheDirective {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         use self::CacheDirective::*;
 
+        // directive names are case-insensitive (RFC 9111 §5.2)
         match s {
             "" => Err(None),
 
-            "no-cache" => Ok(NoCache),
-            "no-store" => Ok(NoStore),
-            "no-transform" => Ok(NoTransform),
-            "only-if-cached" => Ok(OnlyIfCached),
-            "must-revalidate" => Ok(MustRevalidate),
-            "public" => Ok(Public),
-            "private" => Ok(Private),
-            "proxy-revalidate" => Ok(ProxyRevalidate),
+            s if s.eq_ignore_ascii_case("no-cache") => Ok(NoCache),
+            s if s.eq_ignore_ascii_case("no-store") => Ok(NoStore),
+            s if s.eq_ignore_ascii_case("no-transform") => Ok(NoTransform),
+            s if s.eq_ignore_ascii_case("only-if-cached") => Ok(OnlyIfCached),
+            s if s.eq_ignore_ascii_case("must-revalidate") => Ok(MustRevalidate),
+            s if s.eq_ignore_ascii_case("public") => Ok(Public),
+            s if s.eq_ignore_ascii_case("private") => Ok(Private),
+            s if s.eq_ignore_ascii_case("proxy-revalidate") => Ok(ProxyRevalidate),
 
             _ => match s.split_once('=') {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
                     let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
                     match name {
-                        "max-age" => arg.parse().map(MaxAge).map_err(Some),
-                        "max-stale" => arg.parse().map(MaxStale).map_err(Some),
-                        "min-fresh" => arg.parse().map(MinFresh).map_err(Some),
-                        "s-maxage" => arg.parse().map(SMaxAge).map_err(Some),
+                        n if n.eq_ignore_ascii_case("max-age") => {
+                            arg.parse().map(MaxAge).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("max-stale") => {
+                            arg.parse().map(MaxStale).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("min-fresh") => {
+                            arg.parse().map(MinFresh).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("s-maxage") => {
+                            arg.parse().map(SMaxAge).map_err(Some)
+                        }
                         _ => Ok(Extension(name.to_owned(), Some(arg.into_owned()))),
                     }
                 }
