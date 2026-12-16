@@ -201,27 +201,35 @@ impl str::FromStr for CacheDirective {
         use self::CacheDirective::*;
 
         // directive names are case-insensitive (RFC 9111 §5.2)
-        match s.to_ascii_lowercase().as_str() {
+        match s {
             "" => Err(None),
 
-            "no-cache" => Ok(NoCache),
-            "no-store" => Ok(NoStore),
-            "no-transform" => Ok(NoTransform),
-            "only-if-cached" => Ok(OnlyIfCached),
-            "must-revalidate" => Ok(MustRevalidate),
-            "public" => Ok(Public),
-            "private" => Ok(Private),
-            "proxy-revalidate" => Ok(ProxyRevalidate),
+            s if s.eq_ignore_ascii_case("no-cache") => Ok(NoCache),
+            s if s.eq_ignore_ascii_case("no-store") => Ok(NoStore),
+            s if s.eq_ignore_ascii_case("no-transform") => Ok(NoTransform),
+            s if s.eq_ignore_ascii_case("only-if-cached") => Ok(OnlyIfCached),
+            s if s.eq_ignore_ascii_case("must-revalidate") => Ok(MustRevalidate),
+            s if s.eq_ignore_ascii_case("public") => Ok(Public),
+            s if s.eq_ignore_ascii_case("private") => Ok(Private),
+            s if s.eq_ignore_ascii_case("proxy-revalidate") => Ok(ProxyRevalidate),
 
             _ => match s.split_once('=') {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
                     let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
-                    match name.to_ascii_lowercase().as_str() {
-                        "max-age" => arg.parse().map(MaxAge).map_err(Some),
-                        "max-stale" => arg.parse().map(MaxStale).map_err(Some),
-                        "min-fresh" => arg.parse().map(MinFresh).map_err(Some),
-                        "s-maxage" => arg.parse().map(SMaxAge).map_err(Some),
+                    match name {
+                        n if n.eq_ignore_ascii_case("max-age") => {
+                            arg.parse().map(MaxAge).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("max-stale") => {
+                            arg.parse().map(MaxStale).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("min-fresh") => {
+                            arg.parse().map(MinFresh).map_err(Some)
+                        }
+                        n if n.eq_ignore_ascii_case("s-maxage") => {
+                            arg.parse().map(SMaxAge).map_err(Some)
+                        }
                         _ => Ok(Extension(name.to_owned(), Some(arg.into_owned()))),
                     }
                 }
