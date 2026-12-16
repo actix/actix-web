@@ -234,11 +234,11 @@ impl Decoder for Codec {
             }
         }
 
-        let Some((finished, opcode, payload)) = Parser::parse_bounded(
+        let Some((finished, opcode, payload)) = Parser::parse_inner(
             src,
             self.flags.contains(Flags::SERVER),
             self.max_size,
-            &mut self.discard,
+            Some(&mut self.discard),
         )?
         else {
             return Ok(None);
