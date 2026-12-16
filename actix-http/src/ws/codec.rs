@@ -1,3 +1,5 @@
+use std::cmp;
+
 use bitflags::bitflags;
 use bytes::{Buf as _, Bytes, BytesMut};
 use bytestring::ByteString;
@@ -226,7 +228,7 @@ impl Decoder for Codec {
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         if self.discard > 0 {
-            let n = self.discard.min(src.len());
+            let n = cmp::min(self.discard, src.len());
             src.advance(n);
             self.discard -= n;
             if self.discard > 0 {
