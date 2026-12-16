@@ -65,37 +65,8 @@ pub struct TestRequest {
     path: Path<Url>,
     peer_addr: Option<SocketAddr>,
     app_data: Extensions,
-    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
-    cookies: Vec<RequestCookie>,
-}
-
-#[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
-enum RequestCookie {
     #[cfg(feature = "cookies")]
-    V0_16(Cookie<'static>),
-    #[cfg(feature = "cookies-0_18")]
-    V0_18(cookie_0_18::Cookie<'static>),
-}
-
-#[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
-impl RequestCookie {
-    fn name(&self) -> &str {
-        match self {
-            #[cfg(feature = "cookies")]
-            Self::V0_16(cookie) => cookie.name(),
-            #[cfg(feature = "cookies-0_18")]
-            Self::V0_18(cookie) => cookie.name(),
-        }
-    }
-
-    fn encoded_pair(&self) -> String {
-        match self {
-            #[cfg(feature = "cookies")]
-            Self::V0_16(cookie) => cookie.stripped().encoded().to_string(),
-            #[cfg(feature = "cookies-0_18")]
-            Self::V0_18(cookie) => cookie.stripped().encoded().to_string(),
-        }
-    }
+    cookies: Vec<Cookie<'static>>,
 }
 
 impl Default for TestRequest {
@@ -107,7 +78,7 @@ impl Default for TestRequest {
             path: Path::new(Url::new(Uri::default())),
             peer_addr: None,
             app_data: Extensions::new(),
-            #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+            #[cfg(feature = "cookies")]
             cookies: Vec::new(),
         }
     }
@@ -187,22 +158,7 @@ impl TestRequest {
     /// in place.
     #[cfg(feature = "cookies")]
     pub fn cookie(mut self, cookie: Cookie<'_>) -> Self {
-        self.set_cookie(RequestCookie::V0_16(cookie.into_owned()));
-        self
-    }
-
-    /// Sets a cookie for this request using cookie (v0.18).
-    ///
-    /// Cookies appear in insertion order. A cookie with the same name replaces the existing entry
-    /// in place.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookie_0_18(mut self, cookie: cookie_0_18::Cookie<'_>) -> Self {
-        self.set_cookie(RequestCookie::V0_18(cookie.into_owned()));
-        self
-    }
-
-    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
-    fn set_cookie(&mut self, cookie: RequestCookie) {
+        let cookie = cookie.into_owned();
         if let Some(existing) = self
             .cookies
             .iter_mut()
@@ -212,6 +168,8 @@ impl TestRequest {
         } else {
             self.cookies.push(cookie);
         }
+
+        self
     }
 
     /// Sets request path pattern parameter.
@@ -298,14 +256,14 @@ impl TestRequest {
         #[allow(unused_mut)]
         let mut req = self.req.finish();
 
-        #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+        #[cfg(feature = "cookies")]
         {
             use actix_http::header::{HeaderValue, COOKIE};
 
             let cookie = self
                 .cookies
                 .iter()
-                .map(RequestCookie::encoded_pair)
+                .map(|cookie| crate::cookie::encode(Cookie::new(cookie.name(), cookie.value())))
                 .collect::<Vec<_>>()
                 .join("; ");
 
@@ -418,10 +376,9 @@ mod tests {
     #[cfg(feature = "cookies")]
     #[tokio::test(flavor = "local")]
     async fn request_cookie_omits_attributes() {
-        let cookie = Cookie::build("session", "hello world")
-            .path("/app")
-            .http_only(true)
-            .finish();
+        let cookie = Cookie::new("session", "hello world")
+            .set_path("/app")
+            .set_http_only(true);
         let req = TestRequest::default().cookie(cookie).to_http_request();
 
         assert_eq!(

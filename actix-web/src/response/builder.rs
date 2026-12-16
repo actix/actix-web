@@ -218,56 +218,17 @@ impl HttpResponseBuilder {
 
     /// Add a cookie to the response.
     ///
-    /// To send a "removal" cookie, call [`.make_removal()`](cookie::Cookie::make_removal) on the
-    /// given cookie. See [`HttpResponse::add_removal_cookie()`] to learn more.
-    ///
     /// # Examples
-    /// Send a new cookie:
     /// ```
-    /// use actix_web::{HttpResponse, cookie::Cookie};
+    /// use actix_web::{cookie::Cookie, HttpResponse};
     ///
     /// let res = HttpResponse::Ok()
-    ///     .cookie(
-    ///         Cookie::build("name", "value")
-    ///             .domain("www.rust-lang.org")
-    ///             .path("/")
-    ///             .secure(true)
-    ///             .http_only(true)
-    ///             .finish(),
-    ///     )
-    ///     .finish();
-    /// ```
-    ///
-    /// Send a removal cookie:
-    /// ```
-    /// use actix_web::{HttpResponse, cookie::Cookie};
-    ///
-    /// // the name, domain and path match the cookie created in the previous example
-    /// let mut cookie = Cookie::build("name", "value-does-not-matter")
-    ///     .domain("www.rust-lang.org")
-    ///     .path("/")
-    ///     .finish();
-    /// cookie.make_removal();
-    ///
-    /// let res = HttpResponse::Ok()
-    ///     .cookie(cookie)
+    ///     .cookie(Cookie::new("name", "value").set_path("/").set_http_only(true))
     ///     .finish();
     /// ```
     #[cfg(feature = "cookies")]
-    pub fn cookie(&mut self, cookie: cookie::Cookie<'_>) -> &mut Self {
-        match cookie.to_string().try_into_value() {
-            Ok(hdr_val) => self.append_header((header::SET_COOKIE, hdr_val)),
-            Err(err) => {
-                self.error = Some(err.into());
-                self
-            }
-        }
-    }
-
-    /// Appends a cookie (v0.18) Set-Cookie header.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn cookie_0_18(&mut self, cookie: cookie_0_18::Cookie<'_>) -> &mut Self {
-        self.append_header((header::SET_COOKIE, cookie.to_string()))
+    pub fn cookie(&mut self, cookie: crate::cookie::Cookie<'_>) -> &mut Self {
+        self.append_header((header::SET_COOKIE, crate::cookie::encode(cookie)))
     }
 
     /// Returns a reference to the response-local data/extensions container.

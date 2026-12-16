@@ -138,33 +138,17 @@ impl<R: Responder> CustomizeResponder<R> {
         }
     }
 
-    /// Appends a cookie (v0.18) Set-Cookie header.
-    #[cfg(feature = "cookies-0_18")]
-    pub fn add_cookie_0_18(self, cookie: &cookie_0_18::Cookie<'_>) -> Self {
-        self.append_header((actix_http::header::SET_COOKIE, cookie.to_string()))
-    }
-
     /// Appends a `cookie` to the final response.
     ///
     /// # Errors
     ///
     /// Final response will be an error if `cookie` cannot be converted into a valid header value.
     #[cfg(feature = "cookies")]
-    pub fn add_cookie(mut self, cookie: &crate::cookie::Cookie<'_>) -> Self {
-        use actix_http::header::{TryIntoHeaderValue as _, SET_COOKIE};
-
-        if let Some(inner) = self.inner() {
-            match cookie.to_string().try_into_value() {
-                Ok(val) => {
-                    inner.append_headers.append(SET_COOKIE, val);
-                }
-                Err(err) => {
-                    self.error = Some(err.into());
-                }
-            }
-        }
-
-        self
+    pub fn add_cookie(self, cookie: &crate::cookie::Cookie<'_>) -> Self {
+        self.append_header((
+            actix_http::header::SET_COOKIE,
+            crate::cookie::encode(cookie.clone()),
+        ))
     }
 }
 
@@ -204,7 +188,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        cookie::Cookie,
         http::header::{HeaderValue, CONTENT_TYPE},
         test::TestRequest,
     };
@@ -239,17 +222,23 @@ mod tests {
             to_bytes(res.into_body()).await.unwrap(),
             Bytes::from_static(b"test"),
         );
+    }
 
+    #[cfg(feature = "cookies")]
+    #[tokio::test(flavor = "local")]
+    async fn customize_cookie() {
+        use crate::cookie::Cookie;
+
+        let req = TestRequest::default().to_http_request();
         let res = "test"
-            .to_string()
             .customize()
             .add_cookie(&Cookie::new("name", "value"))
             .respond_to(&req);
 
         assert!(res.status().is_success());
         assert_eq!(
-            res.cookies().collect::<Vec<Cookie<'_>>>(),
-            vec![Cookie::new("name", "value")],
+            res.headers().get(actix_http::header::SET_COOKIE).unwrap(),
+            "name=value",
         );
         assert_eq!(
             to_bytes(res.into_body()).await.unwrap(),
