@@ -42,6 +42,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          echo "Logical processors: $NUMBER_OF_PROCESSORS"
           echo 'OPENSSL_DIR=C:\Program Files\OpenSSL' >> "$GITHUB_ENV"
           echo 'OPENSSL_LIB_DIR=C:\Program Files\OpenSSL\lib\VC\x64\MT' >> "$GITHUB_ENV"
           echo 'OPENSSL_LIBS=libssl_static:libcrypto_static' >> "$GITHUB_ENV"
@@ -90,10 +91,20 @@ jobs:
     steps: *build_and_test
 
   windows_stable:
-    name: Windows / stable
+    name: ${{ matrix.name }}
     if: github.event_name != 'merge_group'
-    runs-on: &windows blacksmith-2vcpu-windows-2025
-    env: *stable
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows / stable, cpus: 2, threads: num-cpus }
+          - { name: "Windows / stable (2 CPUs, 8 tests)", cpus: 2, threads: 8 }
+          - { name: "Windows / stable (4 CPUs, 8 tests)", cpus: 4, threads: 8 }
+          - { name: "Windows / stable (8 CPUs, 8 tests)", cpus: 8, threads: 8 }
+    runs-on: blacksmith-${{ matrix.cpus }}vcpu-windows-2025
+    env:
+      TOOLCHAIN: stable
+      NEXTEST_TEST_THREADS: ${{ matrix.threads }}
     steps: *build_and_test
 
   linux_msrv:
@@ -116,8 +127,10 @@ jobs:
     name: Windows / msrv
     if: github.event_name != 'merge_group'
     needs: read_msrv
-    runs-on: *windows
-    env: *msrv
+    runs-on: blacksmith-4vcpu-windows-2025
+    env:
+      TOOLCHAIN: ${{ needs.read_msrv.outputs.msrv }}
+      NEXTEST_TEST_THREADS: 8
     steps: *build_and_test
 
   rustdoc:
