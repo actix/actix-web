@@ -8,7 +8,7 @@ use http::{
 };
 use tracing::{debug, error, trace};
 
-use super::chunked::ChunkedState;
+use super::chunked::{ChunkedLimits, ChunkedState};
 use crate::{error::ParseError, header::HeaderMap, ConnectionType, Request, ResponseHead};
 
 pub(crate) const MAX_BUFFER_SIZE: usize = 131_072;
@@ -563,7 +563,11 @@ impl PayloadDecoder {
     /// Constructs a chunked encoding decoder.
     pub fn chunked() -> PayloadDecoder {
         PayloadDecoder {
-            kind: Kind::Chunked(ChunkedState::SizeFirst, 0),
+            kind: Kind::Chunked {
+                state: ChunkedState::SizeFirst,
+                remaining: 0,
+                limits: ChunkedLimits::default(),
+            },
         }
     }
 
@@ -579,19 +583,29 @@ impl PayloadDecoder {
     pub(crate) fn expects_more(&self) -> bool {
         match &self.kind {
             Kind::Length(remaining) => *remaining > 0,
-            Kind::Chunked(state, _) => *state != ChunkedState::End,
+            Kind::Chunked { state, .. } => *state != ChunkedState::End,
             Kind::Eof => false,
         }
     }
 }
 
+/// Framing state for one HTTP/1 payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     /// A reader used when a `Content-Length` header is passed with a positive integer.
     Length(u64),
 
     /// A reader used when `Transfer-Encoding` is `chunked`.
-    Chunked(ChunkedState, u64),
+    Chunked {
+        /// Position at which to resume decoding after a partial read.
+        state: ChunkedState,
+
+        /// Size accumulated from hexadecimal digits, then the number of unread chunk data bytes.
+        remaining: u64,
+
+        /// Framing counters shared by all chunks and trailers in this body.
+        limits: ChunkedLimits,
+    },
 
     /// A reader used for responses that don't indicate a length or chunked.
     ///
@@ -637,12 +651,16 @@ impl Decoder for PayloadDecoder {
                 }
             }
 
-            Kind::Chunked(ref mut state, ref mut size) => {
+            Kind::Chunked {
+                ref mut state,
+                ref mut remaining,
+                ref mut limits,
+            } => {
                 loop {
                     let mut buf = None;
 
                     // advances the chunked state
-                    *state = match state.step(src, size, &mut buf) {
+                    *state = match state.step(src, remaining, limits, &mut buf) {
                         Poll::Pending => return Ok(None),
                         Poll::Ready(Ok(state)) => state,
                         Poll::Ready(Err(err)) => return Err(err),
