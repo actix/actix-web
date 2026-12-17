@@ -1,5 +1,5 @@
 use std::{
-    cmp, fmt,
+    fmt,
     future::Future,
     net::IpAddr,
     pin::Pin,
@@ -366,15 +366,22 @@ where
 
     /// Set total number of simultaneous connections per type of scheme.
     ///
-    /// A limit of 0 or a value above [`Semaphore::MAX_PERMITS`] uses the maximum
-    /// number of permits supported by the platform.
+    /// A limit of 0 uses the maximum number of permits supported by the platform.
     ///
     /// The default limit size is 100.
+    ///
+    /// # Panics
+    /// Panics if `limit` exceeds [`Semaphore::MAX_PERMITS`].
     pub fn limit(mut self, limit: usize) -> Self {
+        assert!(
+            limit <= Semaphore::MAX_PERMITS,
+            "connection limit exceeds Semaphore::MAX_PERMITS"
+        );
+
         self.config.limit = if limit == 0 {
             Semaphore::MAX_PERMITS
         } else {
-            cmp::min(limit, Semaphore::MAX_PERMITS)
+            limit
         };
 
         self
@@ -1120,10 +1127,17 @@ mod resolver {
 
 #[cfg(test)]
 #[tokio::test(flavor = "local")]
-async fn connector_accepts_unlimited_and_large_limits() {
-    for limit in [0, usize::MAX] {
+async fn connector_accepts_unlimited_and_maximum_limits() {
+    for limit in [0, Semaphore::MAX_PERMITS] {
         let _connector = Connector::new().limit(limit).finish();
     }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "local")]
+#[should_panic(expected = "connection limit exceeds Semaphore::MAX_PERMITS")]
+async fn connector_rejects_oversized_limit() {
+    let _connector = Connector::new().limit(Semaphore::MAX_PERMITS + 1);
 }
 
 #[cfg(feature = "dangerous-h2c")]

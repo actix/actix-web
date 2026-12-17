@@ -46,7 +46,7 @@ pub struct HttpRequest {
 pub(crate) struct HttpRequestInner {
     pub(crate) head: Message<RequestHead>,
     pub(crate) path: Path<Url>,
-    pub(crate) resource_path: SmallVec<[usize; 2]>,
+    pub(crate) resource_path: SmallVec<[u16; 4]>,
     pub(crate) resource_path_matched: bool,
     pub(crate) app_data: SmallVec<[Rc<Extensions>; 4]>,
     pub(crate) conn_data: Option<Rc<Extensions>>,
@@ -198,11 +198,8 @@ impl HttpRequest {
     }
 
     #[inline]
-    pub(crate) fn push_resource_index(&mut self, index: usize) {
-        Rc::get_mut(&mut self.inner)
-            .unwrap()
-            .resource_path
-            .push(index);
+    pub(crate) fn push_resource_id(&mut self, id: u16) {
+        Rc::get_mut(&mut self.inner).unwrap().resource_path.push(id);
     }
 
     #[inline]
@@ -211,7 +208,7 @@ impl HttpRequest {
     }
 
     #[inline]
-    pub(crate) fn resource_path(&self) -> &[usize] {
+    pub(crate) fn resource_path(&self) -> &[u16] {
         &self.inner.resource_path
     }
 
