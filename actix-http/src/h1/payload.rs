@@ -274,6 +274,7 @@ mod tests {
     use std::{task::Poll, time::Duration};
 
     use actix_utils::future::poll_fn;
+    use futures_test::task::noop_context;
     use futures_util::{FutureExt, StreamExt};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use tokio::{
@@ -364,7 +365,7 @@ mod tests {
     async fn backpressure_tracks_more_than_four_gibibytes() {
         let (mut sender, mut payload) = Payload::create(false);
         let chunk = Bytes::from(vec![0; 1 << 20]);
-        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut cx = noop_context();
 
         for _ in 0..4096 {
             sender.feed_data(chunk.clone());

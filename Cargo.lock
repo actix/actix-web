@@ -74,6 +74,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "futures-core",
+ "futures-test",
  "futures-util",
  "h2",
  "hashify",
