@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Let the first experiment finish when the two-job comparison starts.
+  group: ${{ github.workflow }}-${{ github.ref }}-two-job
   cancel-in-progress: true
 
 jobs:
@@ -82,29 +83,33 @@ jobs:
         run: just check-default
 
       - name: tests
-        if: matrix.part == '' || matrix.part == 'control' || matrix.part == 'tests'
+        if: matrix.part == '' || matrix.part == 'control'
         timeout-minutes: 30
         run: just test
 
-      - name: Test macros and router without default features
-        if: matrix.part == 'examples'
+      - name: Test macros and the no-default-features router
+        if: matrix.examples
         run: just test-special
 
       - name: Build examples
-        if: matrix.part == 'examples'
+        if: matrix.examples
         run: just build-test-examples
 
-      - name: Test all workspace binaries
-        if: matrix.part == 'binaries'
-        run: just test-workspace --tests
+      - name: Test libraries
+        if: matrix.part == 'libraries'
+        run: just test-workspace "--lib --bins"
+
+      - name: Test all integration targets
+        if: matrix.part == 'integration'
+        run: just test-workspace "--test='*'"
 
       # Split before compilation. The two globs cover all integration test names.
       - name: Test libraries and integration targets outside t*
-        if: matrix.part == 'libraries'
+        if: matrix.part == 'balanced-libraries'
         run: just test-workspace "--lib --bins --test='[!t]*'"
 
       - name: Test integration targets matching t*
-        if: matrix.part == 'integration'
+        if: matrix.part == 'balanced-integration'
         run: just test-workspace "--test='t*'"
 
       - name: CI cache clean
@@ -126,16 +131,18 @@ jobs:
       matrix:
         include:
           - { name: Windows / stable, part: control, checks: true }
-          - { name: Windows / checks, part: checks, checks: true }
-          - { name: Windows / tests, part: tests }
-          - {
-              name: Windows / checks and examples,
-              part: examples,
-              checks: true,
-            }
-          - { name: Windows / test binaries, part: binaries }
-          - { name: Windows / library group, part: libraries }
-          - { name: Windows / integration group, part: integration }
+          - name: Windows / libraries and checks
+            part: libraries
+            checks: true
+            examples: true
+          - name: Windows / integration tests
+            part: integration
+          - name: Windows / balanced libraries and checks
+            part: balanced-libraries
+            checks: true
+            examples: true
+          - name: Windows / balanced integration tests
+            part: balanced-integration
     runs-on: &windows blacksmith-2vcpu-windows-2025
     env: *stable
     steps: *build_and_test
