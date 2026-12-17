@@ -37,9 +37,11 @@ use crate::{
 ///     .insert_header(ContentLength(3_495));
 /// ```
 ///
-/// [RFC 9110 §8.6]: https://www.rfc-editor.org/rfc/rfc9110#name-content-length
+/// [RFC 9110 §8.6]: https://www.rfc-editor.org/info/rfc9110/#section-8.6
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deref, DerefMut)]
 pub struct ContentLength(pub usize);
+
+impl_more::impl_newtype_from_into!(ContentLength [<=>] usize);
 
 impl ContentLength {
     /// Returns Content-Length value.
@@ -82,18 +84,6 @@ impl Header for ContentLength {
         debug_assert_eq!(msg.headers().get_all(Self::name()).count(), 1);
 
         Ok(val)
-    }
-}
-
-impl From<ContentLength> for usize {
-    fn from(ContentLength(len): ContentLength) -> Self {
-        len
-    }
-}
-
-impl From<usize> for ContentLength {
-    fn from(len: usize) -> Self {
-        ContentLength(len)
     }
 }
 

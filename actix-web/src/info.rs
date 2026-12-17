@@ -71,9 +71,9 @@ fn first_header_value<'a>(req: &'a RequestHead, name: &'_ HeaderName) -> Option<
 /// If the older, related headers are also present (eg. `X-Forwarded-For`), then `Forwarded`
 /// is preferred.
 ///
-/// [rfc7239]: https://datatracker.ietf.org/doc/html/rfc7239
-/// [rfc7239-62]: https://datatracker.ietf.org/doc/html/rfc7239#section-6.2
-/// [rfc7239-63]: https://datatracker.ietf.org/doc/html/rfc7239#section-6.3
+/// [rfc7239]: https://www.rfc-editor.org/info/rfc7239
+/// [rfc7239-62]: https://www.rfc-editor.org/info/rfc7239/#section-6.2
+/// [rfc7239-63]: https://www.rfc-editor.org/info/rfc7239/#section-6.3
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionInfo {
     host: String,
@@ -112,14 +112,15 @@ impl ConnectionInfo {
             // > In a chain of proxy servers where this is fully utilized, the first
             // > "for" parameter will disclose the client where the request was first
             // > made, followed by any subsequent proxy identifiers.
-            // --- https://datatracker.ietf.org/doc/html/rfc7239#section-5.2
+            // --- https://www.rfc-editor.org/info/rfc7239/#section-5.2
 
-            match name.trim().to_lowercase().as_str() {
+            hashify::fnc_map_ignore_case! {
+                name.trim().as_bytes(),
                 "for" => realip_remote_addr.get_or_insert_with(|| bare_address(unquote(val))),
                 "proto" => scheme.get_or_insert_with(|| unquote(val)),
                 "host" => host.get_or_insert_with(|| unquote(val)),
                 "by" => {
-                    // TODO: implement https://datatracker.ietf.org/doc/html/rfc7239#section-5.1
+                    // TODO: implement https://www.rfc-editor.org/info/rfc7239/#section-5.1
                     continue;
                 }
                 _ => continue,
@@ -444,7 +445,7 @@ mod tests {
         assert_eq!(info.host(), "actix.rs");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn conn_info_extract() {
         let req = TestRequest::default()
             .uri("https://actix.rs/test")
@@ -454,7 +455,7 @@ mod tests {
         assert_eq!(conn_info.host(), "actix.rs");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn peer_addr_extract() {
         let req = TestRequest::default().to_http_request();
         let res = PeerAddr::extract(&req).await;
@@ -466,7 +467,7 @@ mod tests {
         assert_eq!(peer_addr, PeerAddr(addr));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn remote_address() {
         let req = TestRequest::default().to_http_request();
         let res = ConnectionInfo::extract(&req).await.unwrap();
@@ -478,7 +479,7 @@ mod tests {
         assert_eq!(conn_info.peer_addr().unwrap(), "127.0.0.1");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn real_ip_from_socket_addr() {
         let req = TestRequest::default().to_http_request();
         let res = ConnectionInfo::extract(&req).await.unwrap();

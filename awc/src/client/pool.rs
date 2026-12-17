@@ -36,11 +36,7 @@ pub struct Key {
     authority: Authority,
 }
 
-impl From<Authority> for Key {
-    fn from(authority: Authority) -> Key {
-        Key { authority }
-    }
-}
+impl_more::impl_from!(Authority => Key : authority);
 
 /// Connections pool to reuse I/O per [`Authority`].
 #[doc(hidden)]
@@ -208,7 +204,7 @@ where
                             if let ConnectionInnerType::H1(ref mut io) = c.conn {
                                 let check = ConnectionCheckFuture { io };
                                 match check.now_or_never().expect(
-                                    "ConnectionCheckFuture must never yield with Poll::Pending.",
+                                    "ConnectionCheckFuture must never yield with Poll::Pending",
                                 ) {
                                     ConnectionState::Tainted => {
                                         inner.close(c.conn);
@@ -452,7 +448,7 @@ mod test {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_limit() {
         let connector = TestPoolConnector {
             generated: Rc::new(Cell::new(0)),
@@ -491,7 +487,7 @@ mod test {
         assert!(now.elapsed() >= Duration::from_millis(100));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_keep_alive() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -533,7 +529,7 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_lifetime() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -575,7 +571,7 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_authority_key() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -612,7 +608,7 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_drop() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();

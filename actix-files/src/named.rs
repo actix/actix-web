@@ -397,22 +397,18 @@ impl NamedFile {
                 }
             };
 
-            // Don't panic for pre-epoch modification times. Encode the timestamp as seconds and
-            // sub-second nanoseconds relative to the UNIX epoch, allowing negative values.
+            // ETags encode signed Unix seconds as 64-bit two's complement.
             let (secs, nanos) = match mtime.duration_since(UNIX_EPOCH) {
-                Ok(dur) => (dur.as_secs() as i64, dur.subsec_nanos()),
+                Ok(dur) => (dur.as_secs(), dur.subsec_nanos()),
                 Err(err) => {
                     let dur = err.duration();
+                    let secs = dur.as_secs().wrapping_neg();
 
-                    // For timestamps before the epoch, represent the time as a negative seconds
-                    // offset with positive nanoseconds (like POSIX timespec).
+                    // Borrow a second to keep the nanoseconds positive.
                     if dur.subsec_nanos() == 0 {
-                        (-(dur.as_secs() as i64), 0)
+                        (secs, 0)
                     } else {
-                        (
-                            -(dur.as_secs() as i64) - 1,
-                            1_000_000_000 - dur.subsec_nanos(),
-                        )
+                        (secs.wrapping_sub(1), 1_000_000_000 - dur.subsec_nanos())
                     }
                 }
             };
@@ -421,7 +417,7 @@ impl NamedFile {
                 "{:x}:{:x}:{:x}:{:x}",
                 ino,
                 self.md.len(),
-                secs as u64,
+                secs,
                 nanos
             ))
         })
@@ -569,11 +565,13 @@ impl NamedFile {
         let mut offset = 0;
         let mut ranged_req = false;
 
-        // RFC 9110 Section 14.2 defines range handling only for GET.
         if let Some(ranges) = req
             .headers()
             .get(header::RANGE)
+            // RFC 9110 Section 14.2 defines range handling only for GET.
             .filter(|_| req.method() == Method::GET)
+            // RFC 9110 Section 14.2 allows ignoring Range on zero-length representations.
+            .filter(|_| length > 0)
             .filter(|_| if_range_matches(etag.as_ref(), last_modified, req))
             // RFC 9110 section 14.2 requires unknown range units to be ignored.
             .filter(|ranges| {
@@ -747,6 +745,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn etag_handles_minimum_unix_timestamp() {
+        use std::time::Duration;
+
+        let Some(mtime) = UNIX_EPOCH.checked_sub(Duration::from_secs(1_u64 << 63)) else {
+            return;
+        };
+
+        let mut file = NamedFile::from_file(tempfile::tempfile().unwrap(), "file.txt").unwrap();
+        file.modified = Some(mtime);
+
+        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+        let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap();
+        assert!(etag.ends_with(":8000000000000000:0\""));
+    }
+
+    #[test]
     fn audio_files_use_inline_content_disposition() {
         let (_ct, cd) = get_content_type_and_disposition(Path::new("sound.mp3")).unwrap();
         assert_eq!(cd.disposition, DispositionType::Inline);
@@ -764,7 +778,11 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
-    #[actix_web::test]
+    #[allow(
+        deprecated,
+        reason = "use std::fs::set_times when the MSRV reaches 1.99"
+    )]
+    #[tokio::test(flavor = "local")]
     async fn if_none_match_does_not_match_a_different_file_with_same_size_and_mtime() {
         use std::fs;
 

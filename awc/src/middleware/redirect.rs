@@ -10,6 +10,7 @@ use actix_http::{header, Method, RequestHead, RequestHeadType, StatusCode, Uri};
 use actix_service::Service;
 use bytes::Bytes;
 use futures_core::ready;
+use pin_project_lite::pin_project;
 
 use super::Transform;
 use crate::{
@@ -86,8 +87,22 @@ where
                     RequestHeadType::Owned(ref head) => {
                         (head.uri.clone(), head.method.clone(), head.headers.clone())
                     }
-                    RequestHeadType::Rc(ref head, ..) => {
-                        (head.uri.clone(), head.method.clone(), head.headers.clone())
+                    RequestHeadType::Rc(ref head, ref extra_headers) => {
+                        let mut headers = head.headers.clone();
+
+                        // extra headers replace head headers of the same name, as they do when
+                        // the request is sent
+                        if let Some(extra_headers) = extra_headers {
+                            for name in extra_headers.keys() {
+                                headers.remove(name);
+                            }
+
+                            for (name, value) in extra_headers.iter() {
+                                headers.append(name.clone(), value.clone());
+                            }
+                        }
+
+                        (head.uri.clone(), head.method.clone(), headers)
                     }
                 };
 
@@ -113,7 +128,7 @@ where
     }
 }
 
-pin_project_lite::pin_project! {
+pin_project! {
     #[project = RedirectServiceProj]
     pub enum RedirectServiceFuture<S>
     where
@@ -163,8 +178,17 @@ where
                         if *max_redirect_times > 0
                             && res.headers().contains_key(header::LOCATION) =>
                     {
-                        let reuse_body = res.head().status == StatusCode::TEMPORARY_REDIRECT
-                            || res.head().status == StatusCode::PERMANENT_REDIRECT;
+                        // 307 and 308 repeat the request as it was sent. 301 and 302 may only
+                        // change POST to GET (RFC 9110 §15.4.2 and §15.4.3), so other methods are
+                        // repeated as sent too.
+                        let reuse_body = match res.head().status {
+                            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => true,
+                            StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND => !matches!(
+                                method.as_ref(),
+                                Some(&Method::GET | &Method::HEAD | &Method::POST)
+                            ),
+                            _ => false,
+                        };
 
                         let prev_uri = uri.take().unwrap();
 
@@ -176,12 +200,12 @@ where
                         let connector = connector.take();
 
                         // reset method
+                        let prev_method = method.take().unwrap();
                         let method = if reuse_body {
-                            method.take().unwrap()
+                            prev_method.clone()
                         } else {
-                            let method = method.take().unwrap();
-                            match method {
-                                Method::GET | Method::HEAD => method,
+                            match prev_method {
+                                Method::GET | Method::HEAD => prev_method.clone(),
                                 _ => Method::GET,
                             }
                         };
@@ -204,6 +228,20 @@ where
                         };
 
                         let mut headers = headers.take().unwrap();
+
+                        // the body is not sent again, so drop the headers that describe it
+                        // (RFC 9110 §15.4)
+                        if method != prev_method {
+                            headers.remove(header::CONTENT_TYPE);
+                            headers.remove(header::CONTENT_ENCODING);
+                            headers.remove(header::CONTENT_LANGUAGE);
+                            headers.remove(header::CONTENT_LOCATION);
+                        }
+
+                        // no 100 Continue to wait for without a body (RFC 9110 §10.1.1)
+                        if !matches!(body_new, AnyBody::Bytes { ref body } if !body.is_empty()) {
+                            headers.remove(header::EXPECT);
+                        }
 
                         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
 
@@ -293,6 +331,9 @@ fn remove_sensitive_headers(headers: &mut header::HeaderMap, prev_uri: &Uri, nex
         headers.remove(header::COOKIE);
         headers.remove(header::AUTHORIZATION);
         headers.remove(header::PROXY_AUTHORIZATION);
+
+        // an explicit Host would still name the previous origin
+        headers.remove(header::HOST);
     }
 }
 
@@ -305,7 +346,7 @@ mod tests {
     use super::*;
     use crate::{http::header::HeaderValue, ClientBuilder};
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn basic_redirect() {
         let client = ClientBuilder::new()
             .disable_redirects()
@@ -331,7 +372,7 @@ mod tests {
         assert_eq!(res.status().as_u16(), 400);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn redirect_relative_without_leading_slash() {
         let client = ClientBuilder::new().finish();
 
@@ -352,7 +393,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::ACCEPTED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn redirect_without_location() {
         let client = ClientBuilder::new()
             .disable_redirects()
@@ -369,7 +410,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_limit() {
         let client = ClientBuilder::new()
             .disable_redirects()
@@ -410,7 +451,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_status_kind_307_308() {
         let srv = actix_test::start(|| {
             async fn root() -> HttpResponse {
@@ -436,7 +477,7 @@ mod tests {
         assert_eq!(res.status().as_u16(), 200);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_status_kind_301_302_303() {
         let srv = actix_test::start(|| {
             async fn root() -> HttpResponse {
@@ -466,7 +507,55 @@ mod tests {
         assert_eq!(res.status().as_u16(), 200);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_301_302_keep_methods_other_than_post() {
+        let srv = actix_test::start(|| {
+            async fn moved() -> HttpResponse {
+                HttpResponse::MovedPermanently()
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn found() -> HttpResponse {
+                HttpResponse::Found()
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn see_other() -> HttpResponse {
+                HttpResponse::SeeOther()
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn test(req: HttpRequest, body: Bytes) -> HttpResponse {
+                HttpResponse::Ok().body(format!("{} {}", req.method(), body.len()))
+            }
+
+            App::new()
+                .service(web::resource("/moved").route(web::to(moved)))
+                .service(web::resource("/found").route(web::to(found)))
+                .service(web::resource("/see-other").route(web::to(see_other)))
+                .service(web::resource("/test").route(web::to(test)))
+        });
+
+        for path in ["/moved", "/found"] {
+            let mut res = srv.put(path).send_body("Hello").await.unwrap();
+            assert_eq!(res.body().await.unwrap(), "PUT 5");
+
+            let mut res = srv.delete(path).send().await.unwrap();
+            assert_eq!(res.body().await.unwrap(), "DELETE 0");
+
+            let mut res = srv.post(path).send_body("Hello").await.unwrap();
+            assert_eq!(res.body().await.unwrap(), "GET 0");
+        }
+
+        // 303 still changes every method other than GET and HEAD to GET
+        let mut res = srv.put("/see-other").send_body("Hello").await.unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET 0");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_headers() {
         let srv = actix_test::start(|| {
             async fn root(req: HttpRequest) -> HttpResponse {
@@ -525,7 +614,7 @@ mod tests {
         assert_eq!(res.status().as_u16(), 200);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_cross_origin_headers() {
         // defining two services to have two different origins
         let srv2 = actix_test::start(|| {
@@ -590,7 +679,7 @@ mod tests {
         assert_eq!(res.status().as_u16(), 200);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_double_slash_redirect() {
         let client = ClientBuilder::new()
             .disable_redirects()
@@ -625,7 +714,7 @@ mod tests {
         assert_eq!(res.status().as_u16(), 400);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_remove_sensitive_headers() {
         fn gen_headers() -> header::HeaderMap {
             let mut headers = header::HeaderMap::new();
@@ -639,6 +728,7 @@ mod tests {
                 HeaderValue::from_str("value").unwrap(),
             );
             headers.insert(header::COOKIE, HeaderValue::from_str("value").unwrap());
+            headers.insert(header::HOST, HeaderValue::from_str("value").unwrap());
             headers
         }
 
@@ -647,7 +737,7 @@ mod tests {
         let next_uri = Uri::from_str("https://host/path2").unwrap();
         let mut headers = gen_headers();
         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
-        assert_eq!(headers.len(), 4);
+        assert_eq!(headers.len(), 5);
 
         // different schema
         let prev_uri = Uri::from_str("http://host/").unwrap();
@@ -676,5 +766,131 @@ mod tests {
         let mut headers = gen_headers();
         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
         assert_eq!(headers.len(), 1);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_keeps_frozen_request_extra_headers() {
+        let srv = actix_test::start(|| {
+            async fn root() -> HttpResponse {
+                HttpResponse::TemporaryRedirect()
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn test(req: HttpRequest, body: Bytes) -> HttpResponse {
+                let header = |name| {
+                    req.headers()
+                        .get(name)
+                        .map(|val| val.to_str().unwrap().to_owned())
+                        .unwrap_or_default()
+                };
+
+                HttpResponse::Ok().body(format!(
+                    "{} {} {}",
+                    header(header::CONTENT_TYPE),
+                    header(header::HeaderName::from_static("x-extra")),
+                    String::from_utf8_lossy(&body),
+                ))
+            }
+
+            App::new()
+                .service(web::resource("/").route(web::to(root)))
+                .service(web::resource("/test").route(web::to(test)))
+        });
+
+        let req = srv.post("/").freeze().unwrap();
+
+        let mut res = req
+            .extra_header(("x-extra", "1"))
+            .send_json("Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "application/json 1 \"Hello\"");
+
+        // an extra header replaces a head header of the same name
+        let req = srv
+            .post("/")
+            .insert_header((header::CONTENT_TYPE, "text/plain"))
+            .freeze()
+            .unwrap();
+
+        let mut res = req
+            .extra_header((header::CONTENT_TYPE, "application/json"))
+            .send_body("{}")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "application/json  {}");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_get_drops_body_headers() {
+        let srv = actix_test::start(|| {
+            async fn root(req: HttpRequest) -> HttpResponse {
+                let status = match req.query_string() {
+                    "303" => StatusCode::SEE_OTHER,
+                    "307" => StatusCode::TEMPORARY_REDIRECT,
+                    _ => StatusCode::FOUND,
+                };
+
+                HttpResponse::build(status)
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn test(req: HttpRequest) -> HttpResponse {
+                let mut names = [
+                    header::CONTENT_TYPE,
+                    header::CONTENT_ENCODING,
+                    header::CONTENT_LANGUAGE,
+                    header::CONTENT_LOCATION,
+                    header::EXPECT,
+                ]
+                .into_iter()
+                .filter(|name| req.headers().contains_key(name))
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>();
+                names.insert(0, req.method().to_string());
+
+                HttpResponse::Ok().body(names.join(" "))
+            }
+
+            App::new()
+                .service(web::resource("/").route(web::to(root)))
+                .service(web::resource("/test").route(web::to(test)))
+        });
+
+        // 302 changes POST to GET
+        let mut res = srv
+            .post("/")
+            .insert_header((header::CONTENT_LANGUAGE, "en"))
+            .insert_header((header::CONTENT_ENCODING, "identity"))
+            .insert_header((header::CONTENT_LOCATION, "/doc"))
+            .send_json(&"Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // the extra headers of a frozen request too
+        let req = srv.post("/").freeze().unwrap();
+        let mut res = req.send_form(&[("a", "b")]).await.unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // 303 changes PUT to GET, and there is no body left to expect a 100 Continue for
+        let mut res = srv
+            .put("/?303")
+            .insert_header((header::EXPECT, "100-continue"))
+            .send_body("Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // 307 repeats the body, so its headers stay
+        let mut res = srv
+            .put("/?307")
+            .insert_header((header::EXPECT, "100-continue"))
+            .send_json(&"Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "PUT content-type expect");
     }
 }

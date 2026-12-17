@@ -76,7 +76,10 @@ pub enum JsonFieldError {
 
 impl ResponseError for JsonFieldError {
     fn status_code(&self) -> StatusCode {
-        StatusCode::BAD_REQUEST
+        match self {
+            Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Deserialize(_) => StatusCode::BAD_REQUEST,
+        }
     }
 }
 
@@ -156,7 +159,7 @@ mod tests {
 
     const TEST_JSON: &str = r#"{"key1": "value1", "key2": "value2"}"#;
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_json_without_content_type() {
         let srv = actix_test::start(|| {
             App::new()
@@ -176,7 +179,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_content_type_validation() {
         let srv = actix_test::start(|| {
             App::new()
@@ -194,7 +197,7 @@ mod tests {
         let mut req = srv.post("/");
         *req.headers_mut() = headers;
         let res = req.send_body(body).await.unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         // Allow because correct content type
         let (body, headers) = crate::test::create_form_data_payload_and_headers(

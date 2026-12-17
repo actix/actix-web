@@ -11,9 +11,11 @@ use std::{convert::Infallible, io};
 use actix_http::{body::BodyStream, HttpService, Request, Response, StatusCode};
 use actix_server::Server;
 
+mod common;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     Server::build()
         .bind("h2c-detect", ("127.0.0.1", 8080), || {

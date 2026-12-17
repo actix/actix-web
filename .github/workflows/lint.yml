@@ -5,6 +5,14 @@ name: Lint
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Saves the clippy dependency cache on main, where every pull request can
+  # restore it. Caches saved by pull_request runs are visible only to that PR.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - .github/workflows/lint.yml
 
 permissions:
   contents: read
@@ -16,13 +24,14 @@ concurrency:
 jobs:
   zizmor:
     name: zizmor
+    if: github.event_name == 'pull_request'
     permissions:
       actions: read
       contents: read
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
 
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
@@ -33,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - uses: zizmorcore/zizmor-action@v0.7.1
+      - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           advanced-security: false
           annotations: true
@@ -41,25 +50,27 @@ jobs:
 
   deny:
     name: deny
+    if: github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2404
 
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: deny check
-        uses: EmbarkStudios/cargo-deny-action@v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
 
   fmt:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-slim
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: Install Rust (nightly)
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: nightly
           components: rustfmt
@@ -74,16 +85,17 @@ jobs:
 
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           components: clippy
 
       - name: Check with Clippy
+        if: github.event_name == 'pull_request'
         uses: giraffate/clippy-action@v1.0.1
         with:
           reporter: github-pr-check
@@ -92,15 +104,22 @@ jobs:
             --workspace --all-features --tests --examples --bins --
             -A unknown_lints -D clippy::todo -D clippy::dbg_macro
 
+      - name: Check with Clippy
+        if: github.event_name != 'pull_request'
+        run: >-
+          cargo clippy --workspace --all-features --tests --examples --bins --
+          -A unknown_lints -D clippy::todo -D clippy::dbg_macro
+
   lint-docs:
+    if: github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: Install Rust (nightly)
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: nightly
           components: rust-docs
@@ -114,17 +133,17 @@ jobs:
     if: false # rustdoc mismatch currently
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@v1.8.1
+      - uses: useblacksmith/checkout@v1.8.3
         with:
           persist-credentials: false
 
       - name: Install Rust (${{ vars.RUST_VERSION_EXTERNAL_TYPES }})
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: ${{ vars.RUST_VERSION_EXTERNAL_TYPES }}
 
       - name: Install just
-        uses: taiki-e/install-action@v2.87.30
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: just
 

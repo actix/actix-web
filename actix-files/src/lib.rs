@@ -31,6 +31,7 @@ mod directory;
 mod encoding;
 mod error;
 mod files;
+mod hidden_files;
 mod named;
 mod path_buf;
 mod range;
@@ -41,6 +42,7 @@ pub use self::{
     directory::Directory,
     error::UriSegmentError,
     files::{Files, FilesDirs},
+    hidden_files::HiddenFilesPolicy,
     named::NamedFile,
     path_buf::PathBufWrap,
     range::HttpRange,
@@ -71,9 +73,10 @@ mod tests {
     use std::{
         ffi::OsString,
         fmt::Write as _,
-        fs::{self},
+        fs,
         ops::Add,
         path::PathBuf,
+        str,
         time::{Duration, SystemTime},
     };
 
@@ -95,7 +98,7 @@ mod tests {
     use super::*;
     use crate::named::File;
 
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
     async fn test_file_extension_to_mime() {
         let m = file_extension_to_mime("");
         assert_eq!(m, mime::APPLICATION_OCTET_STREAM);
@@ -110,7 +113,7 @@ mod tests {
         assert_eq!(m, mime::APPLICATION_OCTET_STREAM);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_none_match_get_and_head() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let etag = file.etag().unwrap().to_string();
@@ -136,7 +139,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_none_match_post() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let etag = file.etag().unwrap().to_string();
@@ -159,7 +162,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_modified_since_get_and_head() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = file.last_modified().unwrap();
@@ -183,7 +186,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_modified_since_post() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = file.last_modified().unwrap();
@@ -208,7 +211,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_modified_since_without_if_none_match() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = header::HttpDate::from(SystemTime::now().add(Duration::from_secs(60)));
@@ -220,7 +223,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_modified_since_without_if_none_match_same() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = file.last_modified().unwrap();
@@ -232,7 +235,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_modified_since_with_if_none_match() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = header::HttpDate::from(SystemTime::now().add(Duration::from_secs(60)));
@@ -245,7 +248,7 @@ mod tests {
         assert_ne!(resp.status(), StatusCode::NOT_MODIFIED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_match_overrides_if_unmodified_since() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let etag = file.etag().unwrap();
@@ -259,7 +262,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_match_failure_with_if_unmodified_since() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = file.last_modified().unwrap();
@@ -272,7 +275,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_unmodified_since() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = file.last_modified().unwrap();
@@ -284,7 +287,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_if_unmodified_since_failed() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let since = header::HttpDate::from(SystemTime::UNIX_EPOCH);
@@ -296,7 +299,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_text() {
         assert!(NamedFile::open("test--").is_err());
         let mut file = NamedFile::open("Cargo.toml").unwrap();
@@ -320,7 +323,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_content_disposition() {
         assert!(NamedFile::open("test--").is_err());
         let mut file = NamedFile::open("Cargo.toml").unwrap();
@@ -347,7 +350,7 @@ mod tests {
         assert!(resp.headers().get(header::CONTENT_DISPOSITION).is_none());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_non_ascii_file_name() {
         let file = crate::named::File::open("Cargo.toml").unwrap();
 
@@ -372,7 +375,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_set_content_type() {
         let mut file = NamedFile::open("Cargo.toml")
             .unwrap()
@@ -397,7 +400,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_image() {
         let mut file = NamedFile::open("tests/test.png").unwrap();
         {
@@ -420,7 +423,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_javascript() {
         let file = NamedFile::open("tests/test.js").unwrap();
 
@@ -436,7 +439,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_image_attachment() {
         let cd = ContentDisposition {
             disposition: DispositionType::Attachment,
@@ -465,7 +468,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_binary() {
         let mut file = NamedFile::open("tests/test.binary").unwrap();
         {
@@ -489,7 +492,7 @@ mod tests {
     }
 
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn status_code_customize_same_output() {
         let file1 = NamedFile::open("Cargo.toml")
             .unwrap()
@@ -508,7 +511,7 @@ mod tests {
         assert_eq!(res2.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_status_code_text() {
         let mut file = NamedFile::open("Cargo.toml").unwrap();
 
@@ -536,7 +539,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_mime_override() {
         fn all_attachment(_: &mime::Name<'_>) -> DispositionType {
             DispositionType::Attachment
@@ -565,7 +568,7 @@ mod tests {
         assert_eq!(content_disposition, "attachment; filename=\"Cargo.toml\"");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_ranges_status_code() {
         let srv = test::init_service(
             App::new().service(Files::new("/test", ".").index_file("Cargo.toml")),
@@ -590,7 +593,116 @@ mod tests {
         assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_malformed_ranges_return_416() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"0123456789").unwrap();
+
+        for range in [
+            "bytes=+0-+1",
+            "bytes=0 - 1",
+            "bytes=0-1, 2 -3",
+            "bytes=20-+30, 0-1",
+        ] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "Range {range:?} should return 416"
+            );
+            assert_eq!(
+                response.headers().get(header::CONTENT_RANGE).unwrap(),
+                "bytes */10",
+                "Range {range:?} should return Content-Range: bytes */10"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} should have an empty response body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_ignores_range_for_empty_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for range in ["bytes=-1", "bytes=0-5,-1", "bytes=0-0", "bytes=-0"] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "Range {range:?} on 0-byte file should return 200"
+            );
+            assert!(
+                !response.headers().contains_key(header::CONTENT_RANGE),
+                "Range {range:?} on 0-byte file should omit Content-Range"
+            );
+            assert_eq!(
+                body::MessageBody::size(response.body()),
+                body::BodySize::Sized(0),
+                "Range {range:?} on 0-byte file should report 0-byte body size"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} on 0-byte file should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_range_allows_list_whitespace() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"0123456789").unwrap();
+
+        for (range, content_range, expected_body) in [
+            ("bytes=0-1", "bytes 0-1/10", "01"),
+            ("bytes=-2", "bytes 8-9/10", "89"),
+            ("bytes=8-", "bytes 8-9/10", "89"),
+            ("bytes=0-1, 2-3", "bytes 0-1/10", "01"),
+            ("bytes= 0-1 \t,\t 2-3 \t", "bytes 0-1/10", "01"),
+            ("bytes= -2 \t,\t 0-1", "bytes 8-9/10", "89"),
+            ("bytes= 8- \t,\t 0-1", "bytes 8-9/10", "89"),
+            ("bytes=20-30, 0-1", "bytes 0-1/10", "01"),
+            ("bytes=, 0-1 , , 2-3,", "bytes 0-1/10", "01"),
+        ] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::PARTIAL_CONTENT,
+                "Range {range:?} should return 206"
+            );
+            assert_eq!(
+                response.headers().get(header::CONTENT_RANGE).unwrap(),
+                content_range,
+                "Range {range:?} should return Content-Range: {content_range}"
+            );
+            assert_eq!(
+                body::to_bytes(response.into_body()).await.unwrap(),
+                expected_body,
+                "Range {range:?} should return the requested bytes"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_if_none_match_before_range() {
         let req = TestRequest::get().to_http_request();
         let resp = NamedFile::open("Cargo.toml").unwrap().into_response(&req);
@@ -619,7 +731,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_if_match_before_range() {
         for range in ["bytes=999999999-", "bytes=0-9"] {
             let req = TestRequest::get()
@@ -644,7 +756,7 @@ mod tests {
         }
     }
 
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
     async fn byte_range_units_are_case_insensitive() {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"0123456789").unwrap();
@@ -671,7 +783,7 @@ mod tests {
         }
     }
 
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
     async fn unknown_range_units_are_ignored() {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"0123456789").unwrap();
@@ -695,7 +807,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_if_range_etag() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let etag = file.etag().unwrap();
@@ -708,18 +820,25 @@ mod tests {
         let resp = file.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
 
-        // a validator that no longer matches must yield the whole current representation
-        for stale in ["\"stale\"", "W/\"stale\"", "not a validator"] {
+        // A weak ETag cannot satisfy If-Range even when its opaque value matches.
+        let weak_etag = format!("W/{etag}");
+
+        for validator in [
+            weak_etag.as_str(),
+            "\"stale\"",
+            "W/\"stale\"",
+            "not a validator",
+        ] {
             let file = NamedFile::open("Cargo.toml").unwrap();
             let content = fs::read("Cargo.toml").unwrap();
 
             let req = TestRequest::default()
                 .insert_header((header::RANGE, "bytes=0-9"))
-                .insert_header((header::IF_RANGE, stale))
+                .insert_header((header::IF_RANGE, validator))
                 .to_http_request();
 
             let resp = file.respond_to(&req);
-            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {stale}");
+            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {validator}");
             assert!(!resp.headers().contains_key(header::CONTENT_RANGE));
 
             let body = body::to_bytes(resp.into_body()).await.unwrap();
@@ -731,7 +850,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_if_range_date() {
         let file = NamedFile::open("Cargo.toml").unwrap();
         let content = fs::read("Cargo.toml").unwrap();
@@ -764,7 +883,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_empty_range_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
@@ -782,7 +901,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_content_range_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
@@ -807,7 +926,7 @@ mod tests {
         assert_eq!(content_range.to_str().unwrap(), "bytes */100");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_range_header_from_zero_to_end_returns_partial_content() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
@@ -831,7 +950,7 @@ mod tests {
         assert!(transfer_encoding.is_none());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_content_length_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
@@ -870,7 +989,7 @@ mod tests {
         assert_eq!(bytes, data);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_head_content_length_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
@@ -886,7 +1005,7 @@ mod tests {
         assert_eq!(content_length, "100");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_with_spaces() {
         let srv =
             test::init_service(App::new().service(Files::new("/", ".").index_file("Cargo.toml")))
@@ -903,7 +1022,7 @@ mod tests {
     }
 
     #[cfg(not(target_os = "windows"))]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_with_special_characters() {
         // Create the file we want to test against ad-hoc. We can't check it in as otherwise
         // Windows can't even checkout this repository.
@@ -926,7 +1045,7 @@ mod tests {
         assert_eq!(bytes, data);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_files_not_allowed() {
         let srv = test::init_service(App::new().service(Files::new("/", "."))).await;
 
@@ -947,7 +1066,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_files_guards() {
         let srv = test::init_service(
             App::new().service(Files::new("/", ".").method_guard(guard::Post())),
@@ -963,7 +1082,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_content_encoding() {
         let srv = test::init_service(App::new().wrap(Compress::default()).service(
             web::resource("/").to(|| async {
@@ -984,7 +1103,7 @@ mod tests {
         assert!(!test::read_body(res).await.is_empty());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_content_encoding_gzip() {
         let srv = test::init_service(App::new().wrap(Compress::default()).service(
             web::resource("/").to(|| async {
@@ -1011,7 +1130,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_allowed_method() {
         let req = TestRequest::default().method(Method::GET).to_http_request();
         let file = NamedFile::open("Cargo.toml").unwrap();
@@ -1019,7 +1138,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files() {
         let srv =
             test::init_service(App::new().service(Files::new("/", ".").show_files_listing())).await;
@@ -1047,7 +1166,7 @@ mod tests {
         assert!(format!("{:?}", bytes).contains("/tests/test.png"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_redirect_to_slash_directory() {
         // should not redirect if no index and files listing is disabled
         let srv = test::init_service(
@@ -1104,7 +1223,37 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_slash_directory_keeps_query() {
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", ".")
+                    .show_files_listing()
+                    .redirect_to_slash_directory(),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/tests?x=1&y=two").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).unwrap(),
+            "/tests/?x=1&y=two"
+        );
+
+        // an empty query string is still a query string
+        let req = TestRequest::with_uri("/tests?").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/?");
+
+        // no query, no `?`
+        let req = TestRequest::with_uri("/tests").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_bad_directory() {
         let service = Files::new("/", "./missing").new_service(()).await.unwrap();
 
@@ -1114,7 +1263,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_bad_directory_does_not_serve_cwd_files() {
         let service = Files::new("/", "./missing").new_service(()).await.unwrap();
 
@@ -1124,7 +1273,29 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_file_as_parent() {
+        assert_static_files_path_miss("/Cargo.toml/child").await;
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_name_too_long() {
+        assert_static_files_path_miss(&format!("/{}", "a".repeat(4096))).await;
+    }
+
+    async fn assert_static_files_path_miss(uri: &str) {
+        let service = Files::new("/", ".").new_service(()).await.unwrap();
+        let req = TestRequest::with_uri(uri).to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let app = test::init_service(App::new().default_service(Files::new("/", "."))).await;
+        let req = TestRequest::with_uri(uri).to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_accepts_borrowed_os_string_directory() {
         let dir = OsString::from(".");
         let service = Files::new("/", &dir).new_service(()).await.unwrap();
@@ -1135,7 +1306,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_empty_directories() {
         let service = Files::new("/", Vec::<PathBuf>::new())
             .new_service(())
@@ -1163,7 +1334,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1188,7 +1359,7 @@ mod tests {
         assert_eq!(test::read_body(resp).await, Bytes::from_static(b"fallback"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_file_as_parent_falls_back() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1212,7 +1383,27 @@ mod tests {
         assert_eq!(test::read_body(resp).await, Bytes::from_static(b"fallback"));
     }
 
-    #[actix_rt::test]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_multiple_directories_long_symlink_target_falls_back() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+
+        std::os::unix::fs::symlink("a".repeat(512), first_dir.path().join("asset")).unwrap();
+        fs::write(second_dir.path().join("asset"), "second").unwrap();
+
+        let service = Files::new("/", [first_dir.path(), second_dir.path()])
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/asset").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "second");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_default_handler() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1241,7 +1432,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_index_file() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1269,7 +1460,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_index_file_as_parent_falls_back() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1300,7 +1491,7 @@ mod tests {
         assert_eq!(test::read_body(resp).await, Bytes::from_static(b"fallback"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_index_file_error_falls_back_to_listing() {
         let dir = tempfile::tempdir().unwrap();
 
@@ -1320,7 +1511,7 @@ mod tests {
         assert!(format!("{bytes:?}").contains("listed.txt"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_show_files_listing() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1340,7 +1531,7 @@ mod tests {
         assert!(format!("{bytes:?}").contains("listed.txt"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_redirect_precedence() {
         let first_dir = tempfile::tempdir().unwrap();
         let second_dir = tempfile::tempdir().unwrap();
@@ -1361,7 +1552,7 @@ mod tests {
         assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/item/");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_handler_file_missing() {
         let st = Files::new("/", ".")
             .default_handler(|req: ServiceRequest| async {
@@ -1370,19 +1561,23 @@ mod tests {
             .new_service(())
             .await
             .unwrap();
-        let req = TestRequest::with_uri("/missing").to_srv_request();
-        let resp = test::call_service(&st, req).await;
 
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = test::read_body(resp).await;
-        assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        let long_path = format!("/{}", "a".repeat(4096));
+        for uri in ["/missing", "/Cargo.toml/child", &long_path] {
+            let req = TestRequest::with_uri(uri).to_srv_request();
+            let resp = test::call_service(&st, req).await;
+
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = test::read_body(resp).await;
+            assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_hidden_files_reject_cur_dir_segment() {
         let service = Files::new("/", Vec::<PathBuf>::new())
-            .use_hidden_files()
-            .default_handler(Files::new("/", ".").use_hidden_files())
+            .hidden_files_policy(HiddenFilesPolicy::AllowAll)
+            .default_handler(Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll))
             .new_service(())
             .await
             .unwrap();
@@ -1393,7 +1588,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_serve_index_nested() {
         let service = Files::new(".", ".")
             .index_file("lib.rs")
@@ -1415,7 +1610,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn integration_serve_index() {
         let srv = test::init_service(
             App::new().service(Files::new("test", ".").index_file("Cargo.toml")),
@@ -1449,7 +1644,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn integration_percent_encoded() {
         let srv = test::init_service(
             App::new().service(Files::new("test", ".").index_file("Cargo.toml")),
@@ -1470,7 +1665,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_percent_encoding_2() {
         let temp_dir = tempfile::tempdir().unwrap();
         let filename = match cfg!(unix) {
@@ -1484,7 +1679,7 @@ mod tests {
                 write!(&mut buf, "%{:02X}", c).unwrap();
                 buf
             });
-        std::fs::File::create(temp_dir.path().join(filename)).unwrap();
+        fs::File::create(temp_dir.path().join(filename)).unwrap();
 
         let srv = test::init_service(App::new().service(Files::new("/", temp_dir.path()))).await;
 
@@ -1495,7 +1690,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_serve_named_file() {
         let factory = NamedFile::open("Cargo.toml").unwrap();
         let srv = test::init_service(App::new().service(factory)).await;
@@ -1513,7 +1708,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_serve_named_file_prefix() {
         let factory = NamedFile::open("Cargo.toml").unwrap();
         let srv =
@@ -1532,7 +1727,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_default_service() {
         let factory = NamedFile::open("Cargo.toml").unwrap();
         let srv = test::init_service(App::new().default_service(factory)).await;
@@ -1548,7 +1743,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_handler_named_file() {
         let factory = NamedFile::open("Cargo.toml").unwrap();
         let st = Files::new("/", ".")
@@ -1565,7 +1760,7 @@ mod tests {
         assert_eq!(bytes, data);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_symlinks() {
         let srv = test::init_service(App::new().service(Files::new("test", "."))).await;
 
@@ -1580,7 +1775,72 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn symlink_to_hidden_target_outside_root() {
+        let temp = tempfile::Builder::new()
+            .prefix("actix-files-")
+            .tempdir()
+            .unwrap();
+        let root = temp.path().join("www");
+        let hidden = temp.path().join(".hidden");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        let target = hidden.join("secret.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link.txt")).unwrap();
+
+        for (files, expected) in [
+            (Files::new("/", &root), StatusCode::NOT_FOUND),
+            (
+                Files::new("/", &root).hidden_files_policy(HiddenFilesPolicy::AllowAll),
+                StatusCode::OK,
+            ),
+        ] {
+            let app = test::init_service(App::new().service(files)).await;
+            let req = TestRequest::with_uri("/link.txt").to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn disabled_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let root_path = root.path();
+        fs::write(root_path.join("real.txt"), "first").unwrap();
+        fs::create_dir(root_path.join("dir")).unwrap();
+        symlink("real.txt", root_path.join("link.txt")).unwrap();
+        symlink("real.txt", root_path.join("shared.txt")).unwrap();
+        symlink("real.txt", root_path.join("compressed.txt.gz")).unwrap();
+        symlink("../real.txt", root_path.join("dir/index.html")).unwrap();
+        symlink(".", root_path.join("alias")).unwrap();
+        fs::write(fallback.path().join("shared.txt"), "second").unwrap();
+
+        let files = Files::new("/", [root_path, fallback.path()])
+            .follow_symlinks(false)
+            .index_file("index.html")
+            .try_compressed();
+        let srv = test::init_service(App::new().service(files.clone())).await;
+
+        for uri in ["/link.txt", "/dir/", "/alias/real.txt", "/compressed.txt"] {
+            let req = TestRequest::with_uri(uri)
+                .insert_header((header::ACCEPT_ENCODING, "gzip"))
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        for (uri, body) in [("/real.txt", "first"), ("/shared.txt", "second")] {
+            let req = TestRequest::with_uri(uri).to_request();
+            assert_eq!(test::call_and_read_body(&srv, req).await, body);
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_index_with_show_files_listing() {
         let service = Files::new(".", ".")
             .index_file("lib.rs")
@@ -1609,7 +1869,81 @@ mod tests {
         assert!(format!("{:?}", bytes).contains("/tests/test.png"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_directory_listing_href_escaping() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            ("safe.txt", "/safe.txt"),
+            #[cfg(unix)]
+            (
+                "x\"><img src=x onerror=alert(1)>.txt",
+                "/x%22%3E%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%3E.txt",
+            ),
+            #[cfg(unix)]
+            ("query?.txt", "/query%3F.txt"),
+            ("`&# %+ .txt", "/%60%26%23%20%25%2B%20.txt"),
+            ("AZaz09-._~.txt", "/AZaz09-._~.txt"),
+        ];
+
+        for (name, _) in cases {
+            fs::write(dir.path().join(name), "file contents").unwrap();
+        }
+
+        let service = Files::new("/", dir.path())
+            .show_files_listing()
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body = test::read_body(resp).await;
+        let body = str::from_utf8(&body).unwrap();
+        assert_eq!(body.matches("<a ").count(), cases.len());
+        assert_eq!(body.matches("</a>").count(), cases.len());
+
+        for anchor in body.split("<a href=\"").skip(1) {
+            let href = anchor.split('"').next().unwrap();
+            assert!(!href.contains('<'));
+            assert!(
+                href.ends_with(".txt"),
+                "href does not contain the whole file name: {href}"
+            );
+        }
+
+        for (name, href) in cases {
+            let text = v_htmlescape::escape_fmt(name);
+            assert!(body.contains(&format!("<a href=\"{href}\">{text}</a>")));
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_directory_listing_nested_href() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("file #1.txt"), "file contents").unwrap();
+        fs::create_dir(nested.join("folder & more")).unwrap();
+
+        let service = Files::new("/", dir.path())
+            .show_files_listing()
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/nested/").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body = test::read_body(resp).await;
+        let body = str::from_utf8(&body).unwrap();
+        assert!(body.contains("<a href=\"/nested/file%20%231.txt\">file #1.txt</a>"));
+        assert!(body.contains("<a href=\"/nested/folder%20%26%20more\">folder &amp; more/</a>"));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_path_filter() {
         // prevent searching subdirectories
         let st = Files::new("/", ".")
@@ -1627,7 +1961,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_handler_filter() {
         let st = Files::new("/", ".")
             .default_handler(|req: ServiceRequest| async {

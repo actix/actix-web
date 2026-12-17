@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Check field size limits against the target's `usize` range without panicking on 32-bit build hosts.
+
+## 0.8.2
+
+- Add the struct attribute `#[multipart(max_parts = 10)]` to limit the number of parts in a form.
 - Minimum supported Rust version (MSRV) is now 1.89.
 
 ## 0.8.1

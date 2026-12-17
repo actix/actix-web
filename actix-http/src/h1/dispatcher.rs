@@ -1,4 +1,5 @@
 use std::{
+    cmp,
     collections::VecDeque,
     fmt,
     future::Future,
@@ -11,7 +12,7 @@ use std::{
 use actix_codec::{Framed, FramedParts};
 use actix_service::Service;
 use bitflags::bitflags;
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures_core::ready;
 use pin_project_lite::pin_project;
 use tokio::{
@@ -184,7 +185,27 @@ pin_project! {
 
         pub(super) io: Option<T>,
         read_buf: BytesMut,
+
+        // Encoded response heads and buffered body chunks, in wire order.
+        //
+        // Includes small fixed-length chunks and chunks from chunked or close-delimited bodies.
+        // Encoding a chunk can grow this buffer beyond `h1_write_buffer_size`.
+        // These bytes are written before any pending bytes in `write_body`.
         write_buf: BytesMut,
+
+        // Unwritten bytes of one large fixed-length body chunk, sent after `write_buf`.
+        //
+        // Chunks at least `h1_write_buffer_size` bytes long can be stored here without copying them
+        // into `write_buf` if the connection supports vectored writes. Uniquely owned chunks with
+        // spare capacity are copied into `write_buf` instead (see `prepare_chunk`).
+        //
+        // This can be the entire body or one chunk from a stream with a known total length. The
+        // slice is limited to the remaining declared body length.
+        //
+        // Partial writes advance the slice. The next body chunk is not polled while this field is
+        // `Some`. Continue responses and upgrades copy any remaining bytes into `write_buf` to
+        // preserve write order.
+        write_body: Option<Bytes>,
 
         // Number of bytes to busy-buffer before flushing.
         h1_write_buffer_size: usize,
@@ -193,6 +214,27 @@ pin_project! {
         write_buf_needs_reset: bool,
 
         codec: Codec,
+    }
+}
+
+impl<T, S, B, X, U> InnerDispatcherProj<'_, T, S, B, X, U>
+where
+    S: Service<Request>,
+    S::Error: Into<Response<BoxBody>>,
+
+    B: MessageBody,
+
+    X: Service<Request, Response = Request>,
+    X::Error: Into<Response<BoxBody>>,
+
+    U: Service<(Request, Framed<T, Codec>), Response = ()>,
+    U::Error: fmt::Display,
+{
+    /// Copies any pending body bytes into `write_buf` and clears `write_body`.
+    fn ensure_body_buffered(&mut self) {
+        if let Some(body) = self.write_body.take() {
+            self.write_buf.extend_from_slice(&body);
+        }
     }
 }
 
@@ -306,6 +348,7 @@ where
                     io: Some(io),
                     read_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
                     write_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
+                    write_body: None,
                     h1_write_buffer_size: config.h1_write_buffer_size(),
                     write_buf_needs_reset: false,
                     codec: Codec::new(config),
@@ -347,6 +390,7 @@ where
         }
     }
 
+    #[cold]
     fn client_disconnected(self: Pin<&mut Self>) {
         let this = self.project();
 
@@ -362,10 +406,12 @@ where
         let InnerDispatcherProj {
             io,
             write_buf,
+            write_body,
             h1_write_buffer_size,
             write_buf_needs_reset,
             ..
         } = self.project();
+
         let mut io = Pin::new(io.as_mut().unwrap());
 
         // Allow normal buffer growth, but do not retain allocations caused by large response
@@ -378,24 +424,62 @@ where
             *write_buf_needs_reset = true;
         }
 
-        let len = write_buf.len();
-        let mut written = 0;
+        let write_buf_len = write_buf.len();
+        let mut write_buf_written = 0;
 
-        while written < len {
-            match io.as_mut().poll_write(cx, &write_buf[written..])? {
+        loop {
+            let head = &write_buf[write_buf_written..];
+            let head_len = head.len();
+
+            let polled = match (head, write_body.as_deref()) {
+                // Both segments are drained. Avoid an empty write that could return zero.
+                ([], None | Some([])) => break,
+
+                // The buffered prefix is drained, so write the remaining body bytes.
+                ([], Some(body)) => io.as_mut().poll_write(cx, body)?,
+
+                // Write the buffered prefix and body in order with one vectored write.
+                (head, Some(body @ [_, ..])) if io.is_write_vectored() => io
+                    .as_mut()
+                    .poll_write_vectored(cx, &[io::IoSlice::new(head), io::IoSlice::new(body)])?,
+
+                // Keep buffered bytes ahead of the body when writing one slice at a time.
+                (head, _) => io.as_mut().poll_write(cx, head)?,
+            };
+
+            match polled {
                 Poll::Ready(0) => {
                     error!("write zero; closing");
                     return Poll::Ready(Err(io::Error::new(io::ErrorKind::WriteZero, "")));
                 }
 
-                Poll::Ready(n) => written += n,
+                Poll::Ready(n) => {
+                    // Advance cursors of write_buf and write_body buffers according to how much was
+                    // written to the socket for each ready for next loop iteration.
+
+                    let from_head = cmp::min(n, head_len);
+                    write_buf_written += from_head;
+
+                    if let Some(body) = write_body.as_mut() {
+                        let from_body = n - from_head;
+                        body.advance(from_body);
+                    }
+                }
 
                 Poll::Pending => {
-                    write_buf.advance(written);
+                    // `write_buf_written` counts only buffered bytes and cannot exceed
+                    // `write_buf.len()`
+                    write_buf.advance(write_buf_written);
+
                     return Poll::Pending;
                 }
             }
         }
+
+        debug_assert_eq!(
+            write_buf_written, write_buf_len,
+            "All buffered bytes should be written before leaving the write loop"
+        );
 
         // All bytes have been accepted by the I/O stream, so the buffer can be reused or released.
         if *write_buf_needs_reset {
@@ -404,6 +488,9 @@ where
         } else {
             write_buf.clear();
         }
+
+        // `write_body` is either absent or fully consumed, so clear it.
+        *write_body = None;
 
         // flush the I/O and check if get blocked
         io.poll_flush(cx)
@@ -430,6 +517,7 @@ where
         }
     }
 
+    #[cold]
     fn poll_linger(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -539,6 +627,7 @@ where
         Ok(())
     }
 
+    #[cold]
     fn send_error_response(
         mut self: Pin<&mut Self>,
         mut res: Response<()>,
@@ -589,9 +678,13 @@ where
         Ok(())
     }
 
+    #[cold]
     fn send_continue(self: Pin<&mut Self>) {
-        self.project()
-            .write_buf
+        let mut this = self.project();
+
+        this.ensure_body_buffered();
+
+        this.write_buf
             .extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
@@ -683,11 +776,24 @@ where
                 StateProj::SendPayload { mut body } => {
                     // keep populate writer buffer until buffer size limit hit,
                     // get blocked or finished.
-                    while this.write_buf.len() < *this.h1_write_buffer_size {
+                    while this.write_buf.len() < *this.h1_write_buffer_size
+                        && this.write_body.is_none()
+                    {
                         match body.as_mut().poll_next(cx) {
-                            Poll::Ready(Some(Ok(item))) => {
-                                this.codec
-                                    .encode(Message::Chunk(Some(item)), this.write_buf)?;
+                            Poll::Ready(Some(Ok(chunk))) => {
+                                let write_vectored =
+                                    this.io.as_ref().is_some_and(|io| io.is_write_vectored());
+
+                                if let ChunkDisposition::NeedsBuffering(item) = prepare_chunk(
+                                    this.codec,
+                                    this.write_body,
+                                    write_vectored,
+                                    *this.h1_write_buffer_size,
+                                    chunk,
+                                ) {
+                                    this.codec
+                                        .encode(Message::Chunk(Some(item)), this.write_buf)?;
+                                }
                             }
 
                             Poll::Ready(None) => {
@@ -736,90 +842,155 @@ where
                     return Ok(PollResponse::DrainWriteBuf);
                 }
 
-                StateProj::SendErrorPayload { mut body } => {
-                    // TODO: de-dupe impl with SendPayload
-
-                    // keep populate writer buffer until buffer size limit hit,
-                    // get blocked or finished.
-                    while this.write_buf.len() < *this.h1_write_buffer_size {
-                        match body.as_mut().poll_next(cx) {
-                            Poll::Ready(Some(Ok(item))) => {
-                                this.codec
-                                    .encode(Message::Chunk(Some(item)), this.write_buf)?;
-                            }
-
-                            Poll::Ready(None) => {
-                                this.codec.encode(Message::Chunk(None), this.write_buf)?;
-
-                                // if we have not yet pipelined to the next request, then
-                                // this.payload was the payload for the request we just finished
-                                // responding to. We can check to see if we finished reading it
-                                // yet, and if not, shutdown the connection.
-                                let close_for_unread_payload = should_close_for_unread_payload(
-                                    this.payload.as_ref(),
-                                    *this.payload_drainable,
-                                );
-                                let not_pipelined = this.messages.is_empty();
-
-                                // payload stream finished.
-                                // set state to None and handle next message
-                                this.state.set(State::None);
-
-                                if not_pipelined && close_for_unread_payload {
-                                    if this.config.client_disconnect_deadline().is_some() {
-                                        Self::enter_linger(this.flags);
-                                    } else {
-                                        this.flags.insert(Flags::SHUTDOWN | Flags::FINISHED);
-                                    }
-                                } else {
-                                    this.flags.insert(Flags::FINISHED);
-                                }
-
-                                continue 'res;
-                            }
-
-                            Poll::Ready(Some(Err(err))) => {
-                                tracing::error!("Response payload stream error: {err:?}");
-                                this.flags.insert(Flags::FINISHED);
-                                return Err(DispatchError::Body(
-                                    Error::new_body().with_cause(err).into(),
-                                ));
-                            }
-
-                            Poll::Pending => return Ok(PollResponse::DoNothing),
-                        }
+                StateProj::SendErrorPayload { .. } => {
+                    if let Some(res) = self.as_mut().poll_send_error_payload(cx)? {
+                        return Ok(res);
                     }
-
-                    // buffer is beyond max size
-                    // return and try to write the whole buffer to stream
-                    return Ok(PollResponse::DrainWriteBuf);
+                    continue 'res;
                 }
 
-                StateProj::ExpectCall { fut } => {
-                    trace!("  calling expect service");
-
-                    match fut.poll(cx) {
-                        // expect resolved. write continue to buffer and set InnerDispatcher state
-                        // to service call.
-                        Poll::Ready(Ok(req)) => {
-                            this.write_buf
-                                .extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
-                            let fut = this.flow.service.call(req);
-                            this.state.set(State::ServiceCall { fut });
-                        }
-
-                        // send expect error as response
-                        Poll::Ready(Err(err)) => {
-                            let res: Response<BoxBody> = err.into();
-                            let (res, body) = res.replace_body(());
-                            self.as_mut().send_error_response(res, body)?;
-                        }
-
-                        // expect must be solved before progress can be made.
-                        Poll::Pending => return Ok(PollResponse::DoNothing),
+                StateProj::ExpectCall { .. } => {
+                    if let Some(res) = self.as_mut().poll_expect_call(cx)? {
+                        return Ok(res);
                     }
                 }
             }
+        }
+    }
+
+    /// Polls the active error response payload stream and encodes chunks into the write buffer.
+    ///
+    /// # Return values
+    ///
+    /// - `Ok(None)`: The error payload stream finished and state is reset to `State::None`; the
+    ///   caller must continue the response loop to process the next message.
+    /// - `Ok(Some(PollResponse::DoNothing))`: The error payload stream returned `Poll::Pending`.
+    /// - `Ok(Some(PollResponse::DrainWriteBuf))`: The write buffer reached its limit or a direct
+    ///   body chunk is queued, so the caller must drain buffered output to the I/O stream.
+    /// - `Err(err)`: Chunk or EOF encoding failed, or the error payload stream returned an error.
+    #[cold]
+    fn poll_send_error_payload(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Result<Option<PollResponse>, DispatchError> {
+        // TODO: de-dupe impl with SendPayload
+
+        let mut this = self.project();
+        let StateProj::SendErrorPayload { mut body } = this.state.as_mut().project() else {
+            unreachable!("poll_send_error_payload called outside SendErrorPayload state");
+        };
+
+        // keep populate writer buffer until buffer size limit hit,
+        // get blocked or finished.
+        while this.write_buf.len() < *this.h1_write_buffer_size && this.write_body.is_none() {
+            match body.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    let write_vectored = this.io.as_ref().is_some_and(|io| io.is_write_vectored());
+
+                    if let ChunkDisposition::NeedsBuffering(item) = prepare_chunk(
+                        this.codec,
+                        this.write_body,
+                        write_vectored,
+                        *this.h1_write_buffer_size,
+                        chunk,
+                    ) {
+                        this.codec
+                            .encode(Message::Chunk(Some(item)), this.write_buf)?;
+                    }
+                }
+
+                Poll::Ready(None) => {
+                    this.codec.encode(Message::Chunk(None), this.write_buf)?;
+
+                    // if we have not yet pipelined to the next request, then
+                    // this.payload was the payload for the request we just finished
+                    // responding to. We can check to see if we finished reading it
+                    // yet, and if not, shutdown the connection.
+                    let close_for_unread_payload = should_close_for_unread_payload(
+                        this.payload.as_ref(),
+                        *this.payload_drainable,
+                    );
+                    let not_pipelined = this.messages.is_empty();
+
+                    // payload stream finished.
+                    // set state to None and handle next message
+                    this.state.set(State::None);
+
+                    if not_pipelined && close_for_unread_payload {
+                        if this.config.client_disconnect_deadline().is_some() {
+                            Self::enter_linger(this.flags);
+                        } else {
+                            this.flags.insert(Flags::SHUTDOWN | Flags::FINISHED);
+                        }
+                    } else {
+                        this.flags.insert(Flags::FINISHED);
+                    }
+
+                    return Ok(None);
+                }
+
+                Poll::Ready(Some(Err(err))) => {
+                    tracing::error!("Response payload stream error: {err:?}");
+                    this.flags.insert(Flags::FINISHED);
+                    return Err(DispatchError::Body(
+                        Error::new_body().with_cause(err).into(),
+                    ));
+                }
+
+                Poll::Pending => return Ok(Some(PollResponse::DoNothing)),
+            }
+        }
+
+        // buffer is beyond max size
+        // return and try to write the whole buffer to stream
+        Ok(Some(PollResponse::DrainWriteBuf))
+    }
+
+    /// Polls the active `Expect: 100-continue` service future and advances dispatcher state.
+    ///
+    /// # Return values
+    ///
+    /// - `Ok(None)`: The expect service completed and transitioned state (to `State::ServiceCall`
+    ///   after writing `100 Continue`, or to `State::SendErrorPayload` / `State::None` on error);
+    ///   the caller must continue the response loop to poll the new state.
+    /// - `Ok(Some(PollResponse::DoNothing))`: The expect service returned `Poll::Pending`.
+    /// - `Err(err)`: Encoding the error response head failed.
+    #[cold]
+    fn poll_expect_call(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Result<Option<PollResponse>, DispatchError> {
+        let mut this = self.as_mut().project();
+        let StateProj::ExpectCall { fut } = this.state.as_mut().project() else {
+            unreachable!("poll_expect_call called outside ExpectCall state");
+        };
+
+        trace!("  calling expect service");
+
+        match fut.poll(cx) {
+            // expect resolved. write continue to buffer and set InnerDispatcher state
+            // to service call.
+            Poll::Ready(Ok(req)) => {
+                this.ensure_body_buffered();
+
+                this.write_buf
+                    .extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+
+                let fut = this.flow.service.call(req);
+                this.state.set(State::ServiceCall { fut });
+                Ok(None)
+            }
+
+            // send expect error as response
+            Poll::Ready(Err(err)) => {
+                let res: Response<BoxBody> = err.into();
+                let (res, body) = res.replace_body(());
+                self.as_mut().send_error_response(res, body)?;
+                Ok(None)
+            }
+
+            // expect must be solved before progress can be made.
+            Poll::Pending => Ok(Some(PollResponse::DoNothing)),
         }
     }
 
@@ -933,7 +1104,7 @@ where
 
                     match msg {
                         Message::Item(mut req) => {
-                            // head timer only applies to first request on connection
+                            // Stop the head timer before reading the request payload.
                             this.head_timer.clear(line!());
 
                             req.head_mut().peer_addr = *this.peer_addr;
@@ -980,12 +1151,9 @@ where
                             if let Some(ref mut payload) = this.payload {
                                 payload.feed_data(chunk);
                             } else {
-                                error!("Internal server error: unexpected payload chunk");
-                                this.flags.insert(Flags::READ_DISCONNECT);
-                                this.messages.push_back(DispatcherMessage::Error(
-                                    Response::internal_server_error().drop_body(),
-                                ));
-                                *this.error = Some(DispatchError::InternalError);
+                                self.as_mut().handle_unexpected_payload_error(
+                                    "Internal server error: unexpected payload chunk",
+                                );
                                 break;
                             }
                         }
@@ -995,70 +1163,99 @@ where
                                 payload.feed_eof();
                                 *this.payload_drainable = false;
                             } else {
-                                error!("Internal server error: unexpected eof");
-                                this.flags.insert(Flags::READ_DISCONNECT);
-                                this.messages.push_back(DispatcherMessage::Error(
-                                    Response::internal_server_error().drop_body(),
-                                ));
-                                *this.error = Some(DispatchError::InternalError);
+                                self.as_mut().handle_unexpected_payload_error(
+                                    "Internal server error: unexpected eof",
+                                );
                                 break;
                             }
                         }
                     }
                 }
 
-                // decode is partial and buffer is not full yet
-                // break and wait for more read
-                Ok(None) => break,
-
-                Err(ParseError::Io(err)) => {
-                    trace!("I/O error: {}", &err);
-                    self.as_mut().client_disconnected();
-                    this = self.as_mut().project();
-                    *this.error = Some(DispatchError::Io(err));
-                    break;
-                }
-
-                Err(ParseError::TooLarge) => {
-                    trace!("request head was too big; returning 431 response");
-
-                    if let Some(mut payload) = this.payload.take() {
-                        payload.set_error(PayloadError::Overflow);
+                // Decode is partial.
+                Ok(None) => {
+                    if this.payload.is_none()
+                        && this.codec.keep_alive()
+                        && !this.read_buf.is_empty()
+                        && !matches!(this.head_timer, TimerState::Active { .. })
+                    {
+                        // Subsequent requests on this connection get client deadlines too.
+                        if let Some(deadline) = this.config.client_request_deadline() {
+                            this.head_timer
+                                .set_and_init(cx, sleep_until(deadline.into()), line!());
+                        }
                     }
 
-                    // request heads that overflow buffer size return a 431 error
-                    this.messages
-                        .push_back(DispatcherMessage::Error(Response::with_body(
-                            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-                            (),
-                        )));
-
-                    this.flags.insert(Flags::READ_DISCONNECT);
-                    *this.error = Some(ParseError::TooLarge.into());
-
+                    // Needs more bytes read for full head.
                     break;
                 }
 
                 Err(err) => {
-                    trace!("parse error {}", &err);
-
-                    if let Some(mut payload) = this.payload.take() {
-                        payload.set_error(PayloadError::EncodingCorrupted);
-                    }
-
-                    // malformed requests should be responded with 400
-                    this.messages.push_back(DispatcherMessage::Error(
-                        Response::bad_request().drop_body(),
-                    ));
-
-                    this.flags.insert(Flags::READ_DISCONNECT);
-                    *this.error = Some(err.into());
+                    self.as_mut().handle_parse_error(err);
                     break;
                 }
             }
         }
 
         Ok(updated)
+    }
+
+    #[cold]
+    fn handle_unexpected_payload_error(self: Pin<&mut Self>, msg: &'static str) {
+        let this = self.project();
+        error!("{msg}");
+        this.flags.insert(Flags::READ_DISCONNECT);
+        this.messages.push_back(DispatcherMessage::Error(
+            Response::internal_server_error().drop_body(),
+        ));
+        *this.error = Some(DispatchError::InternalError);
+    }
+
+    #[cold]
+    fn handle_parse_error(mut self: Pin<&mut Self>, err: ParseError) {
+        match err {
+            ParseError::Io(err) => {
+                trace!("I/O error: {}", &err);
+                self.as_mut().client_disconnected();
+                *self.project().error = Some(DispatchError::Io(err));
+            }
+
+            ParseError::TooLarge => {
+                trace!("request head was too big; returning 431 response");
+                let this = self.project();
+
+                if let Some(mut payload) = this.payload.take() {
+                    payload.set_error(PayloadError::Overflow);
+                }
+
+                // request heads that overflow buffer size return a 431 error
+                this.messages
+                    .push_back(DispatcherMessage::Error(Response::with_body(
+                        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                        (),
+                    )));
+
+                this.flags.insert(Flags::READ_DISCONNECT);
+                *this.error = Some(ParseError::TooLarge.into());
+            }
+
+            err => {
+                trace!("parse error {}", &err);
+                let this = self.project();
+
+                if let Some(mut payload) = this.payload.take() {
+                    payload.set_error(PayloadError::EncodingCorrupted);
+                }
+
+                // malformed requests should be responded with 400
+                this.messages.push_back(DispatcherMessage::Error(
+                    Response::bad_request().drop_body(),
+                ));
+
+                this.flags.insert(Flags::READ_DISCONNECT);
+                *this.error = Some(err.into());
+            }
+        }
     }
 
     fn poll_head_timer(
@@ -1069,7 +1266,7 @@ where
 
         if let TimerState::Active { timer } = this.head_timer {
             if timer.as_mut().poll(cx).is_ready() {
-                // timeout on first request (slow request) return 408
+                // Return 408 when a request head takes too long.
 
                 trace!("timed out on slow request; replying with 408 and closing connection");
 
@@ -1275,13 +1472,17 @@ where
     }
 
     /// call upgrade service with request.
+    #[cold]
     fn upgrade(self: Pin<&mut Self>, req: Request) -> U::Future {
-        let this = self.project();
+        let mut this = self.project();
         let mut parts = FramedParts::with_read_buf(
             this.io.take().unwrap(),
             mem::take(this.codec),
             mem::take(this.read_buf),
         );
+
+        this.ensure_body_buffered();
+
         parts.write_buf = mem::take(this.write_buf);
         let framed = Framed::from_parts(parts);
         this.flow.upgrade.as_ref().unwrap().call((req, framed))
@@ -1396,7 +1597,10 @@ where
                             PollResponse::DoNothing => {
                                 // KEEP_ALIVE is set in send_response_inner if client allows it
                                 // FINISHED is set after writing last chunk of response
-                                if inner.flags.contains(Flags::KEEP_ALIVE | Flags::FINISHED) {
+                                // A partial head uses its own deadline instead of the idle timeout.
+                                if inner.flags.contains(Flags::KEEP_ALIVE | Flags::FINISHED)
+                                    && !matches!(inner.head_timer, TimerState::Active { .. })
+                                {
                                     if let Some(timer) = inner.config.keep_alive_deadline() {
                                         inner.as_mut().project().ka_timer.set_and_init(
                                             cx,
@@ -1461,7 +1665,8 @@ where
                     }
 
                     // keep-alive and stream errors
-                    if state_is_none && inner_p.write_buf.is_empty() {
+                    if state_is_none && inner_p.write_buf.is_empty() && inner_p.write_body.is_none()
+                    {
                         if let Some(err) = inner_p.error.take() {
                             error!("stream error: {}", &err);
                             return Poll::Ready(Err(err));
@@ -1501,6 +1706,55 @@ where
                 poll
             }
         }
+    }
+}
+
+#[derive(Debug)]
+enum ChunkDisposition {
+    /// The chunk is stored in `write_body` for direct writing.
+    WriteDirectly,
+
+    /// The caller must encode this chunk into `write_buf`.
+    NeedsBuffering(Bytes),
+}
+
+/// Stores a large chunk of a fixed-length body in `write_body` without copying it into `write_buf`.
+///
+/// Returns `WriteDirectly` if the chunk was stored, or `NeedsBuffering(chunk)` for the caller to encode
+/// into `write_buf`.
+///
+/// Chunks smaller than `min_len` are always buffered. Connections without vectored writes also use
+/// the buffer, so the head and body can be passed to the I/O in one write.
+///
+/// Uniquely owned chunks with spare capacity are also buffered. For example, the `String` produced
+/// by JSON serialization can have more capacity than the body needs. Copying its contents into
+/// `write_buf` lets the original allocation be freed instead of retaining that spare capacity while
+/// the body is pending.
+fn prepare_chunk(
+    codec: &mut Codec,
+    write_body: &mut Option<Bytes>,
+    write_vectored: bool,
+    min_len: usize,
+    chunk: Bytes,
+) -> ChunkDisposition {
+    if chunk.len() < min_len || !write_vectored {
+        return ChunkDisposition::NeedsBuffering(chunk);
+    }
+
+    let chunk = match chunk.try_into_mut() {
+        Ok(buf) if buf.capacity() > buf.len() => {
+            return ChunkDisposition::NeedsBuffering(buf.freeze());
+        }
+        Ok(buf) => buf.freeze(),
+        Err(chunk) => chunk,
+    };
+
+    match codec.encoder.try_take_chunk(&chunk) {
+        Some(body) => {
+            *write_body = Some(body);
+            ChunkDisposition::WriteDirectly
+        }
+        None => ChunkDisposition::NeedsBuffering(chunk),
     }
 }
 

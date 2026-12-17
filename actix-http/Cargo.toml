@@ -1,6 +1,6 @@
 [package]
 name = "actix-http"
-version = "3.20.0"
+version = "3.23.1"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 description = "HTTP types and services for the Actix ecosystem"
 keywords = ["actix", "http", "framework", "async", "futures"]
@@ -55,7 +55,7 @@ allowed_external_types = [
 default = []
 
 # HTTP/2 protocol support
-http2 = ["dep:h2"]
+http2 = ["dep:h2", "tokio-util/time"]
 
 # WebSocket protocol implementation
 ws = ["dep:local-channel", "dep:base64", "dep:rand", "dep:sha1"]
@@ -79,7 +79,7 @@ rustls-0_22 = ["__tls", "actix-tls/accept", "actix-tls/rustls-0_22"]
 rustls-0_23 = ["__tls", "actix-tls/accept", "actix-tls/rustls-0_23"]
 
 # Compression codecs
-compress-brotli = ["__compress", "dep:brotli"]
+compress-brotli = ["__compress", "dep:brotli", "dep:brotli-decompressor"]
 compress-gzip = ["__compress", "dep:flate2"]
 compress-zstd = ["__compress", "dep:zstd"]
 
@@ -97,30 +97,32 @@ actix-service = "2"
 actix-utils = "3"
 
 bitflags = "2"
-bytes = "1"
+bytes = "1.7"
 bytestring = "1"
 derive_more = { version = "2", features = ["as_ref", "deref", "deref_mut", "display", "error", "from"] }
 encoding_rs = "0.8"
 foldhash = "0.2"
 futures-core = { version = "0.3.17", default-features = false, features = ["alloc"] }
+hashify = "0.3.2"
 http = "0.2.7"
 httparse = "1.5.1"
 httpdate = "1.0.1"
+impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 mime = "0.3.4"
 percent-encoding = "2.1"
 pin-project-lite = "0.2"
 smallvec = "1.6.1"
-tokio = { version = "1.38.2", features = ["net", "rt", "time"] }
-tokio-util = { version = "0.7", features = ["io", "codec"] }
+tokio = { version = "1.38.2", features = ["net", "rt", "sync", "time"] }
+tokio-util = { version = "0.7.16", features = ["io", "codec"] }
 tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 
 # http2
 h2 = { version = "0.3.27", optional = true }
 
 # websockets
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 local-channel = { version = "0.1", optional = true }
 rand = { version = "0.10.1", optional = true }
 sha1 = { version = "0.11", optional = true }
@@ -130,6 +132,7 @@ actix-tls = { version = "3.4", default-features = false, optional = true }
 
 # compress-*
 brotli = { version = "9", optional = true }
+brotli-decompressor = { version = "6.2", optional = true }
 flate2 = { version = "1.0.13", optional = true }
 zstd = { version = "0.14", optional = true }
 
@@ -142,13 +145,13 @@ actix-web = "4"
 awc = { version = "3", default-features = false, features = ["openssl"] }
 
 async-stream = "0.3"
-criterion = { version = "0.8", features = ["html_reports"] }
-divan = "0.1.8"
-env_logger = "0.11"
+divan = { package = "codspeed-divan-compat", version = "4" }
+futures-test = "0.3"
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
 memchr = "2.4"
 once_cell = "1.21"
 rcgen = "0.14"
+rand = "0.10"
 regex = "1.3"
 rustls-pki-types = "1.13.1"
 rustversion = "1"
@@ -157,8 +160,10 @@ serde_json = "1.0"
 static_assertions = "1"
 tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls_023 = { package = "rustls", version = "0.23" }
-tokio = { version = "1.38.2", features = ["net", "rt", "macros", "sync", "time"] }
+tokio = { version = "1.51", features = ["net", "rt", "macros", "sync", "time", "test-util"] }
 tokio-test = "0.4"
+tokio-util = { version = "0.7.16", features = ["io", "codec", "time"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
@@ -178,4 +183,8 @@ required-features = ["compress-brotli", "compress-gzip", "compress-zstd"]
 
 [[bench]]
 name = "date-formatting"
+harness = false
+
+[[bench]]
+name = "h1"
 harness = false

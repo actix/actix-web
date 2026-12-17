@@ -1,8 +1,11 @@
 use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
+    fmt,
     hash::{BuildHasher, Hash, Hasher},
     mem,
+    ops::Deref,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use tracing::error;
@@ -42,7 +45,7 @@ const REGEX_FLAGS: &str = "(?s-m)";
 /// vs `["user", "123", "456"]`.
 ///
 /// This definition is consistent with the definition of absolute URL path in
-/// [RFC 3986 §3.3](https://datatracker.ietf.org/doc/html/rfc3986#section-3.3)
+/// [RFC 3986 §3.3](https://www.rfc-editor.org/info/rfc3986/#section-3.3)
 ///
 ///
 /// # Static Resources
@@ -243,10 +246,10 @@ enum PatternType {
     Static(String),
 
     /// Single regular expression and list of dynamic segment names.
-    Dynamic(Regex, Vec<&'static str>),
+    Dynamic(Regex, Names),
 
     /// Regular expression set and list of component expressions plus dynamic segment names.
-    DynamicSet(RegexSet, Vec<(Regex, Vec<&'static str>)>),
+    DynamicSet(RegexSet, Vec<(Regex, Names)>),
 }
 
 impl ResourceDef {
@@ -697,7 +700,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -721,7 +724,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -745,7 +748,7 @@ impl ResourceDef {
             }
         }
 
-        path.skip(matched_len as u16);
+        path.skip_bytes(matched_len);
 
         true
     }
@@ -922,7 +925,7 @@ impl ResourceDef {
             })
             .unwrap_or_else(|| {
                 panic!(
-                    r#"pattern "{}" contains malformed dynamic segment"#,
+                    r#"Pattern "{}" contains malformed dynamic segment"#,
                     pattern
                 )
             });
@@ -1018,7 +1021,7 @@ impl ResourceDef {
 
             // panic in tests to make this case detectable
             #[cfg(test)]
-            panic!("prefix resource definitions should not have tail segments");
+            panic!("Prefix resource definitions should not have tail segments");
         }
 
         #[allow(clippy::literal_string_with_formatting_args)]
@@ -1034,7 +1037,7 @@ impl ResourceDef {
 
             // panic in tests to make this case detectable
             #[cfg(test)]
-            panic!("tail segments must have names");
+            panic!("Tail segments must have names");
         } else if !has_tail_segment && !unprocessed.is_empty() {
             // prevent `Const("")` element from being added after last dynamic segment
 
@@ -1061,22 +1064,74 @@ impl ResourceDef {
             }
         }
 
-        let re = match Regex::new(&re) {
-            Ok(re) => re,
-            Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
-        };
-
-        // `Bok::leak(Box::new(name))` is an intentional memory leak. In typical applications the
-        // routing table is only constructed once (per worker) so leak is bounded. If you are
-        // constructing `ResourceDef`s more than once in your application's lifecycle you would
-        // expect a linear increase in leaked memory over time.
-        let names = re
-            .capture_names()
-            .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
-            .collect();
+        let (re, names) = compile(&re, pattern);
 
         (PatternType::Dynamic(re, names), segments)
     }
+}
+
+/// A pattern's compiled regex and the names of its capture groups.
+struct Compiled {
+    regex: Regex,
+    names: Vec<&'static str>,
+}
+
+/// Names of a dynamic pattern's capture groups. While any definition holds them, new definitions
+/// of the same pattern reuse its compiled regex.
+#[derive(Clone)]
+struct Names(Arc<Compiled>);
+
+impl Deref for Names {
+    type Target = [&'static str];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.names
+    }
+}
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0.names, f)
+    }
+}
+
+/// Compiles a pattern's regex once while any definition uses it and hands out clones, which share
+/// the compiled program, since every worker builds the same routing table.
+fn compile(re: &str, pattern: &str) -> (Regex, Names) {
+    static COMPILED: OnceLock<Mutex<HashMap<String, Weak<Compiled>>>> = OnceLock::new();
+
+    let mut compiled = COMPILED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let Some(found) = compiled.get(re).and_then(Weak::upgrade) {
+        return (found.regex.clone(), Names(found));
+    }
+
+    let regex = match Regex::new(re) {
+        Ok(regex) => regex,
+        Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
+    };
+
+    // `Box::leak(Box::new(name))` is an intentional memory leak, once per compiled pattern.
+    let names = regex
+        .capture_names()
+        .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
+        .collect();
+
+    // drop entries for patterns no definition uses, whenever the map's size reaches a power of two
+    if compiled.len().is_power_of_two() {
+        compiled.retain(|_, entry| entry.strong_count() > 0);
+    }
+
+    let found = Arc::new(Compiled {
+        regex: regex.clone(),
+        names,
+    });
+    compiled.insert(re.to_owned(), Arc::downgrade(&found));
+
+    (regex, Names(found))
 }
 
 impl Eq for ResourceDef {}
@@ -1307,6 +1362,54 @@ mod tests {
         assert!(re.capture_match_info(&mut path));
         assert_eq!(path.get("id").unwrap(), "012345");
         assert_eq!(path.unprocessed(), "");
+    }
+
+    #[test]
+    fn capture_after_u16_boundary_returns_matched_value() {
+        let prefix = format!("notdigits!{}", "x".repeat(65_518));
+        let raw = format!("/{prefix}/orders/1234567890");
+        let resource = ResourceDef::new("/{prefix}/orders/{id:[0-9]+}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(resource.capture_match_info(&mut path));
+        assert_eq!(path.get("id"), Some("1234567890"));
+    }
+
+    #[test]
+    fn same_pattern_shares_compiled_regex() {
+        let first = ResourceDef::new("/shared/{id}/{name}");
+        let second = ResourceDef::new("/shared/{id}/{name}");
+
+        let (PatternType::Dynamic(_, first_names), PatternType::Dynamic(_, second_names)) =
+            (&first.pat_type, &second.pat_type)
+        else {
+            panic!("both definitions should be dynamic");
+        };
+
+        assert_eq!(first_names[..], ["id", "name"]);
+        assert!(Arc::ptr_eq(&first_names.0, &second_names.0));
+
+        let mut path = Path::new("/shared/7/ann");
+        assert!(second.capture_match_info(&mut path));
+        assert_eq!(path.get("id").unwrap(), "7");
+        assert_eq!(path.get("name").unwrap(), "ann");
+    }
+
+    #[test]
+    fn unused_pattern_releases_compiled_regex() {
+        let def = ResourceDef::new("/released/{id}");
+        let PatternType::Dynamic(_, names) = &def.pat_type else {
+            panic!("definition should be dynamic");
+        };
+        let compiled = Arc::downgrade(&names.0);
+
+        drop(def);
+        assert!(compiled.upgrade().is_none());
+
+        let def = ResourceDef::new("/released/{id}");
+        let mut path = Path::new("/released/7");
+        assert!(def.capture_match_info(&mut path));
+        assert_eq!(path.get("id").unwrap(), "7");
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -1590,6 +1693,26 @@ mod tests {
         let resource = ResourceDef::prefix("/user");
         // input string shorter than prefix
         assert!(resource.find_match("/foo").is_none());
+    }
+
+    #[test]
+    fn nested_match_after_u16_boundary_keeps_capture_and_finishes_path() {
+        let raw = format!(
+            "/{}/{}/{}",
+            "a".repeat(40_000),
+            "b".repeat(20_000),
+            "c".repeat(10_000)
+        );
+        let outer = ResourceDef::prefix("/{first}");
+        let inner = ResourceDef::new("/{bb}/{cc}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(outer.capture_match_info(&mut path));
+        assert!(inner.capture_match_info(&mut path));
+
+        let expected = "c".repeat(10_000);
+        assert_eq!(path.get("cc"), Some(expected.as_str()));
+        assert_eq!(path.unprocessed(), "");
     }
 
     #[test]

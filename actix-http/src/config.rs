@@ -92,7 +92,7 @@ impl ServiceConfigBuilder {
         self
     }
 
-    /// Sets the timeout for the client to finish sending the head of its first request
+    /// Sets the timeout for the client to finish sending a request head.
     pub fn client_request_timeout(mut self, timeout: Duration) -> Self {
         self.inner.client_request_timeout = timeout;
         self
@@ -106,6 +106,8 @@ impl ServiceConfigBuilder {
     }
 
     /// Sets `TCP_NODELAY` preference for accepted TCP connections.
+    ///
+    /// Defaults to `Some(true)`. Use `None` to keep the socket setting unchanged.
     pub fn tcp_nodelay(mut self, nodelay: Option<bool>) -> Self {
         self.inner.tcp_nodelay = nodelay;
         self
@@ -229,7 +231,7 @@ impl Default for Inner {
             client_disconnect_timeout: Duration::ZERO,
             secure: false,
             local_addr: None,
-            tcp_nodelay: None,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
@@ -257,7 +259,7 @@ impl ServiceConfig {
             client_disconnect_timeout,
             secure,
             local_addr,
-            tcp_nodelay: None,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
@@ -301,8 +303,13 @@ impl ServiceConfig {
         }
     }
 
-    /// Creates a time object representing the deadline for the client to finish sending the head of
-    /// its first request.
+    #[cfg(feature = "http2")]
+    pub(crate) fn request_head_timeout(&self) -> Duration {
+        self.0.client_request_timeout
+    }
+
+    /// Creates a time object representing the deadline for the client to finish sending a request
+    /// head.
     ///
     /// Returns `None` if this `ServiceConfig was` constructed with `client_request_timeout: 0`.
     pub fn client_request_deadline(&self) -> Option<Instant> {
@@ -400,14 +407,67 @@ impl ServiceConfig {
 mod tests {
     use memchr::memmem;
     use tokio::{
-        task::yield_now,
+        task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
 
-    #[actix_rt::test]
+    #[tokio::test(start_paused = true)]
+    async fn idle_date_service_does_not_wake_worker() {
+        let local = LocalSet::new();
+        let settings = {
+            let _guard = local.enter();
+            ServiceConfig::default()
+        };
+
+        // Track wakeups from the worker separately from the test's own timer.
+        let mut worker = tokio_test::task::spawn(local);
+        assert!(worker.poll().is_pending());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+
+        settings.write_date_header(&mut BytesMut::new(), false);
+        assert!(worker.is_woken());
+        assert!(worker.poll().is_pending());
+
+        // Let the cache expire, then check that the timer stays off.
+        sleep(Duration::from_millis(600)).await;
+        assert!(worker.is_woken());
+        assert!(worker.poll().is_pending());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn keep_alive_deadline_refreshes_during_traffic_and_after_idle() {
+        let timeout = Duration::from_secs(5);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(timeout))
+            .build();
+
+        let first = settings.keep_alive_deadline().unwrap();
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(settings.keep_alive_deadline().unwrap(), first);
+
+        // During traffic the timer updates the cache before the next read.
+        sleep(Duration::from_millis(350)).await;
+        let second = settings.keep_alive_deadline().unwrap();
+        assert!(second > first);
+        assert!(second < tokio::time::Instant::now().into_std() + timeout);
+
+        // The first request after idle must get the full timeout.
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            settings.keep_alive_deadline().unwrap(),
+            tokio::time::Instant::now().into_std() + timeout
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_update() {
         let settings =
             ServiceConfig::new(KeepAlive::Os, Duration::ZERO, Duration::ZERO, false, None);
@@ -421,9 +481,10 @@ mod tests {
         sleep_until((Instant::now() + Duration::from_secs(2)).into()).await;
         yield_now().await;
 
-        let now2 = settings.now();
+        // Read the header first so a deadline lookup cannot refresh it for us.
         let mut buf2 = BytesMut::with_capacity(DATE_VALUE_LENGTH + 10);
         settings.write_date_header(&mut buf2, false);
+        let now2 = settings.now();
 
         assert_ne!(now1, now2);
 
@@ -440,7 +501,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_drop() {
         let service = Rc::new(DateService::new());
 
@@ -474,7 +535,7 @@ mod tests {
         assert_eq!(DATE_VALUE_LENGTH, "Sun, 06 Nov 1994 08:49:37 GMT".len());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date() {
         let settings = ServiceConfig::default();
 
@@ -487,7 +548,7 @@ mod tests {
         assert_eq!(buf1, buf2);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_camel_case() {
         let settings = ServiceConfig::default();
 

@@ -3,6 +3,103 @@
 ## Unreleased
 
 - Add `ServiceConfigBuilder::{h2_max_header_list_size, h2_max_concurrent_streams}` and the matching `HttpServiceBuilder` methods, which set HTTP/2's `SETTINGS_MAX_HEADER_LIST_SIZE` and `SETTINGS_MAX_CONCURRENT_STREAMS` on server connections. Both default to unset, which keeps today's behaviour.
+- Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
+- Keep HTTP/1 payload backpressure accurate when queued chunks total more than `usize::MAX` bytes.
+- Stop the HTTP date cache timer when a worker is idle. [#3411]
+
+[#3411]: https://github.com/actix/actix-web/issues/3411
+
+## 3.23.1
+
+- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` immediately, without buffering excess payload. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Pause WebSocket dispatcher reads when the write buffer is full or too many replies are outstanding. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Prevent panic when decoding HTTP/1 requests and responses with huge header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+- Honor nonzero `Content-Length` for HTTP/1 requests and responses with a rogue `Upgrade: websocket` header. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
+
+## 3.23.0
+
+- Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.
+- Add `header::parse_parameter_value()` utility function to parse HTTP header parameter values.
+- Add `header::display_parameter_value()` utility function to format HTTP header parameter values.
+- Add `header::is_token()` utility function to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Invalid elements found when `header::from_comma_delimited()` is parsing a list-style field are now skipped.
+
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
+## 3.22.2
+
+- Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
+- Reject HTTP/1 requests with user info, path, query, or fragment delimiters in `Host`.
+- Reject HTTP/1 request targets with a fragment.
+- Reject HTTP/1 requests with asterisk-form request target not using `OPTIONS` method.
+- Reject HTTP/1 requests with multiple `Content-Type` header fields.
+
+## 3.22.1
+
+- Apply client request timeout while auto-h2c mode waits for the first bytes on a connection. [GHSA-p4cp-vhp5-73wj](https://github.com/actix/actix-web/security/advisories/GHSA-p4cp-vhp5-73wj)
+- Enforce client request (head) timeout on the first HTTP/2 request.
+- Reduce inline size of `HeaderMap` values from 4 to 2, making most operations faster in the common case.
+
+## 3.22.0
+
+- Allow `InfallibleStream` to wrap streams with any item type.
+- Add `InfallibleStream::new()` constructor.
+- The `header::from_comma_delimited()` helper now correctly splits headers containing quoted strings.
+
+## 3.21.3
+
+- Handle quoted-pairs in chunk extensions and reject invalid control bytes inside quoted strings. [GHSA-9543-cj4x-h76q](https://github.com/actix/actix-web/security/advisories/GHSA-9543-cj4x-h76q)
+
+## 3.21.2
+
+- Apply the request head timeout to pipelined HTTP/1.1 partial requests on keep-alive connections. [GHSA-54pm-2wm5-hpmg](https://github.com/actix/actix-web/security/advisories/GHSA-54pm-2wm5-hpmg)
+
+## 3.21.1
+
+- Reject bare LF as trailer terminator after chunked encodings. [GHSA-9w4r-xc43-v236](https://github.com/actix/actix-web/security/advisories/GHSA-9w4r-xc43-v236)
+
+## 3.21.0
+
+- Enable `TCP_NODELAY` by default.
+- Add `BodyStream::from_infallible()` constructor.
+- Add `SizedStream::from_infallible()` constructor.
+- Significant improvements to HTTP/1.x memory use.
+
+## 3.20.5
+
+- Send GOAWAY to HTTP/2 connections during graceful server shutdown and close them once their in-flight streams finish.
+
+## 3.20.4
+
+- Fix HTTP/1 client response framing for informational, 204, and 304 responses to prevent consumption of the next response.
+
+## 3.20.3
+
+- Disable large-window Brotli decompression. [GHSA-7p9w-p5qm-5gc5](https://github.com/actix/actix-web/security/advisories/GHSA-7p9w-p5qm-5gc5)
+
+## 3.20.2
+
+- Reject bare LF as last chunk terminator in chunked encodings. [GHSA-2q7f-mf9f-5qhr](https://github.com/actix/actix-web/security/advisories/GHSA-2q7f-mf9f-5qhr)
+
+## 3.20.1
+
+- Add `encoding::Decoder::limit()` to stop decompression with `PayloadError::Overflow` when decoded output exceeds the limit. [GHSA-qph8-7859-gq2f](https://github.com/actix/actix-web/security/advisories/GHSA-qph8-7859-gq2f)
 
 ## 3.20.0
 

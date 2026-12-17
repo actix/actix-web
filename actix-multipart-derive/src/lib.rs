@@ -31,6 +31,7 @@ enum DuplicateField {
 struct MultipartFormAttrs {
     deny_unknown_fields: bool,
     duplicate_field: DuplicateField,
+    max_parts: Option<usize>,
 }
 
 #[allow(clippy::disallowed_names)] // false positive in macro expansion
@@ -44,7 +45,7 @@ struct FieldAttrs {
 struct ParsedField<'t> {
     serialization_name: String,
     rust_name: &'t Ident,
-    limit: Option<usize>,
+    limit: Option<u64>,
     ty: &'t Type,
 }
 
@@ -94,15 +95,17 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
             let attrs = FieldAttrs::from_field(field).map_err(|err| err.write_errors())?;
             let serialization_name = attrs.rename.unwrap_or_else(|| rust_name.to_string());
 
-            let limit = match attrs.limit.map(|limit| match limit.parse::<ByteSize>() {
-                Ok(ByteSize(size)) => Ok(usize::try_from(size).unwrap()),
-                Err(err) => Err(syn::Error::new(
-                    field.ident.as_ref().unwrap().span(),
-                    format!("Could not parse size limit `{}`: {}", limit, err),
-                )),
-            }) {
-                Some(Err(err)) => return Err(compile_err(err)),
-                limit => limit.map(Result::unwrap),
+            let limit = if let Some(limit) = attrs.limit {
+                let ByteSize(size) = limit.parse().map_err(|err| {
+                    compile_err(syn::Error::new(
+                        rust_name.span(),
+                        format!("Could not parse size limit `{}`: {}", limit, err),
+                    ))
+                })?;
+
+                Some(size)
+            } else {
+                None
             };
 
             Ok(ParsedField {
@@ -145,13 +148,28 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
         DuplicateField::Replace => quote!(::actix_multipart::form::DuplicateField::Replace),
     };
 
+    let max_parts_impl = attrs.max_parts.map(|limit| {
+        quote! {
+            fn max_parts() -> ::std::option::Option<usize> {
+                ::std::option::Option::Some(#limit)
+            }
+        }
+    });
+
     // limit() implementation
     let mut limit_impl = quote!();
     for field in &parsed {
         let name = &field.serialization_name;
         if let Some(value) = field.limit {
+            // Check the target's pointer width, which can differ from the macro host's.
             limit_impl.extend(quote!(
-                #name => ::std::option::Option::Some(#value),
+                #name => ::std::option::Option::Some(const {
+                    ::std::assert!(
+                        #value <= ::std::primitive::usize::MAX as u64,
+                        "multipart field size limit exceeds usize::MAX",
+                    );
+                    #value as usize
+                }),
             ));
         }
     }
@@ -182,6 +200,8 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
 
     let gen = quote! {
         impl ::actix_multipart::form::MultipartCollect for #name {
+            #max_parts_impl
+
             fn limit(field_name: &str) -> ::std::option::Option<usize> {
                 match field_name {
                     #limit_impl

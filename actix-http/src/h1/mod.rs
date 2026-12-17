@@ -36,11 +36,7 @@ pub enum Message<T> {
     Chunk(Option<Bytes>),
 }
 
-impl<T> From<T> for Message<T> {
-    fn from(item: T) -> Self {
-        Message::Item(item)
-    }
-}
+impl_more::impl_enum_from!(<T> in T => Message<T>::Item);
 
 /// Incoming request type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,14 +65,14 @@ mod tests {
         pub fn message(self) -> Request {
             match self {
                 Message::Item(req) => req,
-                _ => panic!("error"),
+                _ => panic!("Error"),
             }
         }
 
         pub fn chunk(self) -> Bytes {
             match self {
                 Message::Chunk(Some(data)) => data,
-                _ => panic!("error"),
+                _ => panic!("Error"),
             }
         }
 
@@ -84,7 +80,7 @@ mod tests {
             match self {
                 Message::Chunk(None) => true,
                 Message::Chunk(Some(_)) => false,
-                _ => panic!("error"),
+                _ => panic!("Error"),
             }
         }
     }

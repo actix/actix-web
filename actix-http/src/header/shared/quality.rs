@@ -29,7 +29,7 @@ const MAX_QUALITY_FLOAT: f32 = 1.0;
 /// assert_eq!(Quality::ZERO.to_string(), "0");
 /// ```
 ///
-/// [RFC 7231 §5.3.1]: https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.1
+/// [RFC 7231 §5.3.1]: https://www.rfc-editor.org/info/rfc7231/#section-5.3.1
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Quality(pub(super) u16);
 
@@ -126,7 +126,7 @@ pub fn itoa_fmt<W: fmt::Write, V: itoa::Integer>(mut wr: W, value: V) -> fmt::Re
 }
 
 #[derive(Debug, Clone, Display, Error)]
-#[display("quality out of bounds")]
+#[display("Quality out of bounds")]
 #[non_exhaustive]
 pub struct QualityOutOfBounds;
 
@@ -176,7 +176,7 @@ where
     T: TryInto<Quality>,
     T::Error: fmt::Debug,
 {
-    quality.try_into().expect("quality value was out of bounds")
+    quality.try_into().expect("Quality value was out of bounds")
 }
 
 #[cfg(test)]

@@ -29,6 +29,9 @@ pub struct InternalError<T> {
     status: InternalErrorType,
 }
 
+impl_more::forward_debug!(<T> in InternalError<T> => cause);
+impl_more::forward_display!(<T> in InternalError<T> => cause);
+
 enum InternalErrorType {
     Status(StatusCode),
     Response(RefCell<Option<HttpResponse>>),
@@ -49,18 +52,6 @@ impl<T> InternalError<T> {
             cause,
             status: InternalErrorType::Response(RefCell::new(Some(response))),
         }
-    }
-}
-
-impl<T: fmt::Debug> fmt::Debug for InternalError<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.cause.fmt(f)
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for InternalError<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.cause.fmt(f)
     }
 }
 

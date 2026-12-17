@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Fix `Connector::limit(0)` on 32-bit targets. Explicit limits above `Semaphore::MAX_PERMITS` now panic when set.
+- Keep the extra headers of a `FrozenClientRequest`, including the `Content-Type` set by `send_json()` and `send_form()`, when following a redirect.
+- Remove `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` when a redirect changes the method to `GET`, and `Expect` when the redirected request has no body.
+- Remove an explicit `Host` header when a redirect goes to another origin.
+
+## 3.11.2
+
+- Report an incomplete body when the response stream closes unexpectedly.
+
+## 3.11.1
+
+- Use the same request method and body when following a 301 or 302 redirect for methods other than `POST`, aligning with RFC 9110 and Fetch specs.
+
 ## 3.11.0
 
 - Add `Client::query()` method for constructing HTTP `QUERY` requests.
