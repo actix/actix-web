@@ -1,6 +1,6 @@
 [package]
 name = "actix-web"
-version = "4.24.0"
+version = "4.24.1"
 description = "Actix Web is a powerful, pragmatic, and extremely fast web framework for Rust"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>", "Rob Ede <robjtede@icloud.com>"]
 keywords = ["actix", "http", "web", "framework", "async"]
@@ -156,6 +156,7 @@ impl-more = "0.3.8"
 itoa = "1"
 language-tags = "0.3"
 log = "0.4"
+memchr = "2.5"
 mime = "0.3"
 once_cell = "1.21"
 pin-project-lite = "0.2.7"
