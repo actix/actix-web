@@ -949,6 +949,7 @@ mod tests {
     use std::future::ready;
 
     use actix_service::IntoService;
+    use futures_util::stream;
 
     use super::*;
     use crate::{
@@ -983,8 +984,8 @@ mod tests {
     async fn logger_counts_four_gibibytes_without_buffering() {
         let srv = |req: ServiceRequest| {
             let chunk = Bytes::from(vec![0; 1 << 20]);
-            let stream =
-                futures_util::stream::iter((0..4096).map(move |_| Ok::<_, Error>(chunk.clone())));
+            let stream = stream::iter((0..4096).map(move |_| Ok::<_, Error>(chunk.clone())));
+
             ready(Ok(req.into_response(HttpResponse::Ok().streaming(stream))))
         };
         let srv = Logger::new("%b")
