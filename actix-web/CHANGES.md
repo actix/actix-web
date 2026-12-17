@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Fix `Readlines` to report `LimitOverflow` as soon as a line exceeds its byte limit, without waiting for a newline or the end of the payload. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
+## 4.24.1
+
+- The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
 
 ## 4.24.0
 
