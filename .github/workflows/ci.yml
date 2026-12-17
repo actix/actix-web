@@ -61,6 +61,8 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: ${{ env.TOOLCHAIN }}
+          # Keep the comparison jobs from saving partial caches under the same key.
+          cache-save-if: ${{ matrix.part == '' }}
 
       - name: Install just, cargo-hack, cargo-nextest, cargo-ci-cache-clean
         uses: taiki-e/install-action@v2.90.17
@@ -72,14 +74,38 @@ jobs:
         run: just downgrade-for-msrv
 
       - name: check minimal
+        if: matrix.part == '' || matrix.checks
         run: just check-min
 
       - name: check default
+        if: matrix.part == '' || matrix.checks
         run: just check-default
 
       - name: tests
+        if: matrix.part == '' || matrix.part == 'control' || matrix.part == 'tests'
         timeout-minutes: 30
         run: just test
+
+      - name: Test macros and router without default features
+        if: matrix.part == 'examples'
+        run: just test-special
+
+      - name: Build examples
+        if: matrix.part == 'examples'
+        run: just build-test-examples
+
+      - name: Test all workspace binaries
+        if: matrix.part == 'binaries'
+        run: just test-workspace --tests
+
+      # Split before compilation. The two globs cover all integration test names.
+      - name: Test libraries and integration targets outside t*
+        if: matrix.part == 'libraries'
+        run: just test-workspace "--lib --bins --test='[!t]*'"
+
+      - name: Test integration targets matching t*
+        if: matrix.part == 'integration'
+        run: just test-workspace "--test='t*'"
 
       - name: CI cache clean
         run: cargo-ci-cache-clean
@@ -93,8 +119,23 @@ jobs:
     steps: *build_and_test
 
   windows_stable:
-    name: Windows / stable
+    name: ${{ matrix.name }}
     if: github.event_name != 'merge_group'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows / stable, part: control, checks: true }
+          - { name: Windows / checks, part: checks, checks: true }
+          - { name: Windows / tests, part: tests }
+          - {
+              name: Windows / checks and examples,
+              part: examples,
+              checks: true,
+            }
+          - { name: Windows / test binaries, part: binaries }
+          - { name: Windows / library group, part: libraries }
+          - { name: Windows / integration group, part: integration }
     runs-on: &windows blacksmith-2vcpu-windows-2025
     env: *stable
     steps: *build_and_test

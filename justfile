@@ -50,11 +50,21 @@ clippy-msrv: downgrade-for-msrv
     @just toolchain={{ msrv_rustup }} clippy
 
 # Test workspace code.
-test:
+test: test-special test-workspace
+
+[private]
+test-special:
     cargo {{ toolchain }} test --lib --tests -p=actix-web-codegen --all-features
     cargo {{ toolchain }} test --lib --tests -p=actix-multipart-derive --all-features
     cargo {{ toolchain }} nextest run --no-tests=warn -p=actix-router --no-default-features
-    cargo {{ toolchain }} nextest run --no-tests=warn --workspace --exclude=actix-web-codegen --exclude=actix-multipart-derive {{ all_crate_features }} --filter-expr="not test(test_reading_deflate_encoding_large_random_rustls)"
+
+[private]
+test-workspace targets="":
+    cargo {{ toolchain }} nextest run --no-tests=warn --workspace --exclude=actix-web-codegen --exclude=actix-multipart-derive {{ all_crate_features }} {{ targets }} --filter-expr="not test(test_reading_deflate_encoding_large_random_rustls)"
+
+[private]
+build-test-examples:
+    cargo {{ toolchain }} build --profile=test --examples --workspace --exclude=actix-web-codegen --exclude=actix-multipart-derive {{ all_crate_features }}
 
 # Test workspace using MSRV.
 test-msrv: downgrade-for-msrv
