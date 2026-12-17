@@ -112,98 +112,93 @@ where
 
 #[cfg(test)]
 mod tests {
+    use h2::{client, Ping};
+    use http::{HeaderName, HeaderValue, StatusCode};
     use static_assertions::assert_impl_all;
-    use tokio::net::TcpStream;
+    use tokio::io::{duplex, DuplexStream};
 
     use super::*;
+    use crate::ServiceConfigBuilder;
 
     assert_impl_all!(Payload: Unpin, Send, Sync);
 
-    async fn client_settings(
+    async fn connect(
         config: ServiceConfig,
     ) -> (
-        h2::client::SendRequest<Bytes>,
-        h2::client::Connection<TcpStream, Bytes>,
+        client::SendRequest<Bytes>,
+        client::Connection<DuplexStream, Bytes>,
     ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let (client_io, server_io) = duplex(4096);
 
         actix_rt::spawn(async move {
-            let (io, _) = listener.accept().await.unwrap();
-            let (mut conn, _timer) = handshake_with_timeout(io, &config).await.unwrap();
+            let (mut conn, _timer) = handshake_with_timeout(server_io, &config).await.unwrap();
+
             while let Some(Ok((_req, mut res))) = conn.accept().await {
-                let _ = res.send_response(http::Response::new(()), true);
+                res.send_response(http::Response::new(()), true).unwrap();
             }
         });
 
-        let io = TcpStream::connect(addr).await.unwrap();
-        let (send, mut conn) = h2::client::handshake(io).await.unwrap();
-
-        // drive the connection until the server's first SETTINGS frame has been applied
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        while conn.max_concurrent_send_streams() == usize::MAX
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::select! {
-                _ = &mut conn => break,
-                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-            }
-        }
-
-        (send, conn)
+        client::handshake(client_io).await.unwrap()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn max_concurrent_streams_is_advertised() {
-        let config = crate::ServiceConfigBuilder::new()
+        let config = ServiceConfigBuilder::new()
             .h2_max_concurrent_streams(Some(100))
             .build();
 
-        let (_send, conn) = client_settings(config).await;
+        let (_send, mut conn) = connect(config).await;
+        let mut ping = conn.ping_pong().unwrap();
+
+        // The server sends its initial SETTINGS before it acknowledges the ping.
+        tokio::select! {
+            result = &mut conn => panic!("Connection closed before PONG: {result:?}"),
+            pong = ping.ping(Ping::opaque()) => pong.unwrap(),
+        };
+
         assert_eq!(conn.max_concurrent_send_streams(), 100);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn max_header_list_size_is_enforced() {
-        let config = crate::ServiceConfigBuilder::new()
+        let config = ServiceConfigBuilder::new()
             .h2_max_header_list_size(Some(16 * 1024))
             .build();
 
-        let (send, conn) = client_settings(config).await;
-        actix_rt::spawn(async move {
-            let _ = conn.await;
-        });
-        let mut send = send.ready().await.unwrap();
+        let (send, conn) = connect(config).await;
+        actix_rt::spawn(conn);
 
+        let mut send = send.ready().await.unwrap();
         let small = http::Request::get("http://localhost/").body(()).unwrap();
         let (res, _) = send.send_request(small, true).unwrap();
-        assert_eq!(res.await.unwrap().status(), http::StatusCode::OK);
+
+        assert_eq!(res.await.unwrap().status(), StatusCode::OK);
 
         let mut big = http::Request::get("http://localhost/").body(()).unwrap();
+
         for i in 0..20 {
             big.headers_mut().insert(
-                http::HeaderName::try_from(format!("x-big-{i}")).unwrap(),
-                http::HeaderValue::from_str(&"a".repeat(1024)).unwrap(),
+                HeaderName::try_from(format!("x-big-{i}")).unwrap(),
+                HeaderValue::from_str(&"a".repeat(1024)).unwrap(),
             );
         }
+
         let mut send = send.ready().await.unwrap();
-        let refused = match send.send_request(big, true) {
-            Err(_) => true,
-            Ok((res, _)) => match res.await {
-                Err(_) => true,
-                Ok(res) => res.status() != http::StatusCode::OK,
-            },
-        };
-        assert!(refused, "a 20 KiB header list passed a 16 KiB limit");
+        let (res, _) = send.send_request(big, true).unwrap();
+
+        assert_eq!(
+            res.await.unwrap().status(),
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+        );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn h2_limits_are_unset_by_default() {
         let config = ServiceConfig::default();
         assert_eq!(config.h2_max_header_list_size(), None);
         assert_eq!(config.h2_max_concurrent_streams(), None);
 
-        let config = crate::ServiceConfigBuilder::new()
+        let config = ServiceConfigBuilder::new()
             .h2_max_header_list_size(Some(128 * 1024))
             .build();
         assert_eq!(config.h2_max_header_list_size(), Some(128 * 1024));
