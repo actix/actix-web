@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `ServiceConfigBuilder::{h2_max_header_list_size, h2_max_concurrent_streams}` and the matching `HttpServiceBuilder` methods, which set HTTP/2's `SETTINGS_MAX_HEADER_LIST_SIZE` and `SETTINGS_MAX_CONCURRENT_STREAMS` on server connections. Both default to unset, which keeps today's behaviour.
+- Add `h2_max_header_list_size()` and `h2_max_concurrent_streams()` to `ServiceConfig`, `ServiceConfigBuilder`, and `HttpServiceBuilder`.
 - Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
 - Keep HTTP/1 payload backpressure accurate when queued chunks total more than `usize::MAX` bytes.
 - Stop the HTTP date cache timer when a worker is idle. [#3411]

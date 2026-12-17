@@ -210,7 +210,9 @@ where
         self
     }
 
-    /// Sets the maximum size of the header list a client may send on HTTP/2 connections.
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// By default, the server uses the `h2` crate's limit.
     ///
     /// See [`ServiceConfigBuilder::h2_max_header_list_size`] for more details.
     pub fn h2_max_header_list_size(mut self, size: u32) -> Self {
@@ -218,7 +220,9 @@ where
         self
     }
 
-    /// Sets the maximum number of concurrent streams a client may open on an HTTP/2 connection.
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// By default, the server does not limit the number of concurrent streams.
     ///
     /// See [`ServiceConfigBuilder::h2_max_concurrent_streams`] for more details.
     pub fn h2_max_concurrent_streams(mut self, max: u32) -> Self {

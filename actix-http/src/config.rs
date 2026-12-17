@@ -172,24 +172,26 @@ impl ServiceConfigBuilder {
         self
     }
 
-    /// Sets the maximum size of the header list a client may send on HTTP/2 connections.
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
     ///
-    /// The value is advertised to the client as `SETTINGS_MAX_HEADER_LIST_SIZE` and enforced on
-    /// received header blocks. It is measured as RFC 9113 defines it: the sum of each field's
-    /// name and value lengths plus 32 bytes of overhead per field.
+    /// The server advertises this limit in `SETTINGS_MAX_HEADER_LIST_SIZE` and rejects larger
+    /// header lists. Each field counts as the uncompressed length of its name and value plus
+    /// 32 bytes of overhead. See [RFC 9113 §6.5.2].
     ///
-    /// The default value of `None` leaves the setting unset, which keeps h2's default.
+    /// Defaults to `None`, which leaves the setting unset and uses the `h2` crate's limit.
+    ///
+    /// [RFC 9113 §6.5.2]: https://www.rfc-editor.org/info/rfc9113#section-6.5.2
     pub fn h2_max_header_list_size(mut self, size: Option<u32>) -> Self {
         self.inner.h2_max_header_list_size = size;
         self
     }
 
-    /// Sets the maximum number of concurrent streams a client may open on an HTTP/2 connection.
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
     ///
-    /// The value is advertised to the client as `SETTINGS_MAX_CONCURRENT_STREAMS` and streams
-    /// opened past it are refused.
+    /// The server advertises this limit in `SETTINGS_MAX_CONCURRENT_STREAMS` and rejects
+    /// new streams that would exceed it.
     ///
-    /// The default value of `None` leaves the setting unset, which advertises no limit.
+    /// Defaults to `None`, which leaves the setting unset and applies no limit.
     pub fn h2_max_concurrent_streams(mut self, max: Option<u32>) -> Self {
         self.inner.h2_max_concurrent_streams = max;
         self
