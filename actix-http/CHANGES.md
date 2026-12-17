@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
+- Keep HTTP/1 payload backpressure accurate when queued chunks total more than `usize::MAX` bytes.
 - Stop the HTTP date cache timer when a worker is idle. [#3411]
 
 [#3411]: https://github.com/actix/actix-web/issues/3411

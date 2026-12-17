@@ -146,6 +146,7 @@ awc = { version = "3", default-features = false, features = ["openssl"] }
 
 async-stream = "0.3"
 divan = { package = "codspeed-divan-compat", version = "4" }
+futures-test = "0.3"
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
 memchr = "2.4"
 once_cell = "1.21"

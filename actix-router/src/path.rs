@@ -151,7 +151,7 @@ impl<T: ResourcePath> Path<T> {
     /// Skip the next `n` bytes in the path.
     #[inline]
     pub fn skip_bytes(&mut self, n: usize) {
-        self.skip += n;
+        self.skip = self.skip.saturating_add(n);
     }
 
     pub(crate) fn add(&mut self, name: impl Into<Cow<'static, str>>, value: PathItem) {
@@ -380,6 +380,15 @@ mod tests {
         let mut path = Path::new("/new");
         path.skip_bytes(100);
         assert_eq!(path.path(), "");
+    }
+
+    #[test]
+    fn oversized_skip_keeps_path_exhausted() {
+        let mut path = Path::new("/x");
+        path.skip_bytes(1);
+        path.skip_bytes(usize::MAX);
+
+        assert_eq!(path.unprocessed(), "");
     }
 
     #[test]

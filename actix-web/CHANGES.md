@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Count response sizes of 4 GiB or more correctly in `Logger` on 32-bit targets.
+- Panic during registration if an app or scope exceeds 65,536 sibling resources to prevent resource ID reuse.
+
 ## 4.24.1
 
 - The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
