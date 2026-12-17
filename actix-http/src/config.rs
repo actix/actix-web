@@ -368,12 +368,65 @@ impl ServiceConfig {
 mod tests {
     use memchr::memmem;
     use tokio::{
-        task::yield_now,
+        task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_date_service_does_not_wake_worker() {
+        let local = LocalSet::new();
+        let settings = {
+            let _guard = local.enter();
+            ServiceConfig::default()
+        };
+
+        // Track wakeups from the worker separately from the test's own timer.
+        let mut worker = tokio_test::task::spawn(local);
+        assert!(worker.poll().is_pending());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+
+        settings.write_date_header(&mut BytesMut::new(), false);
+        assert!(worker.is_woken());
+        assert!(worker.poll().is_pending());
+
+        // Let the cache expire, then check that the timer stays off.
+        sleep(Duration::from_millis(600)).await;
+        assert!(worker.is_woken());
+        assert!(worker.poll().is_pending());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn keep_alive_deadline_refreshes_during_traffic_and_after_idle() {
+        let timeout = Duration::from_secs(5);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(timeout))
+            .build();
+
+        let first = settings.keep_alive_deadline().unwrap();
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(settings.keep_alive_deadline().unwrap(), first);
+
+        // During traffic the timer updates the cache before the next read.
+        sleep(Duration::from_millis(350)).await;
+        let second = settings.keep_alive_deadline().unwrap();
+        assert!(second > first);
+        assert!(second < tokio::time::Instant::now().into_std() + timeout);
+
+        // The first request after idle must get the full timeout.
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            settings.keep_alive_deadline().unwrap(),
+            tokio::time::Instant::now().into_std() + timeout
+        );
+    }
 
     #[tokio::test(flavor = "local")]
     async fn test_date_service_update() {
@@ -389,9 +442,10 @@ mod tests {
         sleep_until((Instant::now() + Duration::from_secs(2)).into()).await;
         yield_now().await;
 
-        let now2 = settings.now();
+        // Read the header first so a deadline lookup cannot refresh it for us.
         let mut buf2 = BytesMut::with_capacity(DATE_VALUE_LENGTH + 10);
         settings.write_date_header(&mut buf2, false);
+        let now2 = settings.now();
 
         assert_ne!(now1, now2);
 

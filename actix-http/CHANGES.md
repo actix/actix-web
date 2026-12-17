@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop the HTTP date cache timer when a worker is idle. [#3411]
+
+[#3411]: https://github.com/actix/actix-web/issues/3411
+
 ## 3.23.1
 
 - Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` immediately, without buffering excess payload. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
