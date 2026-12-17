@@ -17,7 +17,7 @@ use crate::{error::ParseError, header::HTTP_VALUE};
 /// assert!(!is_token(b""));
 /// ```
 ///
-/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
+/// [RFC 9110 §5.6.2]: https://www.rfc-editor.org/info/rfc9110#section-5.6.2
 #[doc(alias = "tchar", alias = "is_http_token")]
 #[inline]
 pub fn is_token(value: &[u8]) -> bool {
@@ -48,8 +48,8 @@ pub fn is_token(value: &[u8]) -> bool {
 /// assert_eq!(parse_parameter_value("a b"), None);
 /// ```
 ///
-/// [token]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
-/// [quoted string]: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.4
+/// [token]: https://www.rfc-editor.org/info/rfc9110#section-5.6.2
+/// [quoted string]: https://www.rfc-editor.org/info/rfc9110#section-5.6.4
 #[doc(
     alias = "parse_token_or_quoted_string",
     alias = "unquote",
