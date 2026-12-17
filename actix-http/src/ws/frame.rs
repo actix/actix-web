@@ -1,4 +1,4 @@
-use std::{cmp::min, io, str};
+use std::{io, str};
 
 use bytes::{Buf, BufMut, BytesMut};
 
@@ -148,16 +148,42 @@ impl Parser {
     }
 
     /// Parse the input stream into a frame.
+    ///
+    /// Use [`super::Codec`] to resume decoding after an oversized frame spans multiple reads.
     pub fn parse(
         src: &mut BytesMut,
         server: bool,
         max_size: usize,
+    ) -> Result<Option<(bool, OpCode, Option<BytesMut>)>, ProtocolError> {
+        Self::parse_inner(src, server, max_size, None)
+    }
+
+    pub(super) fn parse_inner(
+        src: &mut BytesMut,
+        server: bool,
+        max_size: usize,
+        discard: Option<&mut usize>,
     ) -> Result<Option<(bool, OpCode, Option<BytesMut>)>, ProtocolError> {
         // try to parse ws frame metadata
         let (idx, finished, opcode, length, mask) = match Parser::parse_metadata(src, server)? {
             None => return Ok(None),
             Some(res) => res,
         };
+
+        if length > max_size {
+            let buffered = length.min(src.len() - idx);
+
+            // Only the codec can track the remaining payload across reads.
+            if let Some(remaining) = discard {
+                *remaining = length - buffered;
+            } else if buffered == 0 {
+                // Leave a bare header intact for direct callers.
+                return Err(ProtocolError::Overflow);
+            }
+
+            src.advance(idx + buffered);
+            return Err(ProtocolError::Overflow);
+        }
 
         // Live on 32-bit targets, where `u32::MAX` fits a `usize` and overflows this. On 64-bit
         // it cannot fire: overflowing needs a length above `u64::MAX - idx`, which has the most
@@ -169,27 +195,14 @@ impl Parser {
 
         // not enough data
         if src.len() < frame_len {
-            let min_length = min(length, max_size);
-            let required_cap = match idx.checked_add(min_length) {
-                Some(cap) => cap,
-                None => return Err(ProtocolError::Overflow),
-            };
-
-            if src.capacity() < required_cap {
-                src.reserve(required_cap - src.capacity());
+            if src.capacity() < frame_len {
+                src.reserve(frame_len - src.capacity());
             }
             return Ok(None);
         }
 
         // remove prefix
         src.advance(idx);
-
-        // check for max allowed size
-        if length > max_size {
-            // drop the payload
-            src.advance(length);
-            return Err(ProtocolError::Overflow);
-        }
 
         // no need for body
         if length == 0 {
@@ -395,22 +408,21 @@ mod tests {
         assert_eq!(buf.len(), 10);
     }
 
-    // Pins the accept side of the boundary through `parse`: the largest legal length must be
-    // treated as incomplete, not rejected. Only a 64-bit `usize` can represent it.
+    // Only a 64-bit usize can represent the largest legal payload length.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn test_parse_accepts_largest_legal_64_bit_length() {
         let mut buf = BytesMut::from(&[0x81u8, 127][..]);
         buf.extend_from_slice(&U64_PAYLOAD_MAX.to_be_bytes());
 
-        // `max_size` is deliberately far below the declared length: an incomplete frame returns
-        // before the size check, so the header is accepted as incomplete. It also keeps the
-        // parser from reserving the declared length, which a large `max_size` would attempt.
-        assert!(
-            is_none(&Parser::parse(&mut buf, false, 1024)),
-            "the largest legal 64-bit length must be incomplete, not rejected"
-        );
-        // The header must stay buffered while the payload is awaited.
+        let (_, _, _, length, _) = Parser::parse_metadata(&buf, false).unwrap().unwrap();
+        assert_eq!(length, U64_PAYLOAD_MAX as usize);
+
+        // The length is valid, but exceeds the configured limit.
+        assert!(matches!(
+            Parser::parse(&mut buf, false, 1024),
+            Err(ProtocolError::Overflow)
+        ));
         assert_eq!(buf.len(), 10);
     }
 
@@ -443,9 +455,7 @@ mod tests {
         assert_eq!(buf.len(), 14);
     }
 
-    // `u32::MAX` fits a 32-bit `usize` and its most significant bit is clear, so neither the
-    // most-significant-bit check nor the conversion rejects it and only the `checked_add` guard in
-    // `parse` can.
+    // Allow the full payload length so that adding the header triggers the overflow.
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn test_parse_rejects_length_that_overflows_frame_len() {
@@ -453,7 +463,7 @@ mod tests {
         buf.extend_from_slice(&(u32::MAX as u64).to_be_bytes());
 
         assert!(matches!(
-            Parser::parse(&mut buf, false, 1024),
+            Parser::parse(&mut buf, false, usize::MAX),
             Err(ProtocolError::Overflow)
         ));
     }
@@ -682,5 +692,21 @@ mod tests {
             matches!(result, Err(ProtocolError::Overflow)),
             "a declared length above i64::MAX must be rejected outright"
         );
+    }
+
+    // An over-limit frame must fail from its header, before any payload arrives.
+    #[test]
+    fn test_parse_rejects_oversized_frame_before_payload() {
+        // FIN + binary, masked, 64-bit length of 256.
+        let mut buf = BytesMut::from(&[0x82, 0xff, 0, 0, 0, 0, 0, 0, 0x01, 0x00][..]);
+        // Mask key.
+        buf.extend_from_slice(&[0, 0, 0, 0]);
+
+        assert_eq!(buf.len(), 14);
+        assert!(matches!(
+            Parser::parse(&mut buf, true, 255),
+            Err(ProtocolError::Overflow)
+        ));
+        assert_eq!(buf.len(), 14, "the header must not be consumed on error");
     }
 }
