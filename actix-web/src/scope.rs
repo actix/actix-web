@@ -421,8 +421,8 @@ where
                 .1
                 .into_iter()
                 .map(|(mut rdef, srv, guards, nested)| {
-                    rmap.add(&mut rdef, nested);
-                    (rdef, srv, RefCell::new(guards))
+                    let index = rmap.add_with_index(&mut rdef, nested);
+                    (rdef, index, srv, RefCell::new(guards))
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice()
@@ -464,6 +464,7 @@ pub struct ScopeFactory {
     services: Rc<
         [(
             ResourceDef,
+            usize,
             BoxedHttpServiceFactory,
             RefCell<Option<Guards>>,
         )],
@@ -484,14 +485,15 @@ impl ServiceFactory<ServiceRequest> for ScopeFactory {
         let default_fut = self.default.new_service(());
 
         // construct all services factory future with it's resource def and guards.
-        let factory_fut = join_all(self.services.iter().map(|(path, factory, guards)| {
+        let factory_fut = join_all(self.services.iter().map(|(path, index, factory, guards)| {
             let path = path.clone();
+            let index = *index;
             let guards = guards.borrow_mut().take().unwrap_or_default();
             let factory_fut = factory.new_service(());
             async move {
                 factory_fut
                     .await
-                    .map(move |service| (path, guards, service))
+                    .map(move |service| (path, guards, (service, index)))
             }
         }));
 
@@ -516,7 +518,7 @@ impl ServiceFactory<ServiceRequest> for ScopeFactory {
 }
 
 pub struct ScopeService {
-    router: Router<BoxedHttpService, Vec<Box<dyn Guard>>>,
+    router: Router<(BoxedHttpService, usize), Vec<Box<dyn Guard>>>,
     default: BoxedHttpService,
 }
 
@@ -533,12 +535,12 @@ impl Service<ServiceRequest> for ScopeService {
             guards.iter().all(|guard| guard.check(&guard_ctx))
         });
 
-        if let Some((srv, info)) = res {
-            req.push_resource_id(info.0);
+        if let Some(((srv, index), _)) = res {
+            req.push_resource_index(*index);
 
             let matched = req
                 .resource_map()
-                .is_resource_path_match(req.resource_id_path());
+                .is_resource_path_match(req.resource_index_path());
 
             req.mark_resource_path(matched);
 

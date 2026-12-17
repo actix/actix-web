@@ -74,8 +74,19 @@ impl ResourceMap {
     /// To add a non-prefix pattern, `nested` must be `None`.
     /// To add external resource, supply a pattern without a leading `/`.
     /// The root pattern of `nested`, if present, should match `pattern`.
+    /// The resource ID saturates at `u16::MAX` for larger sibling sets.
     pub fn add(&mut self, pattern: &mut ResourceDef, nested: Option<Rc<ResourceMap>>) {
-        pattern.set_id(self.nodes.as_ref().unwrap().len() as u16);
+        self.add_with_index(pattern, nested);
+    }
+
+    // Keep the full index for request metadata even when the public ID cannot represent it.
+    pub(crate) fn add_with_index(
+        &mut self,
+        pattern: &mut ResourceDef,
+        nested: Option<Rc<ResourceMap>>,
+    ) -> usize {
+        let index = self.nodes.as_ref().unwrap().len();
+        pattern.set_id(u16::try_from(index).unwrap_or(u16::MAX));
 
         if let Some(new_node) = nested {
             debug_assert_eq!(
@@ -107,6 +118,8 @@ impl ResourceMap {
                 self.nodes.as_mut().unwrap().push(new_node);
             }
         }
+
+        index
     }
 
     pub(crate) fn finish(self: &Rc<Self>) {
@@ -240,18 +253,18 @@ impl ResourceMap {
         )
     }
 
-    pub(crate) fn is_resource_path_match(&self, resource_path: &[u16]) -> bool {
+    pub(crate) fn is_resource_path_match(&self, resource_path: &[usize]) -> bool {
         self.find_node_by_resource_path(resource_path)
             .is_some_and(|node| node.nodes.is_none())
     }
 
-    pub(crate) fn match_name_by_resource_path(&self, resource_path: &[u16]) -> Option<&str> {
+    pub(crate) fn match_name_by_resource_path(&self, resource_path: &[usize]) -> Option<&str> {
         self.find_node_by_resource_path(resource_path)?
             .pattern
             .name()
     }
 
-    pub(crate) fn match_pattern_by_resource_path(&self, resource_path: &[u16]) -> Option<String> {
+    pub(crate) fn match_pattern_by_resource_path(&self, resource_path: &[usize]) -> Option<String> {
         self.find_node_by_resource_path(resource_path)?
             .root_rmap_fn(String::with_capacity(AVG_PATH_LEN), |mut acc, node| {
                 let pattern = node.pattern.pattern()?;
@@ -264,11 +277,11 @@ impl ResourceMap {
         self._find_matching_node(path).flatten()
     }
 
-    fn find_node_by_resource_path(&self, resource_path: &[u16]) -> Option<&ResourceMap> {
+    fn find_node_by_resource_path(&self, resource_path: &[usize]) -> Option<&ResourceMap> {
         let mut node = self;
 
-        for id in resource_path {
-            node = node.nodes.as_ref()?.get(*id as usize)?;
+        for &index in resource_path {
+            node = node.nodes.as_ref()?.get(index)?;
         }
 
         Some(node)

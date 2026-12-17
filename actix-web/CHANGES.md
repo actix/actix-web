@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Count response sizes of 4 GiB or more correctly in `Logger` on 32-bit targets.
+- Return the correct `HttpRequest::match_name()` and `match_pattern()` for more than 65,536 sibling resources.
+
 ## 4.24.1
 
 - The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)

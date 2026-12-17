@@ -109,8 +109,8 @@ where
             services: services
                 .into_iter()
                 .map(|(mut rdef, srv, guards, nested)| {
-                    rmap.add(&mut rdef, nested);
-                    (rdef, srv, RefCell::new(guards))
+                    let index = rmap.add_with_index(&mut rdef, nested);
+                    (rdef, index, srv, RefCell::new(guards))
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice()
@@ -283,6 +283,7 @@ pub struct AppRoutingFactory {
     services: Rc<
         [(
             ResourceDef,
+            usize,
             BoxedHttpServiceFactory,
             RefCell<Option<Vec<Box<dyn Guard>>>>,
         )],
@@ -300,14 +301,15 @@ impl ServiceFactory<ServiceRequest> for AppRoutingFactory {
 
     fn new_service(&self, _: ()) -> Self::Future {
         // construct all services factory future with its resource def and guards.
-        let factory_fut = join_all(self.services.iter().map(|(path, factory, guards)| {
+        let factory_fut = join_all(self.services.iter().map(|(path, index, factory, guards)| {
             let path = path.clone();
+            let index = *index;
             let guards = guards.borrow_mut().take().unwrap_or_default();
             let factory_fut = factory.new_service(());
             async move {
                 factory_fut
                     .await
-                    .map(move |service| (path, guards, service))
+                    .map(move |service| (path, guards, (service, index)))
             }
         }));
 
@@ -336,7 +338,7 @@ impl ServiceFactory<ServiceRequest> for AppRoutingFactory {
 
 /// The Actix Web router default entry point.
 pub struct AppRouting {
-    router: Router<BoxedHttpService, Vec<Box<dyn Guard>>>,
+    router: Router<(BoxedHttpService, usize), Vec<Box<dyn Guard>>>,
     default: BoxedHttpService,
 }
 
@@ -353,12 +355,12 @@ impl Service<ServiceRequest> for AppRouting {
             guards.iter().all(|guard| guard.check(&guard_ctx))
         });
 
-        if let Some((srv, info)) = res {
-            req.push_resource_id(info.0);
+        if let Some(((srv, index), _)) = res {
+            req.push_resource_index(*index);
 
             let matched = req
                 .resource_map()
-                .is_resource_path_match(req.resource_id_path());
+                .is_resource_path_match(req.resource_index_path());
 
             req.mark_resource_path(matched);
 
@@ -406,6 +408,25 @@ mod tests {
         test::{init_service, TestRequest},
         web, App, HttpResponse,
     };
+
+    #[tokio::test(flavor = "local")]
+    async fn matched_resource_index_exceeds_u16() {
+        let mut app = App::new();
+        for _ in 0..=u16::MAX {
+            app = app.service(web::resource("/other").name("other"));
+        }
+
+        let app =
+            init_service(app.service(web::resource("/last").name("last").to(HttpResponse::Ok)))
+                .await;
+        let res = app
+            .call(TestRequest::with_uri("/last").to_request())
+            .await
+            .unwrap();
+
+        assert_eq!(res.request().match_name(), Some("last"));
+        assert_eq!(res.request().match_pattern().as_deref(), Some("/last"));
+    }
 
     struct DropData(Arc<AtomicBool>);
 

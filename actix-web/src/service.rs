@@ -436,8 +436,8 @@ impl ServiceRequest {
     }
 
     #[inline]
-    pub(crate) fn push_resource_id(&mut self, id: u16) {
-        self.req.push_resource_id(id);
+    pub(crate) fn push_resource_index(&mut self, index: usize) {
+        self.req.push_resource_index(index);
     }
 
     #[inline]
@@ -446,7 +446,7 @@ impl ServiceRequest {
     }
 
     #[inline]
-    pub(crate) fn resource_id_path(&self) -> &[u16] {
+    pub(crate) fn resource_index_path(&self) -> &[usize] {
         self.req.resource_path()
     }
 

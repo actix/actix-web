@@ -1,5 +1,5 @@
 use std::{
-    fmt,
+    cmp, fmt,
     future::Future,
     net::IpAddr,
     pin::Pin,
@@ -21,6 +21,7 @@ use actix_tls::connect::{
 use futures_core::{future::LocalBoxFuture, ready};
 use http::Uri;
 use pin_project_lite::pin_project;
+use tokio::sync::Semaphore;
 
 use super::{
     config::ConnectorConfig,
@@ -365,15 +366,16 @@ where
 
     /// Set total number of simultaneous connections per type of scheme.
     ///
-    /// If limit is 0, the connector has no limit.
+    /// A limit of 0 or a value above [`Semaphore::MAX_PERMITS`] uses the maximum
+    /// number of permits supported by the platform.
     ///
     /// The default limit size is 100.
     pub fn limit(mut self, limit: usize) -> Self {
-        if limit == 0 {
-            self.config.limit = u32::MAX as usize;
+        self.config.limit = if limit == 0 {
+            Semaphore::MAX_PERMITS
         } else {
-            self.config.limit = limit;
-        }
+            cmp::min(limit, Semaphore::MAX_PERMITS)
+        };
 
         self
     }
@@ -1113,6 +1115,14 @@ mod resolver {
                 })
                 .clone()
         })
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "local")]
+async fn connector_accepts_unlimited_and_large_limits() {
+    for limit in [0, usize::MAX] {
+        let _connector = Connector::new().limit(limit).finish();
     }
 }
 

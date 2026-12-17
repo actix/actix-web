@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
+
 ## 0.5.9
 
 - Add `Path::skip_bytes(usize)` method.

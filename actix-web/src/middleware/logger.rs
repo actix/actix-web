@@ -555,7 +555,7 @@ pin_project! {
         #[pin]
         body: B,
         format: Option<Format>,
-        size: usize,
+        size: u64,
         time: OffsetDateTime,
         log_target: Cow<'static, str>,
         log_level: Level
@@ -597,7 +597,7 @@ impl<B: MessageBody> MessageBody for StreamLog<B> {
 
         match ready!(this.body.poll_next(cx)) {
             Some(Ok(chunk)) => {
-                *this.size += chunk.len();
+                *this.size = this.size.saturating_add(chunk.len() as u64);
                 Poll::Ready(Some(Ok(chunk)))
             }
             Some(Err(err)) => Poll::Ready(Some(Err(err))),
@@ -755,7 +755,7 @@ impl FormatText {
     fn render(
         &self,
         fmt: &mut fmt::Formatter<'_>,
-        size: usize,
+        size: u64,
         entry_time: OffsetDateTime,
     ) -> Result<(), fmt::Error> {
         match self {
@@ -977,6 +977,31 @@ mod tests {
             ))
             .to_srv_request();
         let _res = srv.call(req).await;
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn logger_counts_four_gibibytes_without_buffering() {
+        let srv = |req: ServiceRequest| {
+            let chunk = Bytes::from(vec![0; 1 << 20]);
+            let stream =
+                futures_util::stream::iter((0..4096).map(move |_| Ok::<_, Error>(chunk.clone())));
+            ready(Ok(req.into_response(HttpResponse::Ok().streaming(stream))))
+        };
+        let srv = Logger::new("%b")
+            .new_transform(srv.into_service())
+            .await
+            .unwrap();
+        let res = srv
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+
+        while let Some(chunk) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
+            chunk.unwrap();
+        }
+
+        assert_eq!(body.size, 1_u64 << 32);
     }
 
     #[tokio::test(flavor = "local")]
