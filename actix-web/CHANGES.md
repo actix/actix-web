@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 4.24.1
+
+- The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
+
 ## 4.24.0
 
 - Add `Logger::log_level_fn()` method to customize access-log levels from response status.
