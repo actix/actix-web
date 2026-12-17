@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` as soon as the frame header is parsed, instead of buffering the payload until the whole frame has arrived. The remaining payload bytes of a rejected frame are skipped as they arrive. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
-- Pause WebSocket dispatcher reads when the write buffer is full or 16 replies are outstanding.
-- Fix a panic when decoding HTTP/1 requests and responses with oversized header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
-- Honor nonzero `Content-Length` for HTTP/1 requests and responses with `Upgrade: websocket`. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
+## 3.23.1
+
+- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` immediately, without buffering excess payload. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Pause WebSocket dispatcher reads when the write buffer is full or too many replies are outstanding. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Prevent panic when decoding HTTP/1 requests and responses with huge header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+- Honor nonzero `Content-Length` for HTTP/1 requests and responses with a rogue `Upgrade: websocket` header. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
 
 ## 3.23.0
 
