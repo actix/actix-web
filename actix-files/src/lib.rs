@@ -1224,6 +1224,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_slash_directory_keeps_query() {
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", ".")
+                    .show_files_listing()
+                    .redirect_to_slash_directory(),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/tests?x=1&y=two").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).unwrap(),
+            "/tests/?x=1&y=two"
+        );
+
+        // an empty query string is still a query string
+        let req = TestRequest::with_uri("/tests?").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/?");
+
+        // no query, no `?`
+        let req = TestRequest::with_uri("/tests").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_bad_directory() {
         let service = Files::new("/", "./missing").new_service(()).await.unwrap();
 
