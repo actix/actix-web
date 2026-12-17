@@ -230,7 +230,10 @@ pub(crate) trait MessageType: Sized {
             Ok(PayloadLength::Payload(PayloadType::Payload(
                 PayloadDecoder::chunked(),
             )))
-        } else if has_upgrade_websocket {
+        } else if has_upgrade_websocket
+            && ka == Some(ConnectionType::Upgrade)
+            && content_length.unwrap_or(0) == 0
+        {
             Ok(PayloadLength::UpgradeWebSocket)
         } else if let Some(len) = content_length {
             // Content-Length
@@ -1185,6 +1188,35 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_websocket_without_connection_does_not_shadow_content_length() {
+        let mut buf = BytesMut::from(
+            "POST /test HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             upgrade: websocket\r\n\
+             content-length: 5\r\n\
+             \r\n\
+             helloNEXT",
+        );
+
+        let mut reader = MessageDecoder::<Request>::default();
+        let (req, pl) = reader.decode(&mut buf).unwrap().unwrap();
+
+        assert!(!req.upgrade());
+
+        let mut pl = match pl {
+            PayloadType::Payload(pl) => pl,
+            other => panic!("expected fixed-length request payload, got {other:?}"),
+        };
+
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap(),
+            PayloadItem::Chunk(Bytes::from_static(b"hello"))
+        );
+        assert_eq!(pl.decode(&mut buf).unwrap().unwrap(), PayloadItem::Eof);
+        assert_eq!(&buf[..], b"NEXT");
+    }
+
+    #[test]
     fn test_http_request_upgrade_h2c() {
         let mut buf = BytesMut::from(
             "GET /test HTTP/1.1\r\n\
@@ -1242,6 +1274,34 @@ mod tests {
 
         let chunk = pl.decode(&mut buf).unwrap().unwrap();
         assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"test data")));
+    }
+
+    #[test]
+    fn upgrade_websocket_does_not_shadow_response_content_length() {
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 200 OK\r\n\
+             upgrade: websocket\r\n\
+             content-length: 5\r\n\
+             \r\n\
+             helloNEXT",
+        );
+
+        let mut reader = MessageDecoder::<ResponseHead>::default();
+        let (res, pl) = reader.decode(&mut buf).unwrap().unwrap();
+
+        assert_eq!(res.status, StatusCode::OK);
+
+        let mut pl = match pl {
+            PayloadType::Payload(pl) => pl,
+            other => panic!("expected fixed-length response payload, got {other:?}"),
+        };
+
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap(),
+            PayloadItem::Chunk(Bytes::from_static(b"hello"))
+        );
+        assert_eq!(pl.decode(&mut buf).unwrap().unwrap(), PayloadItem::Eof);
+        assert_eq!(&buf[..], b"NEXT");
     }
 
     #[test]

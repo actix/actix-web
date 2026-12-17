@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fix a panic when decoding HTTP/1 requests and responses with oversized header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+- Honor nonzero `Content-Length` for HTTP/1 requests and responses with `Upgrade: websocket`. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
 
 ## 3.23.0
 
