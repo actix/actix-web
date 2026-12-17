@@ -11,7 +11,10 @@ use std::{
 
 #[cfg(feature = "__tls")]
 use actix_http::TlsAcceptorConfig;
-use actix_http::{body::MessageBody, Extensions, HttpService, KeepAlive, Request, Response};
+use actix_http::{
+    body::{BoxBody, MessageBody},
+    Extensions, HttpService, HttpServiceBuilder, KeepAlive, Request, Response,
+};
 use actix_server::{GracefulShutdownSignal, Server, ServerBuilder};
 use actix_service::{
     map_config, IntoServiceFactory, Service, ServiceFactory, ServiceFactoryExt as _,
@@ -36,8 +39,38 @@ struct Config {
     h1_write_buffer_size: Option<usize>,
     h2_initial_window_size: Option<u32>,
     h2_initial_connection_window_size: Option<u32>,
+    h2_max_header_list_size: Option<u32>,
+    h2_max_concurrent_streams: Option<u32>,
     #[allow(dead_code)] // only dead when no TLS features are enabled
     tls_handshake_timeout: Option<Duration>,
+}
+
+impl Config {
+    fn apply_h2_settings<T, S>(&self, mut svc: HttpServiceBuilder<T, S>) -> HttpServiceBuilder<T, S>
+    where
+        S: ServiceFactory<Request, Config = ()>,
+        S::Error: Into<Response<BoxBody>> + 'static,
+        S::InitError: fmt::Debug,
+        <S::Service as Service<Request>>::Future: 'static,
+    {
+        if let Some(size) = self.h2_initial_window_size {
+            svc = svc.h2_initial_window_size(size);
+        }
+
+        if let Some(size) = self.h2_initial_connection_window_size {
+            svc = svc.h2_initial_connection_window_size(size);
+        }
+
+        if let Some(size) = self.h2_max_header_list_size {
+            svc = svc.h2_max_header_list_size(size);
+        }
+
+        if let Some(max) = self.h2_max_concurrent_streams {
+            svc = svc.h2_max_concurrent_streams(max);
+        }
+
+        svc
+    }
 }
 
 /// An HTTP Server.
@@ -133,6 +166,8 @@ where
                 h1_write_buffer_size: None,
                 h2_initial_window_size: None,
                 h2_initial_connection_window_size: None,
+                h2_max_header_list_size: None,
+                h2_max_concurrent_streams: None,
                 tls_handshake_timeout: None,
             })),
             backlog: 1024,
@@ -340,6 +375,33 @@ where
             .lock()
             .unwrap()
             .h2_initial_connection_window_size = Some(size);
+        self
+    }
+
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_HEADER_LIST_SIZE` and rejects larger
+    /// header lists. Each field counts as the uncompressed length of its name and value plus
+    /// 32 bytes of overhead. See [RFC 9113 §6.5.2].
+    ///
+    /// By default, the server uses the `h2` crate's limit.
+    ///
+    /// [RFC 9113 §6.5.2]: https://www.rfc-editor.org/info/rfc9113#section-6.5.2
+    #[cfg(feature = "http2")]
+    pub fn h2_max_header_list_size(self, size: u32) -> Self {
+        self.config.lock().unwrap().h2_max_header_list_size = Some(size);
+        self
+    }
+
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_CONCURRENT_STREAMS` and rejects
+    /// new streams that would exceed it.
+    ///
+    /// By default, the server does not limit the number of concurrent streams.
+    #[cfg(feature = "http2")]
+    pub fn h2_max_concurrent_streams(self, max: u32) -> Self {
+        self.config.lock().unwrap().h2_max_concurrent_streams = Some(max);
         self
     }
 
@@ -708,13 +770,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = cfg.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = cfg.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = cfg.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc =
@@ -784,13 +840,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = cfg.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = cfg.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = cfg.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc =
@@ -884,13 +934,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = c.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = c.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc = svc
@@ -957,13 +1001,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = c.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = c.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc = svc
@@ -1046,13 +1084,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = c.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = c.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc = svc
@@ -1135,13 +1167,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = c.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = c.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc = svc
@@ -1225,13 +1251,7 @@ where
                         svc = svc.h1_write_buffer_size(size);
                     }
 
-                    if let Some(val) = c.h2_initial_window_size {
-                        svc = svc.h2_initial_window_size(val);
-                    }
-
-                    if let Some(val) = c.h2_initial_connection_window_size {
-                        svc = svc.h2_initial_connection_window_size(val);
-                    }
+                    svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
                         svc = svc

@@ -13,10 +13,7 @@ use std::{
 };
 
 use actix_web::{
-    rt::{
-        net::TcpStream,
-        time::{sleep, timeout},
-    },
+    rt::{net::TcpStream, time::sleep},
     web, App, HttpRequest, HttpResponse, HttpServer,
 };
 use bytes::Bytes;
@@ -25,6 +22,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::{oneshot, Notify},
 };
+use tokio_util::future::FutureExt as _;
 
 // Read the response head while retaining direct ownership of the connection.
 async fn read_http1_response_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
@@ -270,32 +268,32 @@ async fn graceful_shutdown_closes_idle_http1_connection_after_in_flight_request(
 
     // The idle connection must close while the active request remains blocked.
     let mut buf = [0];
-    let idle_connection_closed =
-        timeout(Duration::from_millis(500), idle_connection.read(&mut buf)).await;
+    let idle_connection_closed = idle_connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
     // Allow the current request, but not its queued successor, to finish during shutdown.
     finish_request.notify_one();
 
-    let response = timeout(
-        Duration::from_millis(500),
-        read_http1_response_head(&mut in_flight_connection),
-    )
-    .await
-    .expect("In-flight request did not finish during graceful shutdown")
-    .unwrap();
+    let response = read_http1_response_head(&mut in_flight_connection)
+        .timeout(Duration::from_millis(500))
+        .await
+        .expect("In-flight request did not finish during graceful shutdown")
+        .unwrap();
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
     // The active connection must close instead of returning to keep-alive after its response.
-    let in_flight_connection_closed = timeout(
-        Duration::from_millis(500),
-        in_flight_connection.read(&mut buf),
-    )
-    .await;
+    let in_flight_connection_closed = in_flight_connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
     // Do not leave the server waiting on client sockets when an EOF assertion fails.
     drop((idle_connection, in_flight_connection));
 
-    timeout(Duration::from_secs(2), shutdown_task)
+    shutdown_task
+        .timeout(Duration::from_secs(2))
         .await
         .expect("Server did not stop after its connections closed")
         .unwrap();
@@ -348,9 +346,13 @@ async fn shutdown_signal_closes_idle_http1_connection() {
     shutdown_tx.send(()).unwrap();
 
     let mut buf = [0];
-    let connection_closed = timeout(Duration::from_millis(500), connection.read(&mut buf)).await;
+    let connection_closed = connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
-    timeout(Duration::from_secs(2), server_task)
+    server_task
+        .timeout(Duration::from_secs(2))
         .await
         .expect("Server did not stop after the shutdown signal")
         .unwrap()
@@ -567,6 +569,13 @@ async fn test_tcp_nodelay_default() {
 #[cfg(feature = "http2")]
 #[tokio::test(flavor = "local")]
 async fn test_plaintext_protocol_selection() {
+    use std::collections::HashMap;
+
+    use bytes::Buf as _;
+
+    const SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 0x03;
+    const SETTINGS_MAX_HEADER_LIST_SIZE: u16 = 0x06;
+
     for (disable, explicit, expect_h2) in [
         (false, false, true),
         (true, false, false),
@@ -577,6 +586,8 @@ async fn test_plaintext_protocol_selection() {
         let mut server =
             HttpServer::new(|| App::new().route("/", web::get().to(|| async { "hello" })))
                 .workers(1)
+                .h2_max_header_list_size(16 * 1024)
+                .h2_max_concurrent_streams(42)
                 .disable_signals();
 
         if disable {
@@ -608,7 +619,9 @@ async fn test_plaintext_protocol_selection() {
             .await
             .unwrap();
         let mut head = [0; 9];
-        timeout(Duration::from_secs(2), stream.read_exact(&mut head))
+        stream
+            .read_exact(&mut head)
+            .timeout(Duration::from_secs(2))
             .await
             .unwrap()
             .unwrap();
@@ -617,6 +630,25 @@ async fn test_plaintext_protocol_selection() {
             // The first server frame must be SETTINGS on stream zero.
             assert_eq!(head[3], 4);
             assert_eq!(&head[5..], &[0; 4]);
+
+            let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let mut payload = vec![0; len as usize];
+            stream
+                .read_exact(&mut payload)
+                .timeout(Duration::from_secs(2))
+                .await
+                .unwrap()
+                .unwrap();
+
+            let mut payload = payload.as_slice();
+            let mut settings = HashMap::new();
+
+            while payload.has_remaining() {
+                settings.insert(payload.get_u16(), payload.get_u32());
+            }
+
+            assert_eq!(settings[&SETTINGS_MAX_HEADER_LIST_SIZE], 16 * 1024);
+            assert_eq!(settings[&SETTINGS_MAX_CONCURRENT_STREAMS], 42);
         } else {
             assert_eq!(&head, b"HTTP/1.1 ");
         }
