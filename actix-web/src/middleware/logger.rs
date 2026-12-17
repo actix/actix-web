@@ -946,7 +946,7 @@ impl fmt::Display for FormatDisplay<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::future::ready;
+    use std::future::{poll_fn, ready};
 
     use actix_service::IntoService;
     use futures_util::stream;
@@ -998,7 +998,7 @@ mod tests {
             .unwrap();
         let mut body = res.into_body();
 
-        while let Some(chunk) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
+        while let Some(chunk) = poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
             chunk.unwrap();
         }
 
