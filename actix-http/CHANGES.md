@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- Reject HTTP/1 chunked size lines over 4 KiB, excessive framing overhead, or more than 16 KiB of trailers. [GHSA-whjw-r68g-gpmf](https://github.com/actix/actix-web/security/advisories/GHSA-whjw-r68g-gpmf)
-- Add `h2_max_header_list_size()` and `h2_max_concurrent_streams()` to `ServiceConfig`, `ServiceConfigBuilder`, and `HttpServiceBuilder`.
+## 3.23.2
+
+- Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::{h2_max_header_list_size, h2_max_concurrent_streams()` methods.
 - Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
-- Keep HTTP/1 payload backpressure accurate when queued chunks total more than `usize::MAX` bytes.
-- Reduce the HTTP date cache's idle CPU usage.
+- Reject HTTP/1 chunked size lines over 4 KiB, excessive framing overhead, or more than 16 KiB of trailers. [GHSA-whjw-r68g-gpmf](https://github.com/actix/actix-web/security/advisories/GHSA-whjw-r68g-gpmf)
+- Reduce the HTTP date cache idle CPU usage.
 
 ## 3.23.1
 
