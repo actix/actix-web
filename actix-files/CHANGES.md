@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Include `Allow: GET, HEAD` header on default `405 Method Not Allowed` responses from `Files`.
 - Keep the query string when `Files` redirects a directory request to its trailing-slash form.
 - Fix `Files` returning 500 instead of 404 for overly long paths and paths that use a file as a directory.
 
