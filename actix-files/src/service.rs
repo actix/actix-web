@@ -298,7 +298,10 @@ impl Service<ServiceRequest> for FilesService {
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
                     {
-                        let redirect_to = format!("{}/", req.path());
+                        let redirect_to = match req.uri().query() {
+                            Some(query) => format!("{}/?{query}", req.path()),
+                            None => format!("{}/", req.path()),
+                        };
 
                         let response = if this.with_permanent_redirect {
                             HttpResponse::PermanentRedirect()

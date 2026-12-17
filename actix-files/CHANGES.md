@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the query string when `Files` redirects a directory request to its trailing-slash form.
 - Fix `Files` returning 500 instead of 404 for overly long paths and paths that use a file as a directory.
 
 ## 0.7.8
