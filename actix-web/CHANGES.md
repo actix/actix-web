@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+## 4.24.0
+
+- Add `Logger::log_level_fn()` method to customize access-log levels from response status.
+- Add `Logger::error_log_level_fn()` method to customize response-error levels from response status.
 - The `Range` and `ContentRange` typed headers now reject byte positions and complete lengths with a leading `+`.
-- Add `Logger::log_level_fn` and `Logger::error_log_level_fn` methods to select access-log and response-error log levels from the response status code.
-- Match `CacheDirective` names case-insensitively when parsing. Directives such as `No-Store` and `Max-Age=60` were parsed as extensions.
+- Parse `CacheDirective` names case-insensitively.
 
 ## 4.23.1
 
