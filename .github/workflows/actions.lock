@@ -28,6 +28,10 @@ workflows:
         - 'actions/upload-code-coverage@v1.4.4'
         - 'taiki-e/install-action@v2.90.17'
         - 'useblacksmith/checkout@v1.8.3'
+    '.github/workflows/fuzz.yml':
+        - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
+        - 'taiki-e/install-action@v2.90.17'
+        - 'useblacksmith/checkout@v1.8.3'
     '.github/workflows/labeler.yml':
         - 'actions/labeler@v7.0.0'
         - 'useblacksmith/checkout@v1.8.3'
