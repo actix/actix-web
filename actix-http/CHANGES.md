@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
+
 ## 3.23.2
 
 - Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::{h2_max_header_list_size, h2_max_concurrent_streams()` methods.
