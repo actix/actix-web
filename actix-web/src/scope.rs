@@ -26,9 +26,24 @@ type Guards = Vec<Box<dyn Guard>>;
 
 /// A collection of [`Route`]s, [`Resource`]s, or other services that share a common path prefix.
 ///
-/// The `Scope`'s path can contain [dynamic segments]. The dynamic segments can be extracted from
-/// requests using the [`Path`](crate::web::Path) extractor or
-/// with [`HttpRequest::match_info()`](crate::HttpRequest::match_info).
+/// The path prefix can contain [dynamic segments]. Use the [`Path`](crate::web::Path) extractor or
+/// [`HttpRequest::match_info()`](crate::HttpRequest::match_info) to access their values.
+///
+/// # Route Matching
+/// At each routing level, Actix Web checks services in registration order and selects the first
+/// match. A scope matches when its path prefix and all its [guards](Self::guard) match the request.
+///
+/// Once Actix Web selects a scope, routing continues only within that scope. If no nested service
+/// matches, Actix Web calls the scope's [default service](Self::default_service). It does not try
+/// later services at the parent level.
+///
+/// For example, suppose you register the scope `/camera` before the scope `/{device}`. A request to
+/// `/camera/connected` selects `/camera` even if only `/{device}` defines `/connected`. If you
+/// register the full paths directly on the app, the same request can match `/{device}/connected`.
+///
+/// To split route registration across modules without adding a routing level, use
+/// [`App::configure()`](crate::App::configure) for app-level services or [`Scope::configure()`]
+/// for services within the same scope.
 ///
 /// # Avoid Trailing Slashes
 /// Avoid using trailing slashes in the scope prefix (e.g., `web::scope("/scope/")`). It will almost
@@ -41,16 +56,15 @@ type Guards = Vec<Box<dyn Guard>>;
 ///
 /// let app = App::new().service(
 ///     web::scope("/{project_id}")
-///         .service(web::resource("/path1").to(|| async { "OK" }))
-///         .service(web::resource("/path2").route(web::get().to(|| HttpResponse::Ok())))
-///         .service(web::resource("/path3").route(web::head().to(HttpResponse::MethodNotAllowed)))
+///         .route("/path1", web::to(HttpResponse::Ok))
+///         .route("/path2", web::get().to(HttpResponse::Ok))
+///         .route("/path3", web::head().to(HttpResponse::Ok))
 /// );
 /// ```
 ///
-/// In the above example three routes get registered:
-/// - /{project_id}/path1 - responds to all HTTP methods
-/// - /{project_id}/path2 - responds to `GET` requests
-/// - /{project_id}/path3 - responds to `HEAD` requests
+/// - `/{project_id}/path1` responds to all HTTP methods.
+/// - `/{project_id}/path2` responds to `GET` requests.
+/// - `/{project_id}/path3` responds to `HEAD` requests.
 ///
 /// [pat]: crate::dev::ResourceDef#prefix-resources
 /// [dynamic segments]: crate::dev::ResourceDef#dynamic-segments
