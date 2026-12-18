@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Panic in `Files::new` if any serving path is empty to prevent serving files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
+## 0.7.10
+
+- Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
 
 ## 0.7.9
 
