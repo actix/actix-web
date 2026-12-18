@@ -27,7 +27,6 @@ pub struct ClientBuilder<S = (), M = ()> {
     max_http_version: Option<http::Version>,
     stream_window_size: Option<u32>,
     conn_window_size: Option<u32>,
-    fundamental_headers: bool,
     default_headers: HeaderMap,
     timeout: Option<Duration>,
     body_idle_timeout: Option<Duration>,
@@ -57,7 +56,6 @@ impl ClientBuilder {
             max_http_version: None,
             stream_window_size: None,
             conn_window_size: None,
-            fundamental_headers: true,
             default_headers: HeaderMap::new(),
             timeout: Some(Duration::from_secs(5)),
             body_idle_timeout: None,
@@ -86,7 +84,6 @@ where
     {
         ClientBuilder {
             middleware: self.middleware,
-            fundamental_headers: self.fundamental_headers,
             default_headers: self.default_headers,
             timeout: self.timeout,
             body_idle_timeout: self.body_idle_timeout,
@@ -187,11 +184,13 @@ where
         self
     }
 
-    /// Do not add fundamental default request headers.
+    /// Returns the builder unchanged.
     ///
-    /// By default `Date` and `User-Agent` headers are set.
-    pub fn no_default_headers(mut self) -> Self {
-        self.fundamental_headers = false;
+    /// `awc` does not set `User-Agent` by default. Use [`Self::add_default_header`] to set it.
+    /// This method does not disable the `Date` header added by the HTTP/1 encoder.
+    #[doc(hidden)]
+    #[deprecated(note = "This method has no effect. Remove the call.")]
+    pub fn no_default_headers(self) -> Self {
         self
     }
 
@@ -264,7 +263,6 @@ where
     {
         ClientBuilder {
             middleware: NestTransform::new(self.middleware, mw),
-            fundamental_headers: self.fundamental_headers,
             max_http_version: self.max_http_version,
             stream_window_size: self.stream_window_size,
             conn_window_size: self.conn_window_size,
@@ -334,6 +332,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(deprecated, reason = "test the deprecated method")]
+    fn no_default_headers_has_no_effect() {
+        let req = Client::new().get("/");
+        assert!(!req.headers().contains_key(header::USER_AGENT));
+
+        let client = ClientBuilder::new()
+            .add_default_header((header::USER_AGENT, "my-app"))
+            .no_default_headers()
+            .finish();
+
+        let req = client.get("/");
+        assert_eq!(req.headers().get(header::USER_AGENT).unwrap(), "my-app");
+    }
 
     #[test]
     fn client_basic_auth() {
