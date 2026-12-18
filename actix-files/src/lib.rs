@@ -1273,6 +1273,20 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
+    #[test]
+    #[should_panic(
+        expected = r#"Use "." only if you intend to serve the current working directory"#
+    )]
+    fn test_static_files_empty_root() {
+        Files::new("/", "");
+    }
+
+    #[test]
+    #[should_panic(expected = "Files::new received an empty path in `serve_from`")]
+    fn test_static_files_empty_root_in_collection() {
+        Files::new("/", [PathBuf::from("."), PathBuf::new()]);
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_static_files_path_miss_file_as_parent() {
         assert_static_files_path_miss("/Cargo.toml/child").await;

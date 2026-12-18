@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Panic in `Files::new` if any serving path is empty to prevent serving files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
+
 ## 0.7.9
 
 - Include `Allow: GET, HEAD` header on the `Files` service default 405 Method Not Allowed.
