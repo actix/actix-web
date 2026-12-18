@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generate method guards in declaration order for reproducible builds with `#[route]`.
+
 ## 4.7.0
 
 - Add `logger!` macro to validate `Logger` format strings at compile time.
