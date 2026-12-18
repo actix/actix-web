@@ -233,6 +233,19 @@ impl AppService {
 ///
 /// [`HttpServer`](crate::HttpServer) supplies these settings automatically. If you serve an
 /// [`App`](crate::App) with a custom server, create a separate configuration for each listener.
+///
+/// # Security
+///
+/// These settings describe the server's configuration. They do not enable TLS or enforce
+/// transport security.
+///
+/// Incorrect settings can cause generated URLs to use an insecure scheme or an unintended host.
+///
+/// The configured scheme and host are fallbacks. Request headers and the request URI can take
+/// precedence over these settings. See [`ConnectionInfo`](crate::dev::ConnectionInfo) for details.
+///
+/// When generating security-sensitive URLs, such as password reset links, use a trusted origin
+/// or validate the generated URL against one.
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -302,7 +315,7 @@ impl AppConfig {
         &self.host
     }
 
-    /// Returns true if connection is secure (i.e., running over `https:`).
+    /// Returns whether the application is configured to use HTTPS.
     #[must_use]
     pub fn secure(&self) -> bool {
         self.secure
