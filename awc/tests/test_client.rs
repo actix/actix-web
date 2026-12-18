@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     future::ready,
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -199,7 +199,7 @@ async fn response_timeout() {
         .await
         .unwrap();
     match res {
-        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
         _ => panic!("Response error type is not matched"),
     }
 
@@ -212,7 +212,7 @@ async fn response_timeout() {
         .body()
         .await;
     match res {
-        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
         _ => panic!("Response error type is not matched"),
     }
 
@@ -226,14 +226,14 @@ async fn response_timeout() {
         .await;
     match res {
         Err(JsonPayloadError::Payload(PayloadError::Io(e))) => {
-            assert_eq!(e.kind(), std::io::ErrorKind::TimedOut)
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut)
         }
         _ => panic!("Response error type is not matched"),
     }
 }
 
 #[tokio::test(flavor = "local")]
-async fn body_idle_timeout() {
+async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
     use futures_util::StreamExt as _;
 
     let srv = actix_test::start(|| {
@@ -256,7 +256,7 @@ async fn body_idle_timeout() {
 
     assert!(matches!(
         chunk,
-        Some(Err(PayloadError::Io(err))) if err.kind() == std::io::ErrorKind::TimedOut
+        Some(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
     ));
     assert!(res.next().await.is_none());
 }

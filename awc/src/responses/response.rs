@@ -268,7 +268,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{future::Future, task::Waker};
+    use std::{future::Future, io, task::Waker};
 
     use futures_util::StreamExt as _;
     use static_assertions::assert_impl_all;
@@ -282,7 +282,7 @@ mod tests {
     assert_impl_all!(ClientResponse<AnyBody>: Unpin);
 
     #[tokio::test(start_paused = true)]
-    async fn body_idle_timeout_excludes_time_between_reads() {
+    async fn body_idle_timeout_excludes_consumer_processing_time() {
         let (mut tx, payload) = actix_http::h1::Payload::create(false);
         let mut res: ClientResponse = TestResponse::default()
             .finish()
@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn body_idle_timeout_does_not_extend_body_deadline() {
+    async fn body_idle_timeout_does_not_extend_the_total_body_deadline() {
         let mut res = TestResponse::default()
             .set_payload("ready")
             .finish()
@@ -318,12 +318,12 @@ mod tests {
 
         assert!(matches!(
             res.body().await,
-            Err(PayloadError::Io(err)) if err.kind() == std::io::ErrorKind::TimedOut
+            Err(PayloadError::Io(err)) if err.kind() == io::ErrorKind::TimedOut
         ));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn json_body_idle_timeout() {
+    async fn json_body_idle_timeout_fires_before_the_longer_body_deadline() {
         let (_tx, payload) = actix_http::h1::Payload::create(false);
         let mut res: ClientResponse =
             TestResponse::with_header(("content-type", "application/json"))
@@ -338,12 +338,12 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(JsonPayloadError::Payload(PayloadError::Io(err))) if err.kind() == std::io::ErrorKind::TimedOut
+            Err(JsonPayloadError::Payload(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
         ));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn body_idle_timeout_resets_on_progress() {
+    async fn body_idle_timeout_resets_on_new_data_but_not_on_pending_polls() {
         let (mut tx, payload) = actix_http::h1::Payload::create(false);
         let mut res: ClientResponse = TestResponse::default()
             .finish()
@@ -364,7 +364,7 @@ mod tests {
         advance(Duration::from_secs(3)).await;
         assert!(matches!(
             body.poll(&mut cx),
-            Poll::Ready(Err(PayloadError::Io(err))) if err.kind() == std::io::ErrorKind::TimedOut
+            Poll::Ready(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
         ));
     }
 }
