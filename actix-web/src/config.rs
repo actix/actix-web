@@ -229,7 +229,24 @@ impl AppService {
     }
 }
 
-/// Application connection config.
+/// Connection settings for an application.
+///
+/// [`HttpServer`](crate::HttpServer) supplies these settings automatically. If you serve an
+/// [`App`](crate::App) with a custom server, create a separate configuration for each listener.
+///
+/// # Security
+///
+/// These settings describe the server's configuration. They do not enable TLS or enforce
+/// transport security.
+///
+/// Incorrect settings can cause generated URLs to use an insecure scheme or an unintended host.
+///
+/// The configured scheme and host are fallbacks. Request headers and the request URI can take
+/// precedence over these settings. See [`ConnectionInfo`](crate::dev::ConnectionInfo) for details.
+///
+/// When generating security-sensitive URLs, such as password reset links, use a trusted origin
+/// or validate the generated URL against one.
+#[must_use]
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     secure: bool,
@@ -238,33 +255,75 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub(crate) fn new(secure: bool, host: String, addr: SocketAddr) -> Self {
+    /// Creates a configuration for a plain HTTP listener bound to `local_addr`.
+    ///
+    /// The host defaults to the listener's IP address and port. Use [`with_host()`](Self::with_host())
+    /// to supply a different host and [`with_secure()`](Self::with_secure()) for a TLS listener.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_web::dev::AppConfig;
+    ///
+    /// let local_addr = "127.0.0.1:8443".parse().unwrap();
+    /// let config = AppConfig::new(local_addr);
+    ///
+    /// assert_eq!(config.local_addr(), local_addr);
+    /// assert_eq!(config.host(), "127.0.0.1:8443");
+    /// assert!(!config.secure());
+    ///
+    /// let config = config.with_secure(true).with_host("example.com");
+    ///
+    /// assert!(config.secure());
+    /// assert_eq!(config.host(), "example.com");
+    /// ```
+    pub fn new(local_addr: SocketAddr) -> Self {
+        Self::from_parts(false, local_addr.to_string(), local_addr)
+    }
+
+    /// Sets whether the listener uses TLS.
+    ///
+    /// This setting determines the fallback URL scheme when the request supplies none.
+    /// Configure TLS separately on the server.
+    pub fn with_secure(mut self, secure: bool) -> Self {
+        self.secure = secure;
+        self
+    }
+
+    /// Sets the fallback host for URL generation.
+    ///
+    /// Supply a hostname with an optional port, without a scheme or path.
+    /// See [`ConnectionInfo::host()`](crate::dev::ConnectionInfo::host()) for the order of precedence.
+    pub fn with_host(mut self, host: impl Into<String>) -> Self {
+        self.host = host.into();
+        self
+    }
+
+    pub(crate) fn from_parts(secure: bool, host: String, addr: SocketAddr) -> Self {
         AppConfig { secure, host, addr }
     }
 
     /// Needed in actix-test crate. Semver exempt.
     #[doc(hidden)]
+    #[deprecated(note = "Use `AppConfig::new(addr).with_secure(secure).with_host(host)` instead.")]
     pub fn __priv_test_new(secure: bool, host: String, addr: SocketAddr) -> Self {
-        AppConfig::new(secure, host, addr)
+        Self::from_parts(secure, host, addr)
     }
 
-    /// Server host name.
-    ///
-    /// Host name is used by application router as a hostname for URL generation.
-    /// Check [ConnectionInfo](super::dev::ConnectionInfo::host())
-    /// documentation for more information.
-    ///
-    /// By default host name is set to a "localhost" value.
+    /// Returns the fallback host for URL generation.
+    #[must_use]
     pub fn host(&self) -> &str {
         &self.host
     }
 
-    /// Returns true if connection is secure (i.e., running over `https:`).
+    /// Returns whether the application is configured to use HTTPS.
+    #[must_use]
     pub fn secure(&self) -> bool {
         self.secure
     }
 
-    /// Returns the socket address of the local half of this TCP connection.
+    /// Returns the listener's local socket address.
+    #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
@@ -276,18 +335,9 @@ impl AppConfig {
 }
 
 impl Default for AppConfig {
-    /// Returns the default AppConfig.
-    /// Note: The included socket address is "127.0.0.1".
-    ///
-    /// 127.0.0.1: non-routable meta address that denotes an unknown, invalid or non-applicable target.
-    /// If you need a service only accessed by itself, use a loopback address.
-    /// A loopback address for IPv4 is any loopback address that begins with "127".
-    /// Loopback addresses should be only used to test your application locally.
-    /// The default configuration provides a loopback address.
-    ///
-    /// 0.0.0.0: if configured to use this special address, the application will listen to any IP address configured on the machine.
+    /// Defaults to plain HTTP with host `localhost:8080` and local address `127.0.0.1:8080`.
     fn default() -> Self {
-        AppConfig::new(
+        Self::from_parts(
             false,
             "localhost:8080".to_owned(),
             "127.0.0.1:8080".parse().unwrap(),

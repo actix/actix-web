@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
+- Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
+- Mark `dev::AppConfig` and its getters as `#[must_use]`.
+
 ## 4.24.2
 
 - Add `HttpServer::{h2_max_header_list_size, h2_max_concurrent_streams}()` methods to limit HTTP/2 request header size and concurrent streams per connection.

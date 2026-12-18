@@ -14,10 +14,13 @@ use std::{
     time::Duration,
 };
 
+use actix_service::{IntoServiceFactory as _, ServiceFactory as _};
 #[cfg(any(feature = "openssl", feature = "http2"))]
 use actix_web::http::Version;
 use actix_web::{
+    dev::AppConfig,
     rt::{net::TcpStream, time::sleep},
+    test::{call_service, TestRequest},
     web, App, HttpRequest, HttpResponse, HttpServer,
 };
 use bytes::Bytes;
@@ -39,6 +42,30 @@ async fn read_http1_response_head(stream: &mut TcpStream) -> io::Result<Vec<u8>>
             return Ok(response);
         }
     }
+}
+
+#[tokio::test(flavor = "local")]
+async fn custom_server_url_generation() {
+    let local_addr = "127.0.0.1:8443".parse().unwrap();
+    let config = AppConfig::new(local_addr)
+        .with_secure(true)
+        .with_host("example.com");
+
+    let app = App::new()
+        .service(web::resource("/").name("home").to(HttpResponse::Ok))
+        .into_factory()
+        .new_service(config)
+        .await
+        .unwrap();
+
+    let res = call_service(&app, TestRequest::get().to_request()).await;
+    let req = res.request();
+
+    assert_eq!(req.app_config().local_addr(), local_addr);
+    assert_eq!(
+        req.url_for_static("home").unwrap().as_str(),
+        "https://example.com/"
+    );
 }
 
 #[tokio::test(flavor = "local")]
