@@ -112,25 +112,21 @@ pub(crate) fn get_content_type_and_disposition(
         _ => DispositionType::Attachment,
     };
 
-    // replace special characters in filenames which could occur on some filesystems
-    let mut escaped_len = filename.len();
-    for byte in filename.bytes() {
-        if matches!(byte, b'\n' | b'\x0B' | b'\x0C' | b'\r') {
-            escaped_len += 2;
-        }
-    }
+    // replace control characters in filenames which could occur on some filesystems; a header
+    // value cannot hold them, except for a horizontal tab
+    let is_escaped = |ch: char| ch.is_ascii_control() && ch != '\t';
+    let escaped_len = filename.len() + 2 * filename.chars().filter(|&ch| is_escaped(ch)).count();
 
     let filename_s = if escaped_len == filename.len() {
         filename.to_string()
     } else {
         let mut escaped = String::with_capacity(escaped_len);
         for ch in filename.chars() {
-            match ch {
-                '\n' => escaped.push_str("%0A"),   // \n line break
-                '\x0B' => escaped.push_str("%0B"), // \v vertical tab
-                '\x0C' => escaped.push_str("%0C"), // \f form feed
-                '\r' => escaped.push_str("%0D"),   // \r carriage return
-                ch => escaped.push(ch),
+            if is_escaped(ch) {
+                // control characters are ASCII, so the byte is the character
+                escaped.push_str(&format!("%{:02X}", ch as u8));
+            } else {
+                escaped.push(ch);
             }
         }
         escaped
@@ -774,6 +770,23 @@ mod tests {
         assert_eq!(
             cd.to_string(),
             "inline; filename=\"test%0A%0B%0C%0Dnewline.text\"",
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn control_characters_in_the_filename_do_not_fail_the_response() {
+        let file = NamedFile::from_file(
+            tempfile::tempfile().unwrap(),
+            "a\x01b\x08c\x1Fd\x7Fe\tf.txt",
+        )
+        .unwrap();
+
+        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "inline; filename=\"a%01b%08c%1Fd%7Fe\tf.txt\"",
         );
     }
 
