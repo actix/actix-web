@@ -70,7 +70,7 @@ where
     /// Change max size of payload. Default limit is 2 MiB.
     pub fn limit(mut self, limit: usize) -> Self {
         if let Some(ref mut fut) = self.body {
-            fut.limit = limit;
+            fut.set_limit(limit);
         }
 
         self
@@ -93,7 +93,7 @@ where
 
         if let Some(len) = this.length.take() {
             let body = Option::as_ref(&this.body).unwrap();
-            if len > body.limit {
+            if body.exceeds_limit(len) {
                 return Poll::Ready(Err(JsonPayloadError::Payload(PayloadError::Overflow)));
             }
         }

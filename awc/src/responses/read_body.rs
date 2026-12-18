@@ -19,7 +19,7 @@ pin_project! {
         timeout: ResponseTimeout,
         idle_timeout: IdleTimeout,
         buf: BytesMut,
-        pub(crate) limit: usize,
+        limit: usize,
     }
 }
 
@@ -32,6 +32,14 @@ impl<S> ReadBody<S> {
             buf: BytesMut::new(),
             limit: DEFAULT_BODY_LIMIT,
         }
+    }
+
+    pub(super) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
+    pub(super) fn exceeds_limit(&self, len: usize) -> bool {
+        len > self.limit
     }
 }
 
