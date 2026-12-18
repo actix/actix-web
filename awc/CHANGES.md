@@ -2,12 +2,15 @@
 
 ## Unreleased
 
-- Fix `Connector::limit(0)` on 32-bit targets. Explicit limits above `Semaphore::MAX_PERMITS` now panic when set.
-- Keep the extra headers of a `FrozenClientRequest`, including the `Content-Type` set by `send_json()` and `send_form()`, when following a redirect.
-- Remove `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` when a redirect changes the method to `GET`, and `Expect` when the redirected request has no body.
-- Remove an explicit `Host` header when a redirect goes to another origin.
-- Return cross-origin redirect responses without following them when `ClientRequest::address()` is set. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
-- Reuse pooled connections only when the URI authority and the optional server address both match. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+## 3.11.3
+
+- Retain the extra headers of a `FrozenClientRequest` set by `send_json()` and `send_form()`, when following a redirect.
+- Remove any explicit `Host` headers when redirected to another origin.
+- Remove the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` headers (and `Expect` when the redirected request has no body) when a redirect changes the method to `GET`.
+- Cross-origin redirect responses are no longer followed when `ClientRequest::address()` is set. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Add the optional `ClientRequest::address()` to the connection pool key. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Passing huge limits above to `Connector::limit()` now panics.
+- Fix bahavior of `Connector::limit(0)` on 32-bit targets.
 
 ## 3.11.2
 
