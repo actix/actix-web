@@ -127,3 +127,27 @@ async fn custom_renderer_keeps_two_argument_callback() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(test::read_body(res).await, "custom");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "local")]
+async fn listing_filter_receives_non_utf8_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let allowed = OsStr::from_bytes(b"allowed-\xff");
+    let blocked = OsStr::from_bytes(b"blocked-\xfe");
+    fs::write(root.path().join(allowed), "").unwrap();
+    fs::write(root.path().join(blocked), "").unwrap();
+
+    let files = Files::new("/", root.path())
+        .path_filter(move |path, _| path.as_os_str().is_empty() || path == Path::new(allowed))
+        .show_files_listing();
+
+    let app = test::init_service(App::new().service(files)).await;
+    let req = TestRequest::with_uri("/").to_request();
+    let body = test::call_and_read_body(&app, req).await;
+    let html = std::str::from_utf8(&body).unwrap();
+
+    assert!(html.contains("allowed-"));
+    assert!(!html.contains("blocked-"));
+}

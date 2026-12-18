@@ -352,13 +352,15 @@ impl Files {
     /// You can safely join this path with the `serve_from` path to get the real path.
     /// However, the real path may not exist since the filter is called before checking path existence.
     ///
-    /// When a path doesn't pass the filter, [`Files::default_handler`] is called if set, otherwise,
-    /// `404 Not Found` is returned.
+    /// If the filter rejects a request path, the service calls [`Files::default_handler()`] if set.
+    /// Otherwise, it returns `404 Not Found`.
     ///
-    /// Default directory listings created by [`Files::show_files_listing`] also omit entries that
-    /// do not pass the filter. Each entry's path is relative to the serving root, and the request
-    /// head is that of the directory listing request. Custom renderers set with
-    /// [`Files::files_listing_renderer`] remain responsible for filtering their own listings.
+    /// The default listing from [`Files::show_files_listing()`] also applies the filter to each
+    /// visible entry. It passes the path relative to the serving root and the request head for the
+    /// listing. Entry paths can contain non-UTF-8 names. If your filter requires UTF-8, return
+    /// `false` when [`Path::to_str()`] returns `None`. The listing omits rejected entries.
+    ///
+    /// Custom renderers set with [`Files::files_listing_renderer()`] must filter their own entries.
     ///
     /// # Examples
     /// ```

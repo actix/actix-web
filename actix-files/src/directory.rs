@@ -98,16 +98,19 @@ pub(crate) fn directory_listing(
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
             let entry = entry.unwrap();
+            let entry_path = entry.path();
+
             if let Some(filter) = path_filter {
-                let entry_path = entry.path();
                 let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
                     continue;
                 };
+
                 if !filter(relative_path, req.head()) {
                     continue;
                 }
             }
-            let p = match entry.path().strip_prefix(&dir.path) {
+
+            let p = match entry_path.strip_prefix(&dir.path) {
                 Ok(p) if cfg!(windows) => base.join(p).to_string_lossy().replace('\\', "/"),
                 Ok(p) => base.join(p).to_string_lossy().into_owned(),
                 Err(_) => continue,
