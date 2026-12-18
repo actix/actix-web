@@ -160,6 +160,7 @@ where
     ///
     /// `awc` does not set `User-Agent` by default. Use [`Self::add_default_header`] to set it.
     /// This method does not disable the `Date` header added by the HTTP/1 encoder.
+    #[doc(hidden)]
     #[deprecated(note = "This method has no effect. Remove the call.")]
     pub fn no_default_headers(self) -> Self {
         self
