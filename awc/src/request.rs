@@ -278,11 +278,13 @@ impl ClientRequest {
         self
     }
 
-    /// Sets the timeout for this request, overriding the client timeout.
+    /// Sets the time limit for receiving the response headers.
     ///
-    /// The timeout limits how long the client waits for a response.
+    /// This setting overrides [`ClientBuilder::timeout()`](crate::ClientBuilder::timeout()),
+    /// which defaults to 5 seconds.
     ///
-    /// The default is 5 seconds.
+    /// [`ClientResponse::body_idle_timeout()`](crate::ClientResponse::body_idle_timeout())
+    /// limits the waits for response body data.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

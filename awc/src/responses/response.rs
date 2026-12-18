@@ -16,7 +16,7 @@ use futures_core::Stream;
 use pin_project_lite::pin_project;
 use serde::de::DeserializeOwned;
 
-use super::{JsonBody, ResponseBody, ResponseTimeout};
+use super::{IdleTimeout, JsonBody, ResponseBody, ResponseTimeout};
 #[cfg(feature = "cookies")]
 use crate::cookie::{Cookie, ParseError as CookieParseError};
 
@@ -27,6 +27,7 @@ pin_project! {
         #[pin]
         pub(crate) payload: Payload<S>,
         pub(crate) timeout: ResponseTimeout,
+        pub(super) idle_timeout: IdleTimeout,
         pub(crate) extensions: RefCell<Extensions>,
 
     }
@@ -39,6 +40,7 @@ impl<S> ClientResponse<S> {
             head,
             payload,
             timeout: ResponseTimeout::default(),
+            idle_timeout: IdleTimeout::default(),
             extensions: RefCell::new(Extensions::new()),
         }
     }
@@ -79,16 +81,29 @@ impl<S> ClientResponse<S> {
             payload,
             head: self.head,
             timeout: self.timeout,
+            idle_timeout: self.idle_timeout,
             extensions: self.extensions,
         }
     }
 
-    /// Set a timeout duration for [`ClientResponse`](self::ClientResponse).
+    /// Limits how long a read can wait for response body data.
     ///
-    /// This duration covers the duration of processing the response body stream
-    /// and would end it as timeout error when deadline met.
+    /// This setting overrides
+    /// [`ClientBuilder::body_idle_timeout()`](crate::ClientBuilder::body_idle_timeout()).
+    /// The timer starts when a read is pending and stops when a chunk arrives.
+    /// It also applies to [`Self::body()`] and [`Self::json()`].
     ///
-    /// Disabled by default.
+    /// If the timer expires, the stream returns an [I/O error](PayloadError::Io) with
+    /// [`ErrorKind::TimedOut`](std::io::ErrorKind::TimedOut) and ends.
+    /// [`Self::timeout()`] limits the total time to read the body.
+    pub fn body_idle_timeout(mut self, dur: Duration) -> Self {
+        self.idle_timeout = IdleTimeout::new(dur);
+        self
+    }
+
+    /// Sets a deadline for reading the entire response body, starting now.
+    ///
+    /// This deadline is independent of [`Self::body_idle_timeout()`]. Both are disabled by default.
     pub fn timeout(self, dur: Duration) -> Self {
         let timeout = match self.timeout {
             ResponseTimeout::Disabled(Some(mut timeout))
@@ -106,6 +121,7 @@ impl<S> ClientResponse<S> {
             payload: self.payload,
             head: self.head,
             timeout,
+            idle_timeout: self.idle_timeout,
             extensions: self.extensions,
         }
     }
@@ -246,18 +262,109 @@ where
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.project();
         this.timeout.poll_timeout(cx)?;
-        this.payload.poll_next(cx)
+        this.idle_timeout.poll_next(this.payload, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{future::Future, io, task::Waker};
+
+    use futures_util::StreamExt as _;
     use static_assertions::assert_impl_all;
+    use tokio::time::{advance, timeout};
 
     use super::*;
-    use crate::any_body::AnyBody;
+    use crate::{any_body::AnyBody, error::JsonPayloadError, test::TestResponse};
 
     assert_impl_all!(ClientResponse: Unpin);
     assert_impl_all!(ClientResponse<()>: Unpin);
     assert_impl_all!(ClientResponse<AnyBody>: Unpin);
+
+    #[tokio::test(start_paused = true)]
+    async fn body_idle_timeout_excludes_consumer_processing_time() {
+        let (mut tx, payload) = actix_http::h1::Payload::create(false);
+        let mut res: ClientResponse = TestResponse::default()
+            .finish()
+            .map_body(|_, _| Payload::from(payload))
+            .body_idle_timeout(Duration::from_secs(5));
+
+        advance(Duration::from_secs(10)).await;
+
+        for _ in 0..2 {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(Pin::new(&mut res).poll_next(&mut cx).is_pending());
+
+            advance(Duration::from_secs(3)).await;
+            tx.feed_data(Bytes::from_static(b"a"));
+            assert_eq!(res.next().await.unwrap().unwrap(), "a");
+
+            advance(Duration::from_secs(10)).await;
+        }
+
+        tx.feed_eof();
+        assert!(res.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_idle_timeout_does_not_extend_the_total_body_deadline() {
+        let mut res = TestResponse::default()
+            .set_payload("ready")
+            .finish()
+            .timeout(Duration::from_secs(1))
+            .body_idle_timeout(Duration::from_secs(5));
+
+        advance(Duration::from_secs(2)).await;
+
+        assert!(matches!(
+            res.body().await,
+            Err(PayloadError::Io(err)) if err.kind() == io::ErrorKind::TimedOut
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn json_body_idle_timeout_fires_before_the_longer_body_deadline() {
+        let (_tx, payload) = actix_http::h1::Payload::create(false);
+        let mut res: ClientResponse =
+            TestResponse::with_header(("content-type", "application/json"))
+                .finish()
+                .map_body(|_, _| Payload::from(payload))
+                .body_idle_timeout(Duration::from_secs(1))
+                .timeout(Duration::from_secs(10));
+
+        let result = timeout(Duration::from_secs(2), res.json::<serde_json::Value>())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            result,
+            Err(JsonPayloadError::Payload(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_idle_timeout_resets_on_new_data_but_not_on_pending_polls() {
+        let (mut tx, payload) = actix_http::h1::Payload::create(false);
+        let mut res: ClientResponse = TestResponse::default()
+            .finish()
+            .map_body(|_, _| Payload::from(payload))
+            .body_idle_timeout(Duration::from_secs(5));
+
+        let mut body = std::pin::pin!(res.body());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(body.as_mut().poll(&mut cx).is_pending());
+
+        advance(Duration::from_secs(3)).await;
+        tx.feed_data(Bytes::from_static(b"a"));
+        assert!(body.as_mut().poll(&mut cx).is_pending());
+
+        advance(Duration::from_secs(3)).await;
+        assert!(body.as_mut().poll(&mut cx).is_pending());
+
+        advance(Duration::from_secs(3)).await;
+        assert!(matches!(
+            body.poll(&mut cx),
+            Poll::Ready(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
+        ));
+    }
 }
