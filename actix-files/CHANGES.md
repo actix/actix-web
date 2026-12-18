@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Avoid overflow when generating an ETag for a file with the minimum signed Unix timestamp.
-- Include `Allow: GET, HEAD` header on default `405 Method Not Allowed` responses from `Files`.
-- Keep the query string when `Files` redirects a directory request to its trailing-slash form.
-- Fix `Files` returning 500 instead of 404 for overly long paths and paths that use a file as a directory.
+## 0.7.9
+
+- Include `Allow: GET, HEAD` header on the `Files` service default 405 Method Not Allowed.
+- Include the original query string in the `Files` service trailing-slash redirects.
+- Respond with 404 when the `Files` service receives extremely long paths and paths that try to traverse through a file path like a directory.
+- Prevent overflow for impossibly old files when generating an `ETag`.
 
 ## 0.7.8
 
