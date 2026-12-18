@@ -3,6 +3,8 @@
 name: Fuzz
 
 on:
+  pull_request:
+    types: [synchronize]
   push:
     branches: [main]
 
