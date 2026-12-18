@@ -233,6 +233,7 @@ impl AppService {
 ///
 /// [`HttpServer`](crate::HttpServer) supplies these settings automatically. If you serve an
 /// [`App`](crate::App) with a custom server, create a separate configuration for each listener.
+#[must_use]
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     secure: bool,
@@ -271,7 +272,6 @@ impl AppConfig {
     ///
     /// This setting determines the fallback URL scheme when the request supplies none.
     /// Configure TLS separately on the server.
-    #[must_use]
     pub fn with_secure(mut self, secure: bool) -> Self {
         self.secure = secure;
         self
@@ -281,7 +281,6 @@ impl AppConfig {
     ///
     /// Supply a hostname with an optional port, without a scheme or path.
     /// See [`ConnectionInfo::host()`](crate::dev::ConnectionInfo::host()) for the order of precedence.
-    #[must_use]
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = host.into();
         self
@@ -298,16 +297,19 @@ impl AppConfig {
     }
 
     /// Returns the fallback host for URL generation.
+    #[must_use]
     pub fn host(&self) -> &str {
         &self.host
     }
 
     /// Returns true if connection is secure (i.e., running over `https:`).
+    #[must_use]
     pub fn secure(&self) -> bool {
         self.secure
     }
 
     /// Returns the listener's local socket address.
+    #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }

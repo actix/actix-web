@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
+- Mark `dev::AppConfig` and its getters as `#[must_use]`.
 
 ## 4.24.2
 
