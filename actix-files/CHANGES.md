@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Apply `Files::path_filter()` to default directory listings. [#3207]
-- Percent-encode every ASCII control character (except tab) in the `Content-Disposition` filename of a `NamedFile`, so a file name with one no longer fails the response with a 500.
+- Replace ASCII control characters in the `Content-Disposition` filename of a `NamedFile` with `_` and send the original name as `filename*`, so a file name with one no longer fails the response with a 500. Requires the next `actix-web` release for `ContentDisposition::inline()`.
 
 [#3207]: https://github.com/actix/actix-web/issues/3207
 

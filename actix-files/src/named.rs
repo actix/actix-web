@@ -12,10 +12,7 @@ use actix_web::{
         ServiceResponse,
     },
     http::{
-        header::{
-            self, Charset, ContentDisposition, ContentEncoding, DispositionParam, DispositionType,
-            ExtendedValue,
-        },
+        header::{self, ContentDisposition, ContentEncoding, DispositionType},
         Method, StatusCode,
     },
     Error, HttpMessage, HttpRequest, HttpResponse, Responder,
@@ -112,42 +109,9 @@ pub(crate) fn get_content_type_and_disposition(
         _ => DispositionType::Attachment,
     };
 
-    // replace control characters in filenames which could occur on some filesystems; a header
-    // value cannot hold them, except for a horizontal tab
-    let is_escaped = |ch: char| ch.is_ascii_control() && ch != '\t';
-    let escaped_len = filename.len() + 2 * filename.chars().filter(|&ch| is_escaped(ch)).count();
-
-    let filename_s = if escaped_len == filename.len() {
-        filename.to_string()
-    } else {
-        let mut escaped = String::with_capacity(escaped_len);
-        for ch in filename.chars() {
-            if is_escaped(ch) {
-                // control characters are ASCII, so the byte is the character
-                escaped.push_str(&format!("%{:02X}", ch as u8));
-            } else {
-                escaped.push(ch);
-            }
-        }
-        escaped
-    };
-
-    let is_ascii = filename.is_ascii();
-
-    let mut parameters = Vec::with_capacity(if is_ascii { 1 } else { 2 });
-    parameters.push(DispositionParam::Filename(filename_s));
-
-    if !is_ascii {
-        parameters.push(DispositionParam::FilenameExt(ExtendedValue {
-            charset: Charset::Ext(String::from("UTF-8")),
-            language_tag: None,
-            value: filename.into_owned().into_bytes(),
-        }))
-    }
-
-    let cd = ContentDisposition {
-        disposition,
-        parameters,
+    let cd = match disposition {
+        DispositionType::Inline => ContentDisposition::inline(filename),
+        _ => ContentDisposition::attachment(filename),
     };
 
     Ok((ct, cd))
@@ -763,13 +727,14 @@ mod tests {
     }
 
     #[test]
-    fn special_chars_are_escaped_in_content_disposition_filename() {
+    fn special_chars_get_a_fallback_and_an_extended_content_disposition_filename() {
         let (_ct, cd) =
             get_content_type_and_disposition(Path::new("test\n\x0B\x0C\rnewline.text")).unwrap();
 
         assert_eq!(
             cd.to_string(),
-            "inline; filename=\"test%0A%0B%0C%0Dnewline.text\"",
+            "inline; filename=\"test____newline.text\"; \
+             filename*=UTF-8''test%0A%0B%0C%0Dnewline.text",
         );
     }
 
@@ -786,7 +751,8 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(
             res.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-            "inline; filename=\"a%01b%08c%1Fd%7Fe\tf.txt\"",
+            "inline; filename=\"a_b_c_d_e\tf.txt\"; \
+             filename*=UTF-8''a%01b%08c%1Fd%7Fe%09f.txt",
         );
     }
 
