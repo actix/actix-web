@@ -58,7 +58,7 @@ impl IdleTimeout {
         let mut timer = timer.as_mut().project();
 
         if let Poll::Ready(item) = stream.as_mut().poll_next(cx) {
-            // Cancel the wake-up while the caller processes this chunk.
+            // This cancels the pending wake-up before the caller processes the chunk.
             timer.sleep.set(None);
             return Poll::Ready(item);
         }
@@ -69,7 +69,7 @@ impl IdleTimeout {
 
         ready!(timer.sleep.as_pin_mut().unwrap().poll(cx));
 
-        // Release the stalled body and report the timeout only once.
+        // Replacing the stalled body with an empty one prevents repeated timeout errors.
         stream.set(Payload::None);
         Poll::Ready(Some(Err(PayloadError::Io(io::Error::new(
             io::ErrorKind::TimedOut,

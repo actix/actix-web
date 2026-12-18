@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `ClientBuilder::body_idle_timeout()` and `ClientResponse::body_idle_timeout()` to limit how long a read waits for response body data.
+- `ClientBuilder::body_idle_timeout()` and `ClientResponse::body_idle_timeout()` now let callers limit how long a read waits for response body data.
 
 ## 3.11.3
 

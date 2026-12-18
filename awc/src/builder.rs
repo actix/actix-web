@@ -99,9 +99,9 @@ where
         }
     }
 
-    /// Set the time limit for receiving the response headers. The default is 5 seconds.
+    /// Sets the time limit for receiving the response headers. The default is 5 seconds.
     ///
-    /// To limit the wait for response body data, use [`Self::body_idle_timeout`].
+    /// [`Self::body_idle_timeout()`] limits the wait for response body data.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -113,13 +113,14 @@ where
         self
     }
 
-    /// Limit how long a read can wait for response body data.
+    /// Limits how long a read can wait for response body data.
     ///
     /// The timer runs only while a read is pending. Each chunk resets the timeout.
     /// Time spent processing a chunk does not count.
     ///
-    /// Disabled by default. To override this setting for one response, use
-    /// [`ClientResponse::body_idle_timeout`](crate::ClientResponse::body_idle_timeout).
+    /// The idle timeout is disabled by default.
+    /// [`ClientResponse::body_idle_timeout()`](crate::ClientResponse::body_idle_timeout())
+    /// overrides this setting for one response.
     ///
     /// ```no_run
     /// use std::time::Duration;

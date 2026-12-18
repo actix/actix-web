@@ -86,23 +86,24 @@ impl<S> ClientResponse<S> {
         }
     }
 
-    /// Limit how long a read can wait for response body data.
+    /// Limits how long a read can wait for response body data.
     ///
-    /// Overrides [`ClientBuilder::body_idle_timeout`](crate::ClientBuilder::body_idle_timeout).
+    /// This setting overrides
+    /// [`ClientBuilder::body_idle_timeout()`](crate::ClientBuilder::body_idle_timeout()).
     /// The timer starts when a read is pending and stops when a chunk arrives.
-    /// It also applies to [`Self::body`] and [`Self::json`].
+    /// It also applies to [`Self::body()`] and [`Self::json()`].
     ///
     /// If the timer expires, the stream returns an [I/O error](PayloadError::Io) with
-    /// [`ErrorKind::TimedOut`](std::io::ErrorKind::TimedOut) and ends. Use [`Self::timeout`]
-    /// to limit the total time to read the body.
+    /// [`ErrorKind::TimedOut`](std::io::ErrorKind::TimedOut) and ends.
+    /// [`Self::timeout()`] limits the total time to read the body.
     pub fn body_idle_timeout(mut self, dur: Duration) -> Self {
         self.idle_timeout = IdleTimeout::new(dur);
         self
     }
 
-    /// Set a deadline for the entire response body, starting now.
+    /// Sets a deadline for reading the entire response body, starting now.
     ///
-    /// This deadline is independent of [`Self::body_idle_timeout`]. Both are disabled by default.
+    /// This deadline is independent of [`Self::body_idle_timeout()`]. Both are disabled by default.
     pub fn timeout(self, dur: Duration) -> Self {
         let timeout = match self.timeout {
             ResponseTimeout::Disabled(Some(mut timeout))
