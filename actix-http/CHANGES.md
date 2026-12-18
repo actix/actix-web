@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::h1_max_headers()` to limit the number of header fields in an HTTP/1 request.
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
 
 ## 3.23.2

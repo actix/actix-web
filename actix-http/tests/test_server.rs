@@ -1414,6 +1414,46 @@ async fn h2c_auto_peek_timeout() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn h1_max_headers_does_not_affect_http2() {
+    let mut srv = test_server(|| {
+        HttpService::build()
+            .h1_max_headers(1)
+            .h2_max_header_list_size(16 * 1024)
+            .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+            .tcp_auto_h2c()
+    })
+    .await;
+
+    let tcp = TcpStream::connect(srv.addr()).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+    let task = actix_rt::spawn(connection);
+
+    // Both requests exceed the HTTP/1 field count. Only the second exceeds the HTTP/2 byte limit.
+    for (size, expected) in [
+        (1, StatusCode::OK),
+        (16 * 1024, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE),
+    ] {
+        client = client.ready().await.unwrap();
+        let request = http::Request::get("http://localhost/")
+            .header("x-first", "value")
+            .header("x-second", "a".repeat(size))
+            .body(())
+            .unwrap();
+
+        let (response, _) = client.send_request(request, true).unwrap();
+        let response = timeout(Duration::from_secs(5), response)
+            .await
+            .expect("server did not send a response")
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+
+    drop(client);
+    task.abort();
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "local")]
 async fn h2_flow_control_window_sizes() {
     let mut srv = test_server(|| {
         HttpService::build()

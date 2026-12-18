@@ -36,6 +36,7 @@ struct Config {
     client_request_timeout: Duration,
     client_disconnect_timeout: Duration,
     h1_allow_half_closed: bool,
+    h1_max_headers: Option<usize>,
     h1_write_buffer_size: Option<usize>,
     h2_initial_window_size: Option<u32>,
     h2_initial_connection_window_size: Option<u32>,
@@ -46,6 +47,24 @@ struct Config {
 }
 
 impl Config {
+    fn apply_h1_settings<T, S>(&self, mut svc: HttpServiceBuilder<T, S>) -> HttpServiceBuilder<T, S>
+    where
+        S: ServiceFactory<Request, Config = ()>,
+        S::Error: Into<Response<BoxBody>> + 'static,
+        S::InitError: fmt::Debug,
+        <S::Service as Service<Request>>::Future: 'static,
+    {
+        if let Some(max) = self.h1_max_headers {
+            svc = svc.h1_max_headers(max);
+        }
+
+        if let Some(size) = self.h1_write_buffer_size {
+            svc = svc.h1_write_buffer_size(size);
+        }
+
+        svc
+    }
+
     fn apply_h2_settings<T, S>(&self, mut svc: HttpServiceBuilder<T, S>) -> HttpServiceBuilder<T, S>
     where
         S: ServiceFactory<Request, Config = ()>,
@@ -163,6 +182,7 @@ where
                 client_request_timeout: Duration::from_secs(5),
                 client_disconnect_timeout: Duration::from_secs(1),
                 h1_allow_half_closed: true,
+                h1_max_headers: None,
                 h1_write_buffer_size: None,
                 h2_initial_window_size: None,
                 h2_initial_connection_window_size: None,
@@ -329,6 +349,19 @@ where
     /// The default behavior is to allow, i.e. `true`
     pub fn h1_allow_half_closed(self, allow: bool) -> Self {
         self.config.lock().unwrap().h1_allow_half_closed = allow;
+        self
+    }
+
+    /// Sets the maximum number of header fields in an HTTP/1 request.
+    ///
+    /// Each field counts toward the limit, including `Host` and each occurrence of a repeated name.
+    /// The server responds with `431 Request Header Fields Too Large` if the request exceeds the limit.
+    ///
+    /// The default is 96 fields. A limit of 0 allows no header fields.
+    ///
+    /// For HTTP/2, use [`Self::h2_max_header_list_size()`] to limit the header list size in bytes.
+    pub fn h1_max_headers(self, max: usize) -> Self {
+        self.config.lock().unwrap().h1_max_headers = Some(max);
         self
     }
 
@@ -766,10 +799,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = cfg.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = cfg.apply_h1_settings(svc);
                     svc = cfg.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -836,10 +866,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = cfg.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = cfg.apply_h1_settings(svc);
                     svc = cfg.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -930,10 +957,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = c.apply_h1_settings(svc);
                     svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -997,10 +1021,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = c.apply_h1_settings(svc);
                     svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -1080,10 +1101,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = c.apply_h1_settings(svc);
                     svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -1163,10 +1181,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = c.apply_h1_settings(svc);
                     svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -1247,10 +1262,7 @@ where
                         svc = svc.tcp_nodelay(enabled);
                     }
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
-
+                    svc = c.apply_h1_settings(svc);
                     svc = c.apply_h2_settings(svc);
 
                     if let Some(handler) = on_connect_fn.clone() {
@@ -1326,9 +1338,7 @@ where
                         .client_disconnect_timeout(c.client_disconnect_timeout)
                         .h1_allow_half_closed(c.h1_allow_half_closed);
 
-                    if let Some(size) = c.h1_write_buffer_size {
-                        svc = svc.h1_write_buffer_size(size);
-                    }
+                    svc = c.apply_h1_settings(svc);
 
                     svc.finish(map_config(fac, move |_| config.clone()))
                 })
@@ -1384,9 +1394,7 @@ where
                     svc = svc.on_connect_ext(move |io: &_, ext: _| (handler)(io as &dyn Any, ext));
                 }
 
-                if let Some(size) = c.h1_write_buffer_size {
-                    svc = svc.h1_write_buffer_size(size);
-                }
+                svc = c.apply_h1_settings(svc);
 
                 let fac = factory()
                     .into_factory()

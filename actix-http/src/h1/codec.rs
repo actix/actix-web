@@ -59,9 +59,9 @@ impl Codec {
         };
 
         Codec {
+            decoder: decoder::MessageDecoder::new(config.h1_max_headers()),
             config,
             flags,
-            decoder: decoder::MessageDecoder::default(),
             payload: None,
             version: Version::HTTP_11,
             conn_type: ConnectionType::Close,

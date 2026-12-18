@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `HttpServer::h1_max_headers()` to limit the number of header fields in an HTTP/1 request.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
