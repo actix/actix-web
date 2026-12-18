@@ -1,5 +1,6 @@
 use std::{
     future::Future,
+    mem,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -9,21 +10,27 @@ use bytes::{Bytes, BytesMut};
 use futures_core::{ready, Stream};
 use pin_project_lite::pin_project;
 
+use super::{ClientResponse, IdleTimeout, ResponseTimeout, DEFAULT_BODY_LIMIT};
+
 pin_project! {
     pub(crate) struct ReadBody<S> {
         #[pin]
-        pub(crate) stream: Payload<S>,
-        pub(crate) buf: BytesMut,
+        stream: Payload<S>,
+        timeout: ResponseTimeout,
+        idle_timeout: IdleTimeout,
+        buf: BytesMut,
         pub(crate) limit: usize,
     }
 }
 
 impl<S> ReadBody<S> {
-    pub(crate) fn new(stream: Payload<S>, limit: usize) -> Self {
+    pub(crate) fn new(res: &mut ClientResponse<S>) -> Self {
         Self {
-            stream,
+            stream: res.payload.take(),
+            timeout: mem::take(&mut res.timeout),
+            idle_timeout: mem::take(&mut res.idle_timeout),
             buf: BytesMut::new(),
-            limit,
+            limit: DEFAULT_BODY_LIMIT,
         }
     }
 }
@@ -37,7 +44,9 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
 
-        while let Some(chunk) = ready!(this.stream.as_mut().poll_next(cx)?) {
+        this.timeout.poll_timeout(cx)?;
+
+        while let Some(chunk) = ready!(this.idle_timeout.poll_next(this.stream.as_mut(), cx)?) {
             if (this.buf.len() + chunk.len()) > *this.limit {
                 return Poll::Ready(Err(PayloadError::Overflow));
             }

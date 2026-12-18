@@ -1,7 +1,16 @@
-use std::{future::Future, io, pin::Pin, task::Context};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
 
-use actix_http::error::PayloadError;
-use actix_rt::time::Sleep;
+use actix_http::{error::PayloadError, Payload};
+use actix_rt::time::{sleep, Sleep};
+use bytes::Bytes;
+use futures_core::{ready, Stream};
+use pin_project_lite::pin_project;
 
 mod json_body;
 mod read_body;
@@ -14,6 +23,60 @@ pub use self::{json_body::JsonBody, response::ClientResponse};
 
 /// Default body size limit: 2 MiB
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct IdleTimeout(Option<Pin<Box<IdleTimer>>>);
+
+pin_project! {
+    struct IdleTimer {
+        duration: Duration,
+        #[pin]
+        sleep: Option<Sleep>,
+    }
+}
+
+impl IdleTimeout {
+    fn new(duration: Duration) -> Self {
+        Self(Some(Box::pin(IdleTimer {
+            duration,
+            sleep: None,
+        })))
+    }
+
+    fn poll_next<S>(
+        &mut self,
+        mut stream: Pin<&mut Payload<S>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, PayloadError>>>
+    where
+        S: Stream<Item = Result<Bytes, PayloadError>>,
+    {
+        let Some(timer) = &mut self.0 else {
+            return stream.poll_next(cx);
+        };
+
+        let mut timer = timer.as_mut().project();
+
+        if let Poll::Ready(item) = stream.as_mut().poll_next(cx) {
+            // Cancel the wake-up while the caller processes this chunk.
+            timer.sleep.set(None);
+            return Poll::Ready(item);
+        }
+
+        if timer.sleep.is_none() {
+            timer.sleep.set(Some(sleep(*timer.duration)));
+        }
+
+        ready!(timer.sleep.as_pin_mut().unwrap().poll(cx));
+
+        // Release the stalled body and report the timeout only once.
+        stream.set(Payload::None);
+        Poll::Ready(Some(Err(PayloadError::Io(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Response body idle timeout",
+        )))))
+    }
+}
 
 /// Helper enum with reusable sleep passed from `SendClientResponse`.
 ///

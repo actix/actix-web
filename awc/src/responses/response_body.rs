@@ -1,16 +1,15 @@
 use std::{
     future::Future,
-    mem,
     pin::Pin,
     task::{Context, Poll},
 };
 
-use actix_http::{error::PayloadError, header, HttpMessage};
+use actix_http::{error::PayloadError, header};
 use bytes::Bytes;
 use futures_core::Stream;
 use pin_project_lite::pin_project;
 
-use super::{read_body::ReadBody, ResponseTimeout, DEFAULT_BODY_LIMIT};
+use super::read_body::ReadBody;
 use crate::ClientResponse;
 
 pin_project! {
@@ -24,7 +23,6 @@ pin_project! {
         #[pin]
         body: Option<ReadBody<S>>,
         length: Option<usize>,
-        timeout: ResponseTimeout,
         err: Option<PayloadError>,
     }
 }
@@ -51,9 +49,8 @@ where
         };
 
         ResponseBody {
-            body: Some(ReadBody::new(res.take_payload(), DEFAULT_BODY_LIMIT)),
+            body: Some(ReadBody::new(res)),
             length,
-            timeout: mem::take(&mut res.timeout),
             err: None,
         }
     }
@@ -73,7 +70,6 @@ where
         ResponseBody {
             body: None,
             length: None,
-            timeout: ResponseTimeout::default(),
             err: Some(err),
         }
     }
@@ -98,8 +94,6 @@ where
                 return Poll::Ready(Err(PayloadError::Overflow));
             }
         }
-
-        this.timeout.poll_timeout(cx)?;
 
         this.body.as_pin_mut().unwrap().poll(cx)
     }

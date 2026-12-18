@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `ClientBuilder::body_idle_timeout()` and `ClientResponse::idle_timeout()` to limit how long a read waits for response body data.
+
 ## 3.11.3
 
 - Retain the extra headers of a `FrozenClientRequest` set by `send_json()` and `send_form()`, when following a redirect.

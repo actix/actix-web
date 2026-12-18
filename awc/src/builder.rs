@@ -6,7 +6,7 @@ use actix_http::{
     Uri,
 };
 use actix_rt::net::{ActixStream, TcpStream};
-use actix_service::{boxed, Service};
+use actix_service::{boxed, Service, ServiceExt as _};
 use base64::prelude::*;
 
 use crate::{
@@ -30,6 +30,7 @@ pub struct ClientBuilder<S = (), M = ()> {
     fundamental_headers: bool,
     default_headers: HeaderMap,
     timeout: Option<Duration>,
+    body_idle_timeout: Option<Duration>,
     connector: Connector<S>,
     middleware: M,
     local_address: Option<IpAddr>,
@@ -59,6 +60,7 @@ impl ClientBuilder {
             fundamental_headers: true,
             default_headers: HeaderMap::new(),
             timeout: Some(Duration::from_secs(5)),
+            body_idle_timeout: None,
             connector: Connector::new(),
             middleware: (),
             local_address: None,
@@ -87,6 +89,7 @@ where
             fundamental_headers: self.fundamental_headers,
             default_headers: self.default_headers,
             timeout: self.timeout,
+            body_idle_timeout: self.body_idle_timeout,
             local_address: self.local_address,
             connector,
             max_http_version: self.max_http_version,
@@ -96,10 +99,9 @@ where
         }
     }
 
-    /// Set request timeout
+    /// Set the time limit for receiving the response headers. The default is 5 seconds.
     ///
-    /// Request timeout is the total time before a response must be received.
-    /// Default value is 5 seconds.
+    /// To limit the wait for response body data, use [`Self::body_idle_timeout`].
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -108,6 +110,27 @@ where
     /// Disable request timeout.
     pub fn disable_timeout(mut self) -> Self {
         self.timeout = None;
+        self
+    }
+
+    /// Limit how long a read can wait for response body data.
+    ///
+    /// The timer runs only while a read is pending. Each chunk resets the timeout.
+    /// Time spent processing a chunk does not count.
+    ///
+    /// Disabled by default. Use [`ClientResponse::idle_timeout`](crate::ClientResponse::idle_timeout)
+    /// to override this setting for one response.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// let client = awc::Client::builder()
+    ///     .timeout(Duration::from_secs(5))
+    ///     .body_idle_timeout(Duration::from_secs(30))
+    ///     .finish();
+    /// ```
+    pub fn body_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.body_idle_timeout = Some(timeout);
         self
     }
 
@@ -242,6 +265,7 @@ where
             conn_window_size: self.conn_window_size,
             default_headers: self.default_headers,
             timeout: self.timeout,
+            body_idle_timeout: self.body_idle_timeout,
             connector: self.connector,
             local_address: self.local_address,
             max_redirects: self.max_redirects,
@@ -285,7 +309,14 @@ where
         }
 
         let connector = DefaultConnector::new(connector.finish());
-        let connector = boxed::rc_service(self.middleware.new_transform(connector));
+        let connector = self.middleware.new_transform(connector);
+        let connector = match self.body_idle_timeout {
+            Some(dur) => boxed::rc_service(connector.map(move |res| match res {
+                ConnectResponse::Client(res) => ConnectResponse::Client(res.idle_timeout(dur)),
+                tunnel => tunnel,
+            })),
+            None => boxed::rc_service(connector),
+        };
 
         Client(ClientConfig {
             default_headers: Rc::new(self.default_headers),

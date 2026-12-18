@@ -233,6 +233,35 @@ async fn response_timeout() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn body_idle_timeout() {
+    use futures_util::StreamExt as _;
+
+    let srv = actix_test::start(|| {
+        App::new().default_service(web::to(|| async {
+            let first = stream::iter([Ok::<_, Error>(Bytes::from_static(b"a"))]);
+            HttpResponse::Ok().streaming(first.chain(stream::pending()))
+        }))
+    });
+
+    let client = awc::Client::builder()
+        .body_idle_timeout(Duration::from_millis(100))
+        .finish();
+
+    let mut res = client.get(srv.url("/")).send().await.unwrap();
+    assert_eq!(res.next().await.unwrap().unwrap(), "a");
+
+    let chunk = actix_rt::time::timeout(Duration::from_secs(2), res.next())
+        .await
+        .expect("the body idle timeout should wake the reader");
+
+    assert!(matches!(
+        chunk,
+        Some(Err(PayloadError::Io(err))) if err.kind() == std::io::ErrorKind::TimedOut
+    ));
+    assert!(res.next().await.is_none());
+}
+
+#[tokio::test(flavor = "local")]
 async fn connection_reuse() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
