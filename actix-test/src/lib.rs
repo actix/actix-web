@@ -164,6 +164,10 @@ where
                 .disable_signals()
                 .system_exit();
 
+            #[allow(
+                deprecated,
+                reason = "support actix-web versions before AppConfig::new()"
+            )]
             let app_config =
                 move |_| AppConfig::__priv_test_new(tls, local_addr.to_string(), local_addr);
 

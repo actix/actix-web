@@ -305,6 +305,7 @@ impl AppConfig {
 
     /// Needed in actix-test crate. Semver exempt.
     #[doc(hidden)]
+    #[deprecated(note = "Use `AppConfig::new(addr).with_secure(secure).with_host(host)` instead.")]
     pub fn __priv_test_new(secure: bool, host: String, addr: SocketAddr) -> Self {
         Self::from_parts(secure, host, addr)
     }
