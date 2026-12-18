@@ -1,0 +1,42 @@
+# This workflow is managed by gh actions-lock.
+
+name: Fuzz
+
+on:
+  pull_request:
+    types: [opened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check actix-http fuzz targets
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+
+    steps:
+      - uses: useblacksmith/checkout@v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (nightly)
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          toolchain: nightly
+          cache-workspaces: actix-http/fuzz
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2.90.17
+        with:
+          tool: cargo-fuzz
+
+      - name: Check all fuzz targets
+        working-directory: actix-http
+        run: cargo +nightly fuzz check
