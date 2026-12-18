@@ -243,8 +243,8 @@ pub struct AppConfig {
 impl AppConfig {
     /// Creates a configuration for a plain HTTP listener bound to `local_addr`.
     ///
-    /// The host defaults to the listener's IP address and port. Use [`with_host`](Self::with_host)
-    /// to supply a different host and [`with_secure`](Self::with_secure) for a TLS listener.
+    /// The host defaults to the listener's IP address and port. Use [`with_host()`](Self::with_host())
+    /// to supply a different host and [`with_secure()`](Self::with_secure()) for a TLS listener.
     ///
     /// # Examples
     ///
@@ -280,7 +280,7 @@ impl AppConfig {
     /// Sets the fallback host for URL generation.
     ///
     /// Supply a hostname with an optional port, without a scheme or path.
-    /// See [`ConnectionInfo::host`](crate::dev::ConnectionInfo::host) for the order of precedence.
+    /// See [`ConnectionInfo::host()`](crate::dev::ConnectionInfo::host()) for the order of precedence.
     #[must_use]
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = host.into();
