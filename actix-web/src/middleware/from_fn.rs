@@ -59,6 +59,10 @@ use crate::{
 /// consume the body stream**, since handlers will no longer be able to read it again without
 /// putting the body "back" into the request object within your middleware.
 ///
+/// If an extractor fails, the middleware returns `Err(err)` without calling your function. To let
+/// outer middleware process the response, call [`ServiceRequest::extract()`] in your function and
+/// [return an early response](crate::middleware#returning-an-early-response) on failure.
+///
 /// ```
 /// # use std::collections::HashMap;
 /// # use actix_web::{
@@ -226,6 +230,8 @@ pub struct Next<B> {
 
 impl<B> Next<B> {
     /// Equivalent to `Service::call(self, req)`.
+    ///
+    /// [Handler errors](crate::middleware#error-propagation) produce `Ok(res)`.
     pub fn call(&self, req: ServiceRequest) -> <Self as Service<ServiceRequest>>::Future {
         Service::call(self, req)
     }
