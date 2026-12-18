@@ -4,13 +4,14 @@ use std::{
     path::Path,
 };
 
-use actix_files::{Directory, Files};
 use actix_web::{
     dev::{RequestHead, ServiceResponse},
     http::StatusCode,
     test::{self, TestRequest},
     App, HttpResponse,
 };
+
+use crate::{Directory, Files};
 
 #[test]
 fn directory_public_api() {

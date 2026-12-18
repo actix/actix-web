@@ -70,6 +70,8 @@ type PathFilter = dyn Fn(&Path, &RequestHead) -> bool;
 
 #[cfg(test)]
 mod tests {
+    mod listing_filter;
+
     use std::{
         ffi::OsString,
         fmt::Write as _,
