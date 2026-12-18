@@ -572,6 +572,7 @@ impl InnerField {
 #[cfg(test)]
 mod tests {
     use actix_http::h1;
+    use futures_test::assert_stream_pending;
     use futures_util::{stream, FutureExt as _, StreamExt as _};
 
     use super::*;
@@ -680,11 +681,9 @@ mod tests {
             .expect("Multipart should have two fields")
             .expect("Multipart body should be well formatted");
         assert_eq!(field.next().await.unwrap().unwrap(), "one+one+one");
-        let next = field.next().now_or_never();
-        assert!(
-            next.is_none(),
-            "partial boundary marker should not be emitted as field data: {next:?}",
-        );
+
+        // A partial boundary marker must not be emitted as field data.
+        assert_stream_pending!(field);
 
         tx.feed_data(body.slice(boundary_marker_end..));
         assert!(field.next().await.is_none());
@@ -734,7 +733,7 @@ mod tests {
 
             if split {
                 assert_eq!(field.next().await.unwrap().unwrap(), "one");
-                assert!(field.next().now_or_never().is_none());
+                assert_stream_pending!(field);
 
                 // Consume the first chunk before the bare CR can enter the parser buffer.
                 tx.feed_data(body.slice(bare_cr..));

@@ -152,16 +152,31 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::Pin,
-        task::{Context, Poll},
-    };
+    use std::task::Context;
 
     use actix_http::{h1, Request};
     use futures_util::{task::noop_waker_ref, StreamExt as _};
+    use tokio_test::{assert_pending, assert_ready};
 
     use super::*;
     use crate::{error::ReadlinesError, test::TestRequest};
+
+    macro_rules! assert_line {
+        ($stream:expr, $cx:expr, $expected:expr) => {{
+            let line = assert_ready!($stream.poll_next_unpin(&mut $cx)).expect("expected a line");
+            assert_eq!(line.unwrap(), $expected);
+        }};
+    }
+
+    macro_rules! assert_limit_overflow {
+        ($stream:expr, $cx:expr) => {{
+            let item = assert_ready!($stream.poll_next_unpin(&mut $cx)).expect("expected an error");
+            assert!(
+                matches!(item, Err(ReadlinesError::LimitOverflow)),
+                "{item:?}"
+            );
+        }};
+    }
 
     #[tokio::test(flavor = "local")]
     async fn test_readlines() {
@@ -199,16 +214,10 @@ mod tests {
         let mut cx = Context::from_waker(noop_waker_ref());
 
         sender.feed_data(Bytes::from_static(b"AAAAAAAAAA"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Pending
-        ));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
 
         sender.feed_data(Bytes::from_static(b"\n"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)))
-        ));
+        assert_limit_overflow!(stream, cx);
     }
 
     #[test]
@@ -220,16 +229,13 @@ mod tests {
         let mut cx = Context::from_waker(noop_waker_ref());
 
         sender.feed_data(Bytes::from_static(b"abcd"));
-        assert!(stream.poll_next_unpin(&mut cx).is_pending());
+        assert_pending!(stream.poll_next_unpin(&mut cx));
 
         sender.feed_data(Bytes::from_static(b"e"));
-        assert!(matches!(
-            stream.poll_next_unpin(&mut cx),
-            Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)))
-        ));
+        assert_limit_overflow!(stream, cx);
 
         sender.feed_eof();
-        assert!(matches!(stream.poll_next_unpin(&mut cx), Poll::Ready(None)));
+        assert!(assert_ready!(stream.poll_next_unpin(&mut cx)).is_none());
     }
 
     #[test]
@@ -243,16 +249,10 @@ mod tests {
         sender.feed_data(Bytes::from_static(b"one\ntwo\nabcde"));
 
         for expected in ["one\n", "two\n"] {
-            assert!(matches!(
-                stream.poll_next_unpin(&mut cx),
-                Poll::Ready(Some(Ok(line))) if line == expected
-            ));
+            assert_line!(stream, cx, expected);
         }
 
-        assert!(matches!(
-            stream.poll_next_unpin(&mut cx),
-            Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)))
-        ));
+        assert_limit_overflow!(stream, cx);
     }
 
     #[test]
@@ -267,10 +267,7 @@ mod tests {
         sender.feed_data(Bytes::from_static(b"\xa9"));
         sender.feed_eof();
 
-        assert!(matches!(
-            stream.poll_next_unpin(&mut cx),
-            Poll::Ready(Some(Ok(line))) if line == "café"
-        ));
+        assert_line!(stream, cx, "café");
     }
 
     #[test]
@@ -282,15 +279,9 @@ mod tests {
         let mut cx = Context::from_waker(noop_waker_ref());
 
         sender.feed_data(Bytes::from_static(b"hello "));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Pending
-        ));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
 
         sender.feed_data(Bytes::from_static(b"world\nnext"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(Ok(ref line))) if line == "hello world\n"
-        ));
+        assert_line!(stream, cx, "hello world\n");
     }
 }

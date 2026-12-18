@@ -18,6 +18,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::{sleep, timeout},
 };
+use tokio_test::{assert_pending, assert_ready, assert_ready_err, assert_ready_ok};
 
 use super::*;
 use crate::{
@@ -94,20 +95,14 @@ async fn late_request() {
     lazy(|cx| {
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Ready(_) => panic!("First poll should not be ready"),
-            Poll::Pending => {}
-        }
+        assert_pending!(h1.as_mut().poll(cx));
 
         // polls: initial
         assert_eq!(h1.poll_count, 1);
 
         buf.extend_read_buf("GET /abcd HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => panic!("Second poll should not be pending"),
-            Poll::Ready(res) => assert!(res.is_ok()),
-        }
+        assert_ready_ok!(h1.as_mut().poll(cx));
 
         // polls: initial pending => handle req => shutdown
         assert_eq!(h1.poll_count, 3);
@@ -161,10 +156,7 @@ async fn oneshot_connection() {
     lazy(|cx| {
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => panic!("First poll should not be pending"),
-            Poll::Ready(res) => assert!(res.is_ok()),
-        }
+        assert_ready_ok!(h1.as_mut().poll(cx));
 
         // polls: initial => shutdown
         assert_eq!(h1.poll_count, 2);
@@ -222,8 +214,8 @@ async fn keep_alive_timeout() {
     lazy(|cx| {
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        assert!(
-            h1.as_mut().poll(cx).is_pending(),
+        assert_pending!(
+            h1.as_mut().poll(cx),
             "keep-alive should prevent poll from resolving"
         );
 
@@ -257,10 +249,7 @@ async fn keep_alive_timeout() {
     sleep(Duration::from_millis(250)).await;
 
     lazy(|cx| {
-        assert!(
-            h1.as_mut().poll(cx).is_ready(),
-            "keep-alive should have resolved",
-        );
+        assert_ready_ok!(h1.as_mut().poll(cx), "keep-alive should have resolved");
 
         // polls: initial => keep-alive wake-up shutdown
         assert_eq!(h1.poll_count, 2);
@@ -301,8 +290,8 @@ async fn keep_alive_follow_up_req() {
     lazy(|cx| {
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        assert!(
-            h1.as_mut().poll(cx).is_pending(),
+        assert_pending!(
+            h1.as_mut().poll(cx),
             "keep-alive should prevent poll from resolving"
         );
 
@@ -336,9 +325,9 @@ async fn keep_alive_follow_up_req() {
     sleep(Duration::from_millis(100)).await;
 
     lazy(|cx| {
-        assert!(
-            h1.as_mut().poll(cx).is_pending(),
-            "keep-alive should not have resolved dispatcher yet",
+        assert_pending!(
+            h1.as_mut().poll(cx),
+            "keep-alive should not have resolved dispatcher yet"
         );
 
         // polls: initial => manual
@@ -363,9 +352,9 @@ async fn keep_alive_follow_up_req() {
             \r\n\r\n",
         );
 
-        assert!(
-            h1.as_mut().poll(cx).is_ready(),
-            "connection close header should override keep-alive setting",
+        assert_ready_ok!(
+            h1.as_mut().poll(cx),
+            "connection close header should override keep-alive setting"
         );
 
         // polls: initial => manual => follow-up req => shutdown
@@ -431,7 +420,7 @@ async fn graceful_shutdown_does_not_start_buffered_request() {
 
     // The shutdown notification and request data are ready in the same dispatcher poll.
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
-    assert!(dispatcher.as_mut().poll(&mut cx).is_ready());
+    assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
 
     assert!(
         !request_started.get(),
@@ -460,10 +449,7 @@ async fn req_parse_err() {
 
         let mut h1 = pin!(h1);
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => panic!(),
-            Poll::Ready(res) => assert!(res.is_err()),
-        }
+        assert_ready_err!(h1.as_mut().poll(cx));
 
         if let DispatcherStateProj::Normal { inner } = h1.project().inner.project() {
             assert!(inner.flags.contains(Flags::READ_DISCONNECT));
@@ -510,10 +496,7 @@ async fn pipelining_ok_then_ok() {
 
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => panic!("First poll should not be pending"),
-            Poll::Ready(res) => assert!(res.is_ok()),
-        }
+        assert_ready_ok!(h1.as_mut().poll(cx));
 
         // polls: initial => shutdown
         assert_eq!(h1.poll_count, 2);
@@ -581,10 +564,7 @@ async fn early_response_with_payload_lingers_before_closing() {
 
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => {}
-            Poll::Ready(res) => panic!("Should still be lingering: {:?}", res),
-        }
+        assert_pending!(h1.as_mut().poll(cx), "Should still be lingering");
 
         // polls: initial
         assert_eq!(h1.poll_count, 1);
@@ -613,8 +593,8 @@ async fn early_response_with_payload_lingers_before_closing() {
 
         buf.close_read();
 
-        assert!(h1.as_mut().poll(cx).is_pending());
-        assert!(h1.as_mut().poll(cx).is_ready());
+        assert_pending!(h1.as_mut().poll(cx));
+        assert_ready_ok!(h1.as_mut().poll(cx));
     })
     .await;
 }
@@ -654,10 +634,7 @@ async fn buffered_upload_ignored_by_handler_should_not_shutdown_immediately() {
 
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => {}
-            Poll::Ready(res) => panic!("Closed connection early: {:?}", res),
-        }
+        assert_pending!(h1.as_mut().poll(cx), "Closed connection early");
 
         let mut res = BytesMut::from(buf.take_write_buf().as_ref());
         stabilize_date_header(&mut res);
@@ -686,8 +663,8 @@ async fn buffered_upload_ignored_by_handler_should_not_shutdown_immediately() {
 
         buf.close_read();
 
-        assert!(h1.as_mut().poll(cx).is_pending());
-        assert!(h1.as_mut().poll(cx).is_ready());
+        assert_pending!(h1.as_mut().poll(cx));
+        assert_ready_ok!(h1.as_mut().poll(cx));
     })
     .await;
 }
@@ -783,10 +760,7 @@ async fn pipelining_ok_then_bad() {
 
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
-        match h1.as_mut().poll(cx) {
-            Poll::Pending => panic!("First poll should not be pending"),
-            Poll::Ready(res) => assert!(res.is_err()),
-        }
+        assert_ready_err!(h1.as_mut().poll(cx));
 
         // polls: initial => shutdown
         assert_eq!(h1.poll_count, 1);
@@ -854,7 +828,7 @@ async fn expect_handling() {
 
         let mut h1 = pin!(h1);
 
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
         // polls: manual
@@ -870,7 +844,7 @@ async fn expect_handling() {
         }
 
         buf.extend_read_buf("12345");
-        assert!(h1.as_mut().poll(cx).is_ready());
+        assert_ready_ok!(h1.as_mut().poll(cx));
 
         // polls: manual manual shutdown
         assert_eq!(h1.poll_count, 3);
@@ -932,7 +906,7 @@ async fn expect_eager() {
 
         let mut h1 = pin!(h1);
 
-        assert!(h1.as_mut().poll(cx).is_ready());
+        assert_ready_ok!(h1.as_mut().poll(cx));
         assert!(matches!(&h1.inner, DispatcherState::Normal { .. }));
 
         // polls: manual shutdown
@@ -1016,7 +990,7 @@ async fn upgrade_handling() {
 
         let mut h1 = pin!(h1);
 
-        assert!(h1.as_mut().poll(cx).is_ready());
+        assert_ready_ok!(h1.as_mut().poll(cx));
         assert!(matches!(&h1.inner, DispatcherState::Upgrade { .. }));
 
         // polls: manual shutdown
@@ -1055,7 +1029,7 @@ async fn upgrade_response_does_not_close_unfinished_payload() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         let mut res = BytesMut::from(buf.take_write_buf().as_ref());
         stabilize_date_header(&mut res);
@@ -1117,12 +1091,7 @@ async fn unsupported_websocket_version_closes_connection() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        let result = h1.as_mut().poll(cx);
-
-        assert!(
-            matches!(result, Poll::Ready(Ok(()))),
-            "rejected handshake did not finish: {result:?}"
-        );
+        assert_ready_ok!(h1.as_mut().poll(cx), "rejected handshake did not finish");
 
         let output = buf.take_write_buf();
         let response = str::from_utf8(&output).unwrap();
@@ -1168,7 +1137,7 @@ async fn handler_drop_payload() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         // polls: manual
         assert_eq!(h1.poll_count, 1);
@@ -1215,7 +1184,7 @@ async fn handler_drop_payload() {
             ",
         ));
 
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         // polls: manual => manual
         assert_eq!(h1.poll_count, 2);
@@ -1248,7 +1217,7 @@ async fn handler_drop_payload() {
     .await;
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_ready());
+        let _ = assert_ready!(h1.as_mut().poll(cx));
 
         // polls: manual => manual => manual
         assert_eq!(h1.poll_count, 3);
@@ -1314,7 +1283,7 @@ async fn handler_drop_payload_drains_body() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         let mut res = BytesMut::from(buf.take_write_buf().as_ref());
         stabilize_date_header(&mut res);
@@ -1354,7 +1323,7 @@ async fn handler_drop_payload_drains_body() {
         buf.extend_read_buf(chunk);
 
         lazy(|cx| {
-            assert!(h1.as_mut().poll(cx).is_pending());
+            assert_pending!(h1.as_mut().poll(cx));
             assert!(buf.take_write_buf().is_empty());
             assert!(buf.read_buf().is_empty());
         })
@@ -1365,7 +1334,7 @@ async fn handler_drop_payload_drains_body() {
     buf.extend_read_buf(b"0\r\n\r\n");
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
         assert!(buf.take_write_buf().is_empty());
         assert!(buf.read_buf().is_empty());
     })
@@ -1380,7 +1349,7 @@ async fn handler_drop_payload_drains_body() {
     ));
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         let mut res = BytesMut::from(buf.take_write_buf().as_ref());
         stabilize_date_header(&mut res);
@@ -1430,10 +1399,10 @@ async fn allow_half_closed() {
     );
     let mut disptacher = pin!(disptacher);
 
-    assert!(disptacher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(disptacher.as_mut().poll(&mut cx));
     assert_eq!(disptacher.poll_count, 1);
 
-    assert!(disptacher.as_mut().poll(&mut cx).is_ready());
+    assert_ready_ok!(disptacher.as_mut().poll(&mut cx));
     assert_eq!(disptacher.poll_count, 3);
 
     let mut res = BytesMut::from(buf.take_write_buf().as_ref());
@@ -1488,10 +1457,10 @@ async fn disallow_half_closed() {
     );
     let mut disptacher = pin!(disptacher);
 
-    assert!(disptacher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(disptacher.as_mut().poll(&mut cx));
     assert_eq!(disptacher.poll_count, 1);
 
-    assert!(disptacher.as_mut().poll(&mut cx).is_ready());
+    assert_ready_ok!(disptacher.as_mut().poll(&mut cx));
     assert_eq!(disptacher.poll_count, 2);
 
     let res = BytesMut::from(buf.take_write_buf().as_ref());
@@ -1525,7 +1494,7 @@ async fn h1_write_buffer_size_limits_buffering() {
     let mut default_dispatcher = pin!(default_dispatcher);
 
     let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
-    assert!(default_dispatcher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(default_dispatcher.as_mut().poll(&mut cx));
     assert_eq!(default_polls.get(), 8);
 
     let custom_polls = Rc::new(Cell::new(0));
@@ -1546,7 +1515,7 @@ async fn h1_write_buffer_size_limits_buffering() {
     );
     let mut custom_dispatcher = pin!(custom_dispatcher);
 
-    assert!(custom_dispatcher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(custom_dispatcher.as_mut().poll(&mut cx));
     assert_eq!(custom_polls.get(), 1);
 }
 
@@ -1649,7 +1618,7 @@ async fn sized_body_does_not_grow_write_buf() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         let res = buf.take_write_buf();
         assert!(res.ends_with(&sized_body()));
@@ -1684,7 +1653,7 @@ async fn sized_body_survives_partial_writes() {
         let mut h1 = pin!(h1);
 
         lazy(|cx| {
-            assert!(h1.as_mut().poll(cx).is_pending());
+            assert_pending!(h1.as_mut().poll(cx));
 
             // without vectored writes the chunk is copied into the write buffer, as before
             let DispatcherStateProj::Normal { inner } = h1.as_mut().project().inner.project()
@@ -1693,7 +1662,7 @@ async fn sized_body_survives_partial_writes() {
             };
             assert_eq!(inner.write_body.is_some(), vectored);
 
-            assert!(h1.as_mut().poll(cx).is_pending());
+            assert_pending!(h1.as_mut().poll(cx));
 
             let res = buf.take_write_buf();
             let head_end = find_slice(&res, b"\r\n\r\n", 0).expect("response head") + 4;
@@ -1739,7 +1708,7 @@ async fn sized_body_batches_small_chunks() {
     let mut h1 = pin!(h1);
 
     lazy(|cx| {
-        assert!(h1.as_mut().poll(cx).is_pending());
+        assert_pending!(h1.as_mut().poll(cx));
 
         let res = buf.take_write_buf();
         let head_end = find_slice(&res, b"\r\n\r\n", 0).expect("response head") + 4;
@@ -1847,11 +1816,9 @@ async fn rejects_crlf_in_open_chunk_extension_value() {
     ));
 
     lazy(|cx| {
-        let result = h1.as_mut().poll(cx);
-
-        assert!(
-            result.is_ready(),
-            "Dispatcher should finish after the parse error: {result:?}"
+        let _ = assert_ready!(
+            h1.as_mut().poll(cx),
+            "Dispatcher should finish after the parse error"
         );
     })
     .await;

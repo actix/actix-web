@@ -191,6 +191,7 @@ static_assertions = "1"
 tls-openssl = { package = "openssl", version = "0.10.55" }
 tls-rustls = { package = "rustls", version = "0.23" }
 tokio = { version = "1.51", features = ["rt-multi-thread", "macros", "time"] }
+tokio-test = "0.4"
 tokio-util = { version = "0.7", default-features = false, features = ["time"] }
 tracing-subscriber.workspace = true
 zstd = "0.14"

@@ -412,6 +412,7 @@ mod tests {
         task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
+    use tokio_test::assert_pending;
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
@@ -426,19 +427,19 @@ mod tests {
 
         // Track wakeups from the worker separately from the test's own timer.
         let mut worker = tokio_test::task::spawn(local);
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         sleep(Duration::from_secs(5)).await;
         assert!(!worker.is_woken());
 
         settings.write_date_header(&mut BytesMut::new(), false);
         assert!(worker.is_woken());
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         // Let the cache expire, then check that the timer stays off.
         sleep(Duration::from_millis(600)).await;
         assert!(worker.is_woken());
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         sleep(Duration::from_secs(5)).await;
         assert!(!worker.is_woken());

@@ -490,7 +490,7 @@ mod tests {
     use std::{io, iter};
 
     use actix_codec::Decoder as _;
-    use bytes::{Bytes, BytesMut};
+    use bytes::BytesMut;
     use http::Method;
 
     use crate::{
@@ -530,6 +530,12 @@ mod tests {
         };
     }
 
+    macro_rules! assert_decode_incomplete {
+        ($pl:expr, $buf:expr) => {
+            assert_eq!($pl.decode(&mut $buf).unwrap(), None);
+        };
+    }
+
     macro_rules! assert_decode_chunked_eof {
         ($pl:expr, $buf:expr) => {
             assert!($pl.decode(&mut $buf).unwrap().unwrap().eof());
@@ -566,13 +572,10 @@ mod tests {
         let mut pl = pl.unwrap();
         assert!(msg.chunked().unwrap());
 
-        buf.extend(b"4;test\r\ndata\r\n4\r\nline\r\n0\r\n\r\n"); // test: test\r\n\r\n")
-        let chunk = pl.decode(&mut buf).unwrap().unwrap().chunk();
-        assert_eq!(chunk, Bytes::from_static(b"data"));
-        let chunk = pl.decode(&mut buf).unwrap().unwrap().chunk();
-        assert_eq!(chunk, Bytes::from_static(b"line"));
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert!(msg.eof());
+        buf.extend(b"4;test\r\ndata\r\n4\r\nline\r\n0\r\n\r\n");
+        assert_decode_chunk_eq!(pl, buf, b"data");
+        assert_decode_chunk_eq!(pl, buf, b"line");
+        assert_decode_chunked_eof!(pl, buf);
     }
 
     #[test]
@@ -612,15 +615,9 @@ mod tests {
         assert!(req.chunked().unwrap());
 
         buf.extend(b"4\r\ndata\r\n4\r\nline\r\n0\r\n\r\n");
-        assert_eq!(
-            pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
-            b"data"
-        );
-        assert_eq!(
-            pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
-            b"line"
-        );
-        assert!(pl.decode(&mut buf).unwrap().unwrap().eof());
+        assert_decode_chunk_eq!(pl, buf, b"data");
+        assert_decode_chunk_eq!(pl, buf, b"line");
+        assert_decode_chunked_eof!(pl, buf);
     }
 
     #[test]
@@ -642,12 +639,9 @@ mod tests {
               transfer-encoding: chunked\r\n\r\n"
                 .iter(),
         );
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"data");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"line");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert!(msg.eof());
+        assert_decode_chunk_eq!(pl, buf, b"data");
+        assert_decode_chunk_eq!(pl, buf, b"line");
+        assert_decode_chunked_eof!(pl, buf);
 
         let (req, _) = reader.decode(&mut buf).unwrap().unwrap();
         assert!(req.chunked().unwrap());
@@ -669,36 +663,29 @@ mod tests {
         assert!(req.chunked().unwrap());
 
         buf.extend(b"4\r\n1111\r\n");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"1111");
+        assert_decode_chunk_eq!(pl, buf, b"1111");
 
         buf.extend(b"4\r\ndata\r");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"data");
+        assert_decode_chunk_eq!(pl, buf, b"data");
 
         buf.extend(b"\n4");
-        assert!(pl.decode(&mut buf).unwrap().is_none());
+        assert_decode_incomplete!(pl, buf);
 
         buf.extend(b"\r");
-        assert!(pl.decode(&mut buf).unwrap().is_none());
+        assert_decode_incomplete!(pl, buf);
+
         buf.extend(b"\n");
-        assert!(pl.decode(&mut buf).unwrap().is_none());
+        assert_decode_incomplete!(pl, buf);
 
         buf.extend(b"li");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"li");
-
-        //trailers
-        //buf.feed_data("test: test\r\n");
-        //not_ready!(reader.parse(&mut buf, &mut readbuf));
+        assert_decode_chunk_eq!(pl, buf, b"li");
 
         buf.extend(b"ne\r\n0\r\n");
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"ne");
-        assert!(pl.decode(&mut buf).unwrap().is_none());
+        assert_decode_chunk_eq!(pl, buf, b"ne");
+        assert_decode_incomplete!(pl, buf);
 
         buf.extend(b"\r\n");
-        assert!(pl.decode(&mut buf).unwrap().unwrap().eof());
+        assert_decode_chunked_eof!(pl, buf);
     }
 
     #[test]
@@ -712,7 +699,7 @@ mod tests {
 
             for part in line.as_bytes().chunks(read_size) {
                 buf.extend_from_slice(part);
-                assert_eq!(pl.decode(&mut buf).unwrap(), None);
+                assert_decode_incomplete!(pl, buf);
             }
 
             let mut at_limit = pl.clone();
@@ -735,12 +722,12 @@ mod tests {
         for _ in 0..16 {
             for part in line.as_bytes().chunks(520) {
                 buf.extend_from_slice(part);
-                assert_eq!(pl.decode(&mut buf).unwrap(), None);
+                assert_decode_incomplete!(pl, buf);
             }
 
             buf.extend_from_slice(b"\r\nx\r\n");
             assert_decode_chunk_eq!(pl, buf, b"x");
-            assert_eq!(pl.decode(&mut buf).unwrap(), None);
+            assert_decode_incomplete!(pl, buf);
         }
 
         pl
@@ -816,8 +803,7 @@ mod tests {
         let (_msg, pl) = reader.decode(&mut buf).unwrap().unwrap();
         let mut pl = pl.unwrap();
 
-        let chunk = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"xx")));
+        assert_decode_chunk_eq!(pl, buf, b"xx");
     }
 
     #[test]
@@ -1015,7 +1001,7 @@ mod tests {
         let mut pl = PayloadDecoder::chunked();
         let mut buf = BytesMut::from("0\r\nFoo:");
         buf.extend_from_slice(&[b'a'; 16384 - 4]);
-        assert_eq!(pl.decode(&mut buf).unwrap(), None);
+        assert_decode_incomplete!(pl, buf);
 
         buf.extend_from_slice(b"a");
         let err = pl.decode(&mut buf).unwrap_err();
@@ -1034,11 +1020,11 @@ mod tests {
             for read_size in [1, 8192, len] {
                 let mut pl = PayloadDecoder::chunked();
                 let mut buf = BytesMut::from(last_chunk);
-                assert_eq!(pl.decode(&mut buf).unwrap(), None);
+                assert_decode_incomplete!(pl, buf);
 
                 for part in trailers.as_bytes()[..len - 1].chunks(read_size) {
                     buf.extend_from_slice(part);
-                    assert_eq!(pl.decode(&mut buf).unwrap(), None);
+                    assert_decode_incomplete!(pl, buf);
                 }
 
                 buf.extend_from_slice(b"\n");
@@ -1094,7 +1080,7 @@ mod tests {
 
             for chunk in b"0\r\nX".chunks(chunk_size) {
                 buf.extend_from_slice(chunk);
-                assert!(pl.decode(&mut buf).unwrap().is_none());
+                assert_decode_incomplete!(pl, buf);
                 assert!(buf.is_empty());
             }
 
@@ -1135,7 +1121,7 @@ mod tests {
         // Split both trailer lines and each CRLF across reads. HT and obs-text remain valid.
         for byte in b"0\r\nX: 1\t\x80\xff\r\nY: 2\r\n\r" {
             buf.extend_from_slice(&[*byte]);
-            assert!(pl.decode(&mut buf).unwrap().is_none());
+            assert_decode_incomplete!(pl, buf);
             assert!(buf.is_empty());
         }
 
@@ -1195,8 +1181,7 @@ mod tests {
             .iter(),
         );
 
-        let msg = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(msg.chunk().as_ref(), b"hello");
+        assert_decode_chunk_eq!(pl, buf, b"hello");
 
         // Reject the bare LF without consuming the pipelined request.
         let err = pl.decode(&mut buf).unwrap_err();

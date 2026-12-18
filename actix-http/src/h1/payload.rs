@@ -282,6 +282,7 @@ mod tests {
         task::{spawn_local, JoinHandle},
         time::timeout,
     };
+    use tokio_test::assert_pending;
 
     use super::*;
 
@@ -301,7 +302,7 @@ mod tests {
         let handle = spawn_local(async move {
             // Make sure to poll once to set the waker
             poll_fn(|cx| {
-                assert!(payload.poll_next_unpin(cx).is_pending());
+                assert_pending!(payload.poll_next_unpin(cx));
                 Poll::Ready(())
             })
             .await;
