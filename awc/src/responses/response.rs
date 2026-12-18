@@ -95,14 +95,14 @@ impl<S> ClientResponse<S> {
     /// If the timer expires, the stream returns an [I/O error](PayloadError::Io) with
     /// [`ErrorKind::TimedOut`](std::io::ErrorKind::TimedOut) and ends. Use [`Self::timeout`]
     /// to limit the total time to read the body.
-    pub fn idle_timeout(mut self, dur: Duration) -> Self {
+    pub fn body_idle_timeout(mut self, dur: Duration) -> Self {
         self.idle_timeout = IdleTimeout::new(dur);
         self
     }
 
     /// Set a deadline for the entire response body, starting now.
     ///
-    /// This deadline is independent of [`Self::idle_timeout`]. Both are disabled by default.
+    /// This deadline is independent of [`Self::body_idle_timeout`]. Both are disabled by default.
     pub fn timeout(self, dur: Duration) -> Self {
         let timeout = match self.timeout {
             ResponseTimeout::Disabled(Some(mut timeout))
@@ -281,12 +281,12 @@ mod tests {
     assert_impl_all!(ClientResponse<AnyBody>: Unpin);
 
     #[tokio::test(start_paused = true)]
-    async fn idle_timeout_excludes_time_between_reads() {
+    async fn body_idle_timeout_excludes_time_between_reads() {
         let (mut tx, payload) = actix_http::h1::Payload::create(false);
         let mut res: ClientResponse = TestResponse::default()
             .finish()
             .map_body(|_, _| Payload::from(payload))
-            .idle_timeout(Duration::from_secs(5));
+            .body_idle_timeout(Duration::from_secs(5));
 
         advance(Duration::from_secs(10)).await;
 
@@ -306,12 +306,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn idle_timeout_does_not_extend_body_deadline() {
+    async fn body_idle_timeout_does_not_extend_body_deadline() {
         let mut res = TestResponse::default()
             .set_payload("ready")
             .finish()
             .timeout(Duration::from_secs(1))
-            .idle_timeout(Duration::from_secs(5));
+            .body_idle_timeout(Duration::from_secs(5));
 
         advance(Duration::from_secs(2)).await;
 
@@ -322,13 +322,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn json_idle_timeout() {
+    async fn json_body_idle_timeout() {
         let (_tx, payload) = actix_http::h1::Payload::create(false);
         let mut res: ClientResponse =
             TestResponse::with_header(("content-type", "application/json"))
                 .finish()
                 .map_body(|_, _| Payload::from(payload))
-                .idle_timeout(Duration::from_secs(1))
+                .body_idle_timeout(Duration::from_secs(1))
                 .timeout(Duration::from_secs(10));
 
         let result = timeout(Duration::from_secs(2), res.json::<serde_json::Value>())
@@ -347,7 +347,7 @@ mod tests {
         let mut res: ClientResponse = TestResponse::default()
             .finish()
             .map_body(|_, _| Payload::from(payload))
-            .idle_timeout(Duration::from_secs(5));
+            .body_idle_timeout(Duration::from_secs(5));
 
         let mut body = std::pin::pin!(res.body());
         let mut cx = Context::from_waker(Waker::noop());

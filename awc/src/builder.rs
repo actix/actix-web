@@ -118,8 +118,8 @@ where
     /// The timer runs only while a read is pending. Each chunk resets the timeout.
     /// Time spent processing a chunk does not count.
     ///
-    /// Disabled by default. Use [`ClientResponse::idle_timeout`](crate::ClientResponse::idle_timeout)
-    /// to override this setting for one response.
+    /// Disabled by default. To override this setting for one response, use
+    /// [`ClientResponse::body_idle_timeout`](crate::ClientResponse::body_idle_timeout).
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -312,7 +312,7 @@ where
         let connector = self.middleware.new_transform(connector);
         let connector = match self.body_idle_timeout {
             Some(dur) => boxed::rc_service(connector.map(move |res| match res {
-                ConnectResponse::Client(res) => ConnectResponse::Client(res.idle_timeout(dur)),
+                ConnectResponse::Client(res) => ConnectResponse::Client(res.body_idle_timeout(dur)),
                 tunnel => tunnel,
             })),
             None => boxed::rc_service(connector),
