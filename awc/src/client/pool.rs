@@ -1,10 +1,11 @@
-//! Client connection pooling keyed on the authority part of the connection URI.
+//! Client connection pooling by URI authority and optional server address.
 
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     future::Future,
     io,
+    net::SocketAddr,
     ops::Deref,
     pin::Pin,
     rc::Rc,
@@ -32,19 +33,16 @@ use super::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Key {
+pub(crate) struct Key {
     authority: Authority,
+
+    /// Explicit address override. Requests that use normal resolution share the `None` key
+    /// for this authority.
+    addr: Option<SocketAddr>,
 }
 
-impl From<Authority> for Key {
-    fn from(authority: Authority) -> Key {
-        Key { authority }
-    }
-}
-
-/// Connections pool to reuse I/O per [`Authority`].
-#[doc(hidden)]
-pub struct ConnectionPool<S, Io>
+/// Reuses connections for the same [`Authority`] and address override.
+pub(crate) struct ConnectionPool<S, Io>
 where
     Io: AsyncWrite + Unpin + 'static,
 {
@@ -53,7 +51,7 @@ where
 }
 
 /// Wrapper type for check the ref count of Rc.
-pub struct ConnectionPoolInner<Io>(Rc<ConnectionPoolInnerPriv<Io>>)
+pub(crate) struct ConnectionPoolInner<Io>(Rc<ConnectionPoolInnerPriv<Io>>)
 where
     Io: AsyncWrite + Unpin + 'static;
 
@@ -122,7 +120,7 @@ where
     }
 }
 
-pub struct ConnectionPoolInnerPriv<Io>
+pub(crate) struct ConnectionPoolInnerPriv<Io>
 where
     Io: AsyncWrite + Unpin + 'static,
 {
@@ -168,10 +166,10 @@ where
         let inner = self.inner.clone();
 
         Box::pin(async move {
-            let key = if let Some(authority) = req.uri.authority() {
-                authority.clone().into()
-            } else {
-                return Err(ConnectError::Unresolved);
+            let authority = req.uri.authority().ok_or(ConnectError::Unresolved)?;
+            let key = Key {
+                authority: authority.clone(),
+                addr: req.addr,
             };
 
             // acquire an owned permit and carry it with connection
@@ -339,11 +337,11 @@ where
     }
 }
 
-pub struct Acquired<Io>
+pub(crate) struct Acquired<Io>
 where
     Io: AsyncWrite + Unpin + 'static,
 {
-    /// authority key for identify connection.
+    /// Key used to return the connection to the pool.
     key: Key,
     /// handle to connection pool.
     inner: ConnectionPoolInner<Io>,
@@ -452,7 +450,7 @@ mod test {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_limit() {
         let connector = TestPoolConnector {
             generated: Rc::new(Cell::new(0)),
@@ -491,7 +489,7 @@ mod test {
         assert!(now.elapsed() >= Duration::from_millis(100));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_keep_alive() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -533,7 +531,7 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_lifetime() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -575,7 +573,7 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pool_authority_key() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();
@@ -612,7 +610,30 @@ mod test {
         release(conn);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_pool_explicit_address() {
+        let generated = Rc::new(Cell::new(0));
+        let connector = TestPoolConnector {
+            generated: generated.clone(),
+        };
+        let pool = ConnectionPool::new(connector, ConnectorConfig::default());
+
+        let first = Some(([127, 0, 0, 1], 8000).into());
+        let second = Some(([127, 0, 0, 1], 8001).into());
+
+        for (addr, expected) in [(first, 1), (None, 2), (second, 3), (first, 3), (None, 3)] {
+            let req = Connect {
+                uri: Uri::from_static("http://example.com/"),
+                addr,
+            };
+
+            let conn = pool.call(req).await.unwrap();
+            assert_eq!(generated.get(), expected, "address: {addr:?}");
+            release(conn);
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_pool_drop() {
         let generated = Rc::new(Cell::new(0));
         let generated_clone = generated.clone();

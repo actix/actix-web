@@ -27,15 +27,16 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::{
     body::{BodySize, MessageBody},
-    http::header::HeaderName,
+    http::{header::HeaderName, StatusCode},
     service::{ServiceRequest, ServiceResponse},
     Error, Result,
 };
 
 /// Middleware for logging request and response summaries to the terminal.
 ///
-/// This middleware uses the `log` crate to output information. Enable `log`'s output for the
-/// "actix_web" scope using [`env_logger`](https://docs.rs/env_logger) or similar crate.
+/// This middleware emits access logs through the `log` crate at the `info` level by default.
+/// To display them with [`tracing-subscriber`](https://docs.rs/tracing-subscriber), keep its
+/// default features and enable `env-filter`. Set `RUST_LOG=actix_web=info` to show Actix Web logs.
 ///
 /// # Default Format
 /// The [`default`](Logger::default) Logger uses the following format:
@@ -50,9 +51,17 @@ use crate::{
 /// # Examples
 /// ```
 /// use actix_web::{middleware::Logger, App};
+/// use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 ///
-/// // access logs are printed with the INFO level so ensure it is enabled by default
-/// env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+/// tracing_subscriber::fmt()
+///     .with_env_filter(
+///         EnvFilter::builder()
+///             .with_default_directive(LevelFilter::INFO.into())
+///             .from_env_lossy(),
+///     )
+///     .without_time()
+///     .with_writer(std::io::stderr)
+///     .init();
 ///
 /// let app = App::new()
 ///     // .wrap(Logger::default())
@@ -66,11 +75,15 @@ use crate::{
 /// `%a` | Peer IP address (or IP address of reverse proxy if used)
 /// `%t` | Time when the request started processing (in RFC 3339 format)
 /// `%r` | First line of request (Example: `GET /test HTTP/1.1`)
+/// `%{redacted}r` | First line of request with query parameter values replaced by `***` (Example: `GET /test?a=*** HTTP/1.1`)
+/// `%{redacted:FOO}r` | First line of request with query parameter values replaced by `FOO` (Example: `GET /test?a=FOO HTTP/1.1`)
 /// `%s` | Response status code
 /// `%b` | Size of response in bytes, including HTTP headers
 /// `%T` | Time taken to serve the request, in seconds to 6 decimal places
 /// `%D` | Time taken to serve the request, in milliseconds
 /// `%U` | Request URL
+/// `%{redacted}U` | Request URL with query parameter values replaced by `***` (Example: `/test?a=***`)
+/// `%{redacted:FOO}U` | Request URL with query parameter values replaced by `FOO` (Example: `/test?a=FOO`)
 /// `%{r}a` | "Real IP" remote address **\***
 /// `%{FOO}i` | `request.headers["FOO"]`
 /// `%{FOO}o` | `response.headers["FOO"]`
@@ -93,18 +106,53 @@ struct Inner {
     exclude: HashSet<String>,
     exclude_regex: Vec<Regex>,
     log_target: Cow<'static, str>,
-    log_level: Level,
+    log_level: LogLevel,
+    error_log_level: LogLevel,
+}
+
+#[derive(Clone)]
+enum LogLevel {
+    Static(Level),
+    Dynamic(Rc<dyn Fn(StatusCode) -> Level>),
+}
+
+impl LogLevel {
+    fn resolve(&self, status: StatusCode) -> Level {
+        match self {
+            LogLevel::Static(level) => *level,
+            LogLevel::Dynamic(level_fn) => level_fn(status),
+        }
+    }
+}
+
+impl fmt::Debug for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LogLevel::Static(level) => fmt::Debug::fmt(level, f),
+            LogLevel::Dynamic(_) => f.write_str("<function>"),
+        }
+    }
 }
 
 impl Logger {
     /// Create `Logger` middleware with the specified `format`.
+    ///
+    #[cfg_attr(
+        feature = "macros",
+        doc = "When the `macros` feature is enabled, use [`logger!`](macro@crate::middleware::logger) to validate literal format strings at compile time."
+    )]
+    #[cfg_attr(
+        not(feature = "macros"),
+        doc = "When the `macros` feature is enabled, use `actix_web::middleware::logger!` to validate literal format strings at compile time."
+    )]
     pub fn new(format: &str) -> Logger {
         Logger(Rc::new(Inner {
             format: Format::new(format),
             exclude: HashSet::new(),
             exclude_regex: Vec::new(),
             log_target: Cow::Borrowed(module_path!()),
-            log_level: Level::Info,
+            log_level: LogLevel::Static(Level::Info),
+            error_log_level: LogLevel::Static(Level::Debug),
         }))
     }
 
@@ -132,9 +180,9 @@ impl Logger {
     /// # Examples
     /// Using `.log_target("http_log")` would have this effect on request logs:
     /// ```diff
-    /// - [2015-10-21T07:28:00Z INFO  actix_web::middleware::logger] 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
-    /// + [2015-10-21T07:28:00Z INFO  http_log] 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
-    ///                               ^^^^^^^^
+    /// -  INFO actix_web::middleware::logger: 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
+    /// +  INFO http_log: 127.0.0.1 "GET / HTTP/1.1" 200 88 "-" "dmc/1.0" 0.001985
+    ///         ^^^^^^^^
     /// ```
     pub fn log_target(mut self, target: impl Into<Cow<'static, str>>) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
@@ -155,7 +203,72 @@ impl Logger {
     /// ```
     pub fn log_level(mut self, level: log::Level) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
-        inner.log_level = level;
+        inner.log_level = LogLevel::Static(level);
+        self
+    }
+
+    /// Sets a function that selects the log level for each access log entry from the response
+    /// [`StatusCode`].
+    ///
+    /// By default, all access logs use [`Level::Info`]. Calling [`log_level`](Self::log_level)
+    /// replaces any previously configured custom level function, and vice versa.
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::{http::StatusCode, middleware::Logger};
+    /// use log::Level;
+    ///
+    /// let logger = Logger::default().log_level_fn(|status| {
+    ///     if status.is_server_error() {
+    ///         Level::Error
+    ///     } else if status == StatusCode::NOT_FOUND {
+    ///         Level::Warn
+    ///     } else {
+    ///         Level::Info
+    ///     }
+    /// });
+    /// ```
+    pub fn log_level_fn(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+        let inner = Rc::get_mut(&mut self.0).unwrap();
+        inner.log_level = LogLevel::Dynamic(Rc::new(f));
+        self
+    }
+
+    /// Selects the log level for the separate `Error in response: ...` entry that contains the
+    /// underlying error.
+    ///
+    /// `Logger` calls this function with the response status code only when
+    /// [`HttpResponse::error()`](crate::HttpResponse::error) returns `Some`. For example, a handler
+    /// can return HTTP 500 in two ways:
+    ///
+    /// - `Err(ErrorInternalServerError("boom"))` attaches the error to the response, so `Logger`
+    ///   calls this function.
+    /// - `HttpResponse::InternalServerError().finish()` has no attached error, so `Logger` skips
+    ///   this function and the error entry.
+    ///
+    /// The error entry defaults to [`Level::Debug`]. Access log exclusions do not suppress it. To
+    /// select the level of the access log entry for either response, use
+    /// [`log_level_fn`](Self::log_level_fn).
+    ///
+    /// # Examples
+    /// Log the underlying error at [`Level::Error`] for 5xx responses and keep the access log at
+    /// its default level of [`Level::Info`].
+    ///
+    /// ```
+    /// use actix_web::middleware::Logger;
+    /// use log::Level;
+    ///
+    /// let logger = Logger::default().error_log_level_fn(|status| {
+    ///     if status.is_server_error() {
+    ///         Level::Error
+    ///     } else {
+    ///         Level::Debug
+    ///     }
+    /// });
+    /// ```
+    pub fn error_log_level_fn(mut self, f: impl Fn(StatusCode) -> Level + 'static) -> Self {
+        let inner = Rc::get_mut(&mut self.0).unwrap();
+        inner.error_log_level = LogLevel::Dynamic(Rc::new(f));
         self
     }
 
@@ -262,7 +375,8 @@ impl Default for Logger {
             exclude: HashSet::new(),
             exclude_regex: Vec::new(),
             log_target: Cow::Borrowed(module_path!()),
-            log_level: Level::Info,
+            log_level: LogLevel::Static(Level::Info),
+            error_log_level: LogLevel::Static(Level::Debug),
         }))
     }
 }
@@ -334,7 +448,8 @@ where
                 format: None,
                 time: OffsetDateTime::now_utc(),
                 log_target: Cow::Borrowed(""),
-                log_level: self.inner.log_level,
+                log_level: self.inner.log_level.clone(),
+                error_log_level: self.inner.error_log_level.clone(),
                 _phantom: PhantomData,
             }
         } else {
@@ -350,7 +465,8 @@ where
                 format: Some(format),
                 time: now,
                 log_target: self.inner.log_target.clone(),
-                log_level: self.inner.log_level,
+                log_level: self.inner.log_level.clone(),
+                error_log_level: self.inner.error_log_level.clone(),
                 _phantom: PhantomData,
             }
         }
@@ -368,7 +484,8 @@ pin_project! {
         time: OffsetDateTime,
         format: Option<Format>,
         log_target: Cow<'static, str>,
-        log_level: Level,
+        log_level: LogLevel,
+        error_log_level: LogLevel,
         _phantom: PhantomData<B>,
     }
 }
@@ -389,7 +506,8 @@ where
         };
 
         if let Some(error) = res.response().error() {
-            debug!("Error in response: {:?}", error);
+            let error_level = this.error_log_level.resolve(res.status());
+            log::log!(error_level, "Error in response: {:?}", error);
         }
 
         let res = if let Some(ref mut format) = this.format {
@@ -415,7 +533,11 @@ where
         let time = *this.time;
         let format = this.format.take();
         let log_target = this.log_target.clone();
-        let log_level = *this.log_level;
+        let log_level = if format.is_some() {
+            this.log_level.resolve(res.status())
+        } else {
+            Level::Info
+        };
 
         Poll::Ready(Ok(res.map_body(move |_, body| StreamLog {
             body,
@@ -433,7 +555,7 @@ pin_project! {
         #[pin]
         body: B,
         format: Option<Format>,
-        size: usize,
+        size: u64,
         time: OffsetDateTime,
         log_target: Cow<'static, str>,
         log_level: Level
@@ -475,7 +597,7 @@ impl<B: MessageBody> MessageBody for StreamLog<B> {
 
         match ready!(this.body.poll_next(cx)) {
             Some(Ok(chunk)) => {
-                *this.size += chunk.len();
+                *this.size = this.size.saturating_add(chunk.len() as u64);
                 Poll::Ready(Some(Ok(chunk)))
             }
             Some(Err(err)) => Poll::Ready(Some(Err(err))),
@@ -495,13 +617,18 @@ impl Default for Format {
     }
 }
 
+const DEFAULT_REDACTION: &str = "***";
+
 impl Format {
     /// Create a `Format` from a format string.
     ///
     /// Returns `None` if the format string syntax is incorrect.
     pub fn new(s: &str) -> Format {
         log::trace!("Access log format: {}", s);
-        let fmt = Regex::new(r"%(\{([A-Za-z0-9\-_]+)\}([aioe]|x[io])|[%atPrUsbTD]?)").unwrap();
+        let fmt = Regex::new(
+            r"%(\{redacted(?::([^}]*))?\}([rU])|\{([A-Za-z0-9\-_]+)\}([aioerU]|x[io])|[%atPrUsbTD]?)",
+        )
+        .unwrap();
 
         let mut idx = 0;
         let mut results = Vec::new();
@@ -513,15 +640,26 @@ impl Format {
             }
             idx = m.end();
 
-            if let Some(key) = cap.get(2) {
-                results.push(match cap.get(3).unwrap().as_str() {
-                    "a" => {
-                        if key.as_str() == "r" {
-                            FormatText::RealIpRemoteAddr
-                        } else {
-                            unreachable!("regex and code mismatch")
-                        }
-                    }
+            if let Some(kind) = cap.get(3) {
+                let replacement = match cap.get(2) {
+                    Some(custom) => Cow::Owned(custom.as_str().to_owned()),
+                    None => Cow::Borrowed(DEFAULT_REDACTION),
+                };
+
+                results.push(match kind.as_str() {
+                    "r" => FormatText::RedactedRequestLine(replacement),
+                    "U" => FormatText::RedactedUrlPath(replacement),
+                    _ => unreachable!(),
+                });
+            } else if let Some(key) = cap.get(4) {
+                results.push(match cap.get(5).unwrap().as_str() {
+                    "a" if key.as_str() == "r" => FormatText::RealIpRemoteAddr,
+                    // only `%{r}a` is supported; keep other `%{..}a` sequences as literal text
+                    "a" => FormatText::Str(m.as_str().to_owned()),
+                    // only `%{redacted}r` and `%{redacted:..}r` are supported; keep others literal
+                    "r" => FormatText::Str(m.as_str().to_owned()),
+                    // only `%{redacted}U` and `%{redacted:..}U` are supported; keep others literal
+                    "U" => FormatText::Str(m.as_str().to_owned()),
                     "i" => FormatText::RequestHeader(HeaderName::try_from(key.as_str()).unwrap()),
                     "o" => FormatText::ResponseHeader(HeaderName::try_from(key.as_str()).unwrap()),
                     "e" => FormatText::EnvironHeader(key.as_str().to_owned()),
@@ -562,6 +700,7 @@ enum FormatText {
     Str(String),
     Percent,
     RequestLine,
+    RedactedRequestLine(Cow<'static, str>),
     RequestTime,
     ResponseStatus,
     ResponseSize,
@@ -570,6 +709,7 @@ enum FormatText {
     RemoteAddr,
     RealIpRemoteAddr,
     UrlPath,
+    RedactedUrlPath(Cow<'static, str>),
     RequestHeader(HeaderName),
     ResponseHeader(HeaderName),
     EnvironHeader(String),
@@ -615,7 +755,7 @@ impl FormatText {
     fn render(
         &self,
         fmt: &mut fmt::Formatter<'_>,
-        size: usize,
+        size: u64,
         entry_time: OffsetDateTime,
     ) -> Result<(), fmt::Error> {
         match self {
@@ -691,7 +831,45 @@ impl FormatText {
                     ))
                 };
             }
+
+            FormatText::RedactedRequestLine(ref replacement) => {
+                *self = if req.query_string().is_empty() {
+                    FormatText::Str(format!(
+                        "{} {} {:?}",
+                        req.method(),
+                        req.path(),
+                        req.version()
+                    ))
+                } else {
+                    FormatText::Str(format!(
+                        "{} {}?{} {:?}",
+                        req.method(),
+                        req.path(),
+                        RedactedQuery {
+                            query: req.query_string(),
+                            replacement,
+                        },
+                        req.version()
+                    ))
+                };
+            }
+
             FormatText::UrlPath => *self = FormatText::Str(req.path().to_string()),
+
+            FormatText::RedactedUrlPath(ref replacement) => {
+                *self = if req.query_string().is_empty() {
+                    FormatText::Str(req.path().to_string())
+                } else {
+                    FormatText::Str(format!(
+                        "{}?{}",
+                        req.path(),
+                        RedactedQuery {
+                            query: req.query_string(),
+                            replacement,
+                        }
+                    ))
+                };
+            }
             FormatText::RequestTime => *self = FormatText::Str(now.format(&Rfc3339).unwrap()),
             FormatText::RequestHeader(ref name) => {
                 let s = if let Some(val) = req.headers().get(name) {
@@ -730,6 +908,33 @@ impl FormatText {
     }
 }
 
+/// Formats a query string with all parameter values replaced by `replacement`.
+struct RedactedQuery<'a> {
+    query: &'a str,
+    replacement: &'a str,
+}
+
+impl fmt::Display for RedactedQuery<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (idx, pair) in self.query.split('&').enumerate() {
+            if idx > 0 {
+                f.write_str("&")?;
+            }
+
+            match pair.split_once('=') {
+                Some((key, _)) => {
+                    f.write_str(key)?;
+                    f.write_str("=")?;
+                    f.write_str(self.replacement)?;
+                }
+                None => f.write_str(pair)?,
+            }
+        }
+
+        Ok(())
+    }
+}
+
 /// Converter to get a String from something that writes to a Formatter.
 pub(crate) struct FormatDisplay<'a>(&'a dyn Fn(&mut fmt::Formatter<'_>) -> Result<(), fmt::Error>);
 
@@ -741,9 +946,10 @@ impl fmt::Display for FormatDisplay<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::future::ready;
+    use std::future::{poll_fn, ready};
 
     use actix_service::IntoService;
+    use futures_util::stream;
 
     use super::*;
     use crate::{
@@ -752,7 +958,7 @@ mod tests {
         HttpResponse,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_logger() {
         let srv = |req: ServiceRequest| {
             ready(Ok(req.into_response(
@@ -774,7 +980,32 @@ mod tests {
         let _res = srv.call(req).await;
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn logger_counts_four_gibibytes_without_buffering() {
+        let srv = |req: ServiceRequest| {
+            let chunk = Bytes::from(vec![0; 1 << 20]);
+            let stream = stream::iter((0..4096).map(move |_| Ok::<_, Error>(chunk.clone())));
+
+            ready(Ok(req.into_response(HttpResponse::Ok().streaming(stream))))
+        };
+        let srv = Logger::new("%b")
+            .new_transform(srv.into_service())
+            .await
+            .unwrap();
+        let res = srv
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+
+        while let Some(chunk) = poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
+            chunk.unwrap();
+        }
+
+        assert_eq!(body.size, 1_u64 << 32);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_logger_exclude_regex() {
         let srv = |req: ServiceRequest| {
             ready(Ok(req.into_response(
@@ -797,7 +1028,7 @@ mod tests {
         let _res = srv.call(req).await.unwrap();
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_escape_percent() {
         let mut format = Format::new("%%{r}a");
 
@@ -830,7 +1061,34 @@ mod tests {
         assert_eq!(s, "%{r}a");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_unknown_remote_addr_key() {
+        let mut format = Format::new("%{x}a %s");
+
+        let req = TestRequest::default().to_srv_request();
+        let now = OffsetDateTime::now_utc();
+        for unit in &mut format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(req, HttpResponse::Ok().finish());
+        for unit in &mut format.0 {
+            unit.render_response(&res);
+        }
+
+        let entry_time = OffsetDateTime::now_utc();
+        let render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &format.0 {
+                unit.render(fmt, 1024, entry_time)?;
+            }
+            Ok(())
+        };
+        let s = format!("{}", FormatDisplay(&render));
+        assert_eq!(s, "%{x}a 200");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_url_path() {
         let mut format = Format::new("%T %U");
         let req = TestRequest::default()
@@ -862,7 +1120,7 @@ mod tests {
         assert!(s.contains("/test/route/yeah"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_format() {
         let mut format = Format::default();
 
@@ -899,7 +1157,7 @@ mod tests {
         assert!(s.contains("ACTIX-WEB"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_request_time_format() {
         let mut format = Format::new("%t");
         let req = TestRequest::default().to_srv_request();
@@ -925,7 +1183,7 @@ mod tests {
         assert!(s.contains(&now.format(&Rfc3339).unwrap()));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_remote_addr_format() {
         let mut format = Format::new("%{r}a");
 
@@ -958,7 +1216,7 @@ mod tests {
         assert!(s.contains("192.0.2.60"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_custom_closure_req_log() {
         let mut logger = Logger::new("test %{CUSTOM}xi")
             .custom_request_replace("CUSTOM", |_req: &ServiceRequest| -> String {
@@ -984,7 +1242,7 @@ mod tests {
         assert_eq!(log_output, "custom_log");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_custom_closure_response_log() {
         let mut logger = Logger::new("test %{CUSTOM}xo").custom_response_replace(
             "CUSTOM",
@@ -1016,7 +1274,7 @@ mod tests {
         assert_eq!(log_output, "custom_log");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_closure_logger_in_middleware() {
         let captured = "custom log replacement";
 
@@ -1029,5 +1287,394 @@ mod tests {
 
         let req = TestRequest::default().to_srv_request();
         srv.call(req).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_log_level_fn() {
+        let srv = |req: ServiceRequest| {
+            let status = match req.path() {
+                "/not-found" => StatusCode::NOT_FOUND,
+                "/error" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::OK,
+            };
+
+            ready(Ok(req.into_response(HttpResponse::build(status).finish())))
+        };
+
+        let logger = Logger::default()
+            .exclude("/excluded")
+            .log_level_fn(|status| {
+                if status.is_server_error() {
+                    Level::Error
+                } else if status == StatusCode::NOT_FOUND {
+                    Level::Warn
+                } else {
+                    Level::Info
+                }
+            });
+
+        let srv = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv
+            .call(TestRequest::with_uri("/").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Info);
+
+        let res = srv
+            .call(TestRequest::with_uri("/not-found").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Warn);
+
+        let res = srv
+            .call(TestRequest::with_uri("/error").to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Error);
+
+        let res = srv
+            .call(TestRequest::with_uri("/excluded").to_srv_request())
+            .await
+            .unwrap();
+        assert!(res.into_body().format.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_log_level_fn_and_log_level_override() {
+        let srv = |req: ServiceRequest| {
+            ready(Ok(
+                req.into_response(HttpResponse::InternalServerError().finish())
+            ))
+        };
+
+        let logger = Logger::default()
+            .log_level_fn(|_| Level::Error)
+            .log_level(Level::Debug);
+        let srv_static = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv_static
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Debug);
+
+        let logger = Logger::default()
+            .log_level(Level::Debug)
+            .log_level_fn(|_| Level::Error);
+        let srv_dynamic = logger.new_transform(srv.into_service()).await.unwrap();
+
+        let res = srv_dynamic
+            .call(TestRequest::default().to_srv_request())
+            .await
+            .unwrap();
+        assert_eq!(res.into_body().log_level, Level::Error);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_log_level_fn_skipped_for_excluded_path() {
+        use std::cell::Cell;
+
+        let called = Rc::new(Cell::new(false));
+        let called_clone = Rc::clone(&called);
+
+        let logger = Logger::default().exclude("/health").log_level_fn(move |_| {
+            called_clone.set(true);
+            Level::Error
+        });
+
+        let srv = logger.new_transform(test::ok_service()).await.unwrap();
+        let req = TestRequest::with_uri("/health").to_srv_request();
+        srv.call(req).await.unwrap();
+
+        assert!(!called.get());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_error_log_level_fn() {
+        use std::cell::RefCell;
+
+        use log::{LevelFilter, Log, Metadata, Record};
+
+        use crate::{error, web, App, HttpRequest};
+
+        // The logger is process-wide. Only inspect records from this test's thread.
+        thread_local! {
+            static LEVELS: RefCell<Vec<Level>> = const { RefCell::new(Vec::new()) };
+        }
+
+        struct ErrorLogs;
+
+        impl Log for ErrorLogs {
+            fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+                metadata.target() == "actix_web::middleware::logger"
+            }
+
+            fn log(&self, record: &Record<'_>) {
+                if self.enabled(record.metadata())
+                    && record.args().to_string().starts_with("Error in response: ")
+                {
+                    LEVELS.with_borrow_mut(|levels| levels.push(record.level()));
+                }
+            }
+
+            fn flush(&self) {}
+        }
+
+        log::set_logger(&ErrorLogs).unwrap();
+        let previous_level = log::max_level();
+        log::set_max_level(LevelFilter::Debug);
+
+        let logger = Logger::default().error_log_level_fn(|status| match status {
+            StatusCode::BAD_REQUEST => Level::Warn,
+            StatusCode::INTERNAL_SERVER_ERROR => Level::Error,
+            _ => panic!("unexpected response error: {status}"),
+        });
+
+        let handler = |req: HttpRequest| async move {
+            match req.path() {
+                "/bad-request" => Err(error::ErrorBadRequest("invalid input")),
+                "/server-error" => Err(error::ErrorInternalServerError("boom")),
+                _ => Ok(HttpResponse::Ok().finish()),
+            }
+        };
+
+        let app =
+            test::init_service(App::new().wrap(logger).default_service(web::to(handler))).await;
+
+        for path in ["/", "/bad-request", "/server-error"] {
+            test::call_service(&app, TestRequest::get().uri(path).to_request()).await;
+        }
+
+        log::set_max_level(previous_level);
+
+        assert_eq!(LEVELS.take(), [Level::Warn, Level::Error]);
+    }
+
+    #[test]
+    fn test_default_log_levels() {
+        let logger = Logger::default();
+        assert_eq!(logger.0.log_level.resolve(StatusCode::OK), Level::Info);
+        assert_eq!(
+            logger
+                .0
+                .log_level
+                .resolve(StatusCode::INTERNAL_SERVER_ERROR),
+            Level::Info
+        );
+
+        assert_eq!(
+            logger.0.error_log_level.resolve(StatusCode::BAD_REQUEST),
+            Level::Debug
+        );
+        assert_eq!(
+            logger
+                .0
+                .error_log_level
+                .resolve(StatusCode::INTERNAL_SERVER_ERROR),
+            Level::Debug
+        );
+    }
+
+    fn render_format(format_str: &str, uri: &str) -> String {
+        let mut format = Format::new(format_str);
+        let req = TestRequest::default().uri(uri).to_srv_request();
+
+        let now = OffsetDateTime::now_utc();
+        for unit in &mut format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let http_req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(http_req, HttpResponse::Ok().finish());
+        for unit in &mut format.0 {
+            unit.render_response(&res);
+        }
+
+        let render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &format.0 {
+                unit.render(fmt, 1024, now)?;
+            }
+            Ok(())
+        };
+
+        format!("{}", FormatDisplay(&render))
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_url_path() {
+        assert_eq!(render_format("%{redacted}U", "/test/route"), "/test/route");
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?token=secret123"),
+            "/test/route?token=***"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U",
+                "/test/route?token=secret&page=2&token=other"
+            ),
+            "/test/route?token=***&page=***&token=***"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?flag&empty=&eq=a=b==&=onlyval"),
+            "/test/route?flag&empty=***&eq=***&=***"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U",
+                "/test/route?api%5Fkey=sec%26ret&q=hello%20world"
+            ),
+            "/test/route?api%5Fkey=***&q=***"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}U", "/test/route?a=1&&b=2&"),
+            "/test/route?a=***&&b=***&"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_request_line() {
+        assert_eq!(
+            render_format("%{redacted}r", "/test/route"),
+            "GET /test/route HTTP/1.1"
+        );
+
+        assert_eq!(
+            render_format("%{redacted}r", "/test/route?token=secret&flag&eq=a=b"),
+            "GET /test/route?token=***&flag&eq=*** HTTP/1.1"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redacted_custom_replacement() {
+        assert_eq!(
+            render_format("%{redacted:[redacted]}U", "/test/route?token=secret&page=2"),
+            "/test/route?token=[redacted]&page=[redacted]"
+        );
+
+        assert_eq!(
+            render_format("%{redacted:[redacted]}r", "/test/route?token=secret&flag"),
+            "GET /test/route?token=[redacted]&flag HTTP/1.1"
+        );
+
+        assert_eq!(
+            render_format("%{redacted:}U", "/test/route?token=secret&page=2"),
+            "/test/route?token=&page="
+        );
+
+        assert_eq!(
+            render_format("%{redacted:a:b}U", "/test/route?token=secret"),
+            "/test/route?token=a:b"
+        );
+
+        assert_eq!(
+            render_format(
+                "%{redacted}U %{redacted:<hidden>}r",
+                "/test/route?token=secret"
+            ),
+            "/test/route?token=*** GET /test/route?token=<hidden> HTTP/1.1"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_unknown_and_escaped_redacted_keys() {
+        assert_eq!(
+            render_format("%{other}U %{other}r %s", "/test?a=1"),
+            "%{other}U %{other}r 200"
+        );
+
+        assert_eq!(
+            render_format(
+                "%%{redacted}U %%{redacted}r %%{redacted:[redacted]}U",
+                "/test?a=1"
+            ),
+            "%{redacted}U %{redacted}r %{redacted:[redacted]}U"
+        );
+    }
+
+    #[cfg(feature = "macros")]
+    #[tokio::test(flavor = "local")]
+    async fn test_logger_macro_matches_runtime_format() {
+        let mut macro_logger = crate::middleware::logger!(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let mut runtime_logger = Logger::new(
+            r#"%% %a "%r" "%{redacted}r" "%{redacted:[hidden]}U" %s %b %U %{r}a "%{User-Agent}i" "%{X-Test}o" %{CUSTOM_REQ}xi %{CUSTOM_RES}xo"#,
+        )
+        .custom_request_replace("CUSTOM_REQ", |_req| "req_val".to_owned())
+        .custom_response_replace("CUSTOM_RES", |_res| "res_val".to_owned());
+
+        let macro_format = &mut Rc::get_mut(&mut macro_logger.0).unwrap().format;
+        let runtime_format = &mut Rc::get_mut(&mut runtime_logger.0).unwrap().format;
+
+        let req = TestRequest::default()
+            .uri("/hello?a=1")
+            .peer_addr("127.0.0.1:8081".parse().unwrap())
+            .insert_header((
+                header::USER_AGENT,
+                header::HeaderValue::from_static("ACTIX-WEB"),
+            ))
+            .insert_header((
+                header::FORWARDED,
+                header::HeaderValue::from_static("for=192.0.2.60;proto=http;by=203.0.113.43"),
+            ))
+            .to_srv_request();
+
+        let now = OffsetDateTime::now_utc();
+
+        for unit in &mut macro_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_request(now, &req);
+        }
+
+        let http_req = TestRequest::default().to_http_request();
+        let res = ServiceResponse::new(
+            http_req,
+            HttpResponse::Ok()
+                .insert_header(("X-Test", "res-header"))
+                .finish(),
+        );
+
+        for unit in &mut macro_format.0 {
+            unit.render_response(&res);
+        }
+
+        for unit in &mut runtime_format.0 {
+            unit.render_response(&res);
+        }
+
+        let macro_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &macro_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let runtime_render = |fmt: &mut fmt::Formatter<'_>| {
+            for unit in &runtime_format.0 {
+                unit.render(fmt, 256, now)?;
+            }
+            Ok(())
+        };
+
+        let macro_output = FormatDisplay(&macro_render).to_string();
+        let runtime_output = FormatDisplay(&runtime_render).to_string();
+
+        assert_eq!(macro_output, runtime_output);
+        assert_eq!(
+            macro_output,
+            r#"% 127.0.0.1 "GET /hello?a=1 HTTP/1.1" "GET /hello?a=*** HTTP/1.1" "/hello?a=[hidden]" 200 256 /hello 192.0.2.60 "ACTIX-WEB" "res-header" req_val res_val"#
+        );
     }
 }

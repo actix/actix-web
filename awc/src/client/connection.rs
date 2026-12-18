@@ -390,9 +390,9 @@ mod test {
 
     use super::*;
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_h2_connection_drop() {
-        env_logger::try_init().ok();
+        let _ = tracing_subscriber::fmt::try_init();
 
         let addr = "127.0.0.1:0".parse::<net::SocketAddr>().unwrap();
         let listener = net::TcpListener::bind(addr).unwrap();

@@ -82,6 +82,7 @@
 use proc_macro::TokenStream;
 use quote::quote;
 
+mod logger;
 mod route;
 mod scope;
 
@@ -99,7 +100,10 @@ mod scope;
 /// - `method = "HTTP_METHOD"`: Registers HTTP method to provide guard for. Upper-case string,
 ///   "GET", "POST" for example.
 /// - `guard = "function_name"`: Registers function as guard using `actix_web::guard::fn_guard`.
+/// - `guard_obj = expression`: Registers a guard object that implements `actix_web::guard::Guard`.
 /// - `wrap = "Middleware"`: Registers a resource middleware.
+/// - `app_data = expression` registers application data for this handler. Repeat this attribute
+///   to register more values. The last value of each type takes precedence.
 ///
 /// # Notes
 /// Function name can be specified as any expression that is going to be accessible to the generate
@@ -166,7 +170,10 @@ macro_rules! method_macro {
         /// - `name = "resource_name"`: Specifies resource name for the handler. If not set, the
         ///   function name of handler is used.
         /// - `guard = "function_name"`: Registers function as guard using `actix_web::guard::fn_guard`.
+        /// - `guard_obj = expression`: Registers a guard object that implements `actix_web::guard::Guard`.
         /// - `wrap = "Middleware"`: Registers a resource middleware.
+        /// - `app_data = expression` registers application data for this handler. Repeat this attribute
+        ///   to register more values. The last value of each type takes precedence.
         ///
         /// # Notes
         /// Function name can be specified as any expression that is going to be accessible to the
@@ -236,6 +243,49 @@ pub fn scope(args: TokenStream, input: TokenStream) -> TokenStream {
     scope::with_scope(args, input)
 }
 
+/// Creates a `Logger` middleware after validating the log format string at compile time.
+///
+/// Unlike `Logger::new`, this macro rejects unknown or malformed format specifiers during
+/// compilation.
+///
+/// # Format
+///
+/// | Variable | Description |
+/// | -------- | ----------- |
+/// | `%%` | The percent sign |
+/// | `%a` | Peer IP address (or IP address of reverse proxy if used) |
+/// | `%t` | Time when the request started processing (in RFC 3339 format) |
+/// | `%r` | First line of request (Example: `GET /test HTTP/1.1`) |
+/// | `%{redacted}r` | First line of request with query parameter values replaced by `***` |
+/// | `%{redacted:TEXT}r` | First line of request with query parameter values replaced by `TEXT` |
+/// | `%s` | Response status code |
+/// | `%b` | Size of response in bytes, including HTTP headers |
+/// | `%T` | Time taken to serve the request, in seconds to 6 decimal places |
+/// | `%D` | Time taken to serve the request, in milliseconds |
+/// | `%U` | Request URL |
+/// | `%{redacted}U` | Request URL with query parameter values replaced by `***` |
+/// | `%{redacted:TEXT}U` | Request URL with query parameter values replaced by `TEXT` |
+/// | `%{r}a` | "Real IP" remote address |
+/// | `%{FOO}i` | `request.headers["FOO"]` |
+/// | `%{FOO}o` | `response.headers["FOO"]` |
+/// | `%{FOO}e` | `env_var["FOO"]` |
+/// | `%{FOO}xi` | Custom request replacement labelled `"FOO"` |
+/// | `%{FOO}xo` | Custom response replacement labelled `"FOO"` |
+///
+/// # Examples
+///
+/// ```
+/// use actix_web::App;
+/// use actix_web_codegen::logger;
+///
+/// let app = App::new()
+///     .wrap(logger!("%a \"%r\" %s %{User-Agent}i %T"));
+/// ```
+#[proc_macro]
+pub fn logger(input: TokenStream) -> TokenStream {
+    logger::expand_logger(input)
+}
+
 /// Marks async main function as the Actix Web system entry-point.
 ///
 /// Note that Actix Web also works under `#[tokio::main]` since version 4.0. However, this macro is
@@ -264,7 +314,7 @@ pub fn main(_: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Examples
 /// ```
-/// #[actix_web::test]
+/// #[tokio::test(flavor = "local")]
 /// async fn test() {
 ///     assert_eq!(async { "Hello world" }.await, "Hello world");
 /// }

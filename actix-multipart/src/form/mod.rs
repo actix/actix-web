@@ -364,7 +364,7 @@ pub async fn discard_field(mut field: Field, limits: &mut Limits) -> Result<(), 
 /// You can also use [`Vec<T>`](Vec) and [`Option<T>`](Option) provided that `T: FieldReader`.
 ///
 /// A [`Vec`] field corresponds to an upload with multiple parts under the [same field
-/// name](https://www.rfc-editor.org/rfc/rfc7578#section-4.3).
+/// name](https://www.rfc-editor.org/info/rfc7578/#section-4.3).
 ///
 /// ```rust
 /// use actix_multipart::form::{tempfile::TempFile, text::Text, MultipartForm};
@@ -655,7 +655,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_options() {
         let srv = actix_test::start(|| App::new().route("/", web::post().to(test_options_route)));
 
@@ -685,7 +685,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_vec() {
         let srv = actix_test::start(|| App::new().route("/", web::post().to(test_vec_route)));
 
@@ -718,7 +718,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_option_vec() {
         let srv =
             actix_test::start(|| App::new().route("/", web::post().to(test_option_vec_route)));
@@ -749,7 +749,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_field_renaming() {
         let srv =
             actix_test::start(|| App::new().route("/", web::post().to(test_field_renaming_route)));
@@ -779,7 +779,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_deny_unknown() {
         let srv = actix_test::start(|| {
             App::new()
@@ -835,7 +835,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_duplicate_field() {
         let srv = actix_test::start(|| {
             App::new()
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_discarded_fields_count_towards_total_limit() {
         let srv = actix_test::start(|| {
             App::new()
@@ -880,16 +880,16 @@ mod tests {
         form.add_text("field", "7 bytes");
         form.add_text("unknown", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/unknown").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         let mut form = multipart::Form::default();
         form.add_text("field", "first_value");
         form.add_text("field", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/duplicate").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_max_parts() {
         #[derive(MultipartForm)]
         struct Upload {
@@ -923,7 +923,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_derived_max_parts() {
         #[derive(MultipartForm)]
         #[multipart(max_parts = 2)]
@@ -966,7 +966,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_configured_max_parts() {
         #[derive(MultipartForm)]
         struct Upload {
@@ -1015,7 +1015,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_discarded_fields_count_towards_max_parts() {
         let app = init_service(
             App::new()
@@ -1067,7 +1067,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_memory_limits() {
         let srv = actix_test::start(|| {
             App::new()
@@ -1084,7 +1084,7 @@ mod tests {
         let mut form = multipart::Form::default();
         form.add_text("field", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/text").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         // Memory limit should not apply when the data is being streamed to disk
         let mut form = multipart::Form::default();
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_total_limit() {
         let srv = actix_test::start(|| {
             App::new()
@@ -1116,13 +1116,13 @@ mod tests {
         let mut form = multipart::Form::default();
         form.add_text("field", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/text").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         // Exceeds the 20 byte overall limit
         let mut form = multipart::Form::default();
         form.add_text("field", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/file").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[derive(MultipartForm)]
@@ -1138,7 +1138,7 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_field_level_limits() {
         let srv = actix_test::start(|| {
             App::new()
@@ -1160,7 +1160,7 @@ mod tests {
         let mut form = multipart::Form::default();
         form.add_text("field", "this string is more than 30 bytes long");
         let response = send_form(&srv, form, "/").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         // Total of values (14 bytes) is within 30 byte limit for "field"
         let mut form = multipart::Form::default();
@@ -1174,10 +1174,10 @@ mod tests {
         form.add_text("field", "this string is 28 bytes long");
         form.add_text("field", "this string is 28 bytes long");
         let response = send_form(&srv, form, "/").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn non_multipart_form_data() {
         #[derive(MultipartForm)]
         struct TestNonMultipartFormData {
@@ -1213,7 +1213,7 @@ mod tests {
     }
 
     #[should_panic(expected = "Field should not be polled after completion")]
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
     async fn field_try_next_panic() {
         #[derive(Debug)]
         struct NullSink;

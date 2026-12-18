@@ -2,9 +2,7 @@
 
 use std::{
     borrow::Cow,
-    fmt,
     future::Future,
-    ops,
     pin::Pin,
     rc::Rc,
     task::{Context, Poll},
@@ -87,24 +85,13 @@ use crate::{
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Form<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Form<T> => T);
+impl_more::forward_display!(<T> in Form<T>);
+
 impl<T> Form<T> {
     /// Unwrap into inner `T` value.
     pub fn into_inner(self) -> T {
         self.0
-    }
-}
-
-impl<T> ops::Deref for Form<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Form<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
     }
 }
 
@@ -168,12 +155,6 @@ where
         };
 
         Poll::Ready(res)
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Form<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 
@@ -438,7 +419,7 @@ mod tests {
         counter: i64,
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_form() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((CONTENT_TYPE, "application/x-www-form-urlencoded"))
@@ -467,7 +448,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_urlencoded_error() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((CONTENT_TYPE, "application/x-www-form-urlencoded"))
@@ -494,7 +475,7 @@ mod tests {
         assert!(eq(info.err().unwrap(), UrlencodedError::ContentType));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_urlencoded() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((CONTENT_TYPE, "application/x-www-form-urlencoded"))
@@ -530,7 +511,15 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn response_serialization_failure_is_a_server_error() {
+        let req = TestRequest::default().to_http_request();
+        let res = Form(42_u32).respond_to(&req);
+
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_responder() {
         let req = TestRequest::default().to_http_request();
 
@@ -547,7 +536,7 @@ mod tests {
         assert_body_eq!(res, b"hello=world&counter=123");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_with_config_in_data_wrapper() {
         let ctype = HeaderValue::from_static("application/x-www-form-urlencoded");
 

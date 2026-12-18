@@ -2,6 +2,7 @@ use std::{cell::Cell, convert::Infallible, pin::pin};
 
 use actix_service::fn_service;
 use tokio::io::ReadBuf;
+use tokio_test::assert_pending;
 
 use super::*;
 use crate::{
@@ -112,7 +113,7 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
 
     // Pending is expected even after a complete response: the keep-alive
     // connection stays open and waits for another request.
-    assert!(dispatcher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
     if partial {
         let DispatcherState::Normal { inner } = &dispatcher.inner else {
@@ -123,7 +124,7 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
 
         // Let the dispatcher finish the same response after the simulated blocked write.
         allowance.set(usize::MAX);
-        assert!(dispatcher.as_mut().poll(&mut cx).is_pending());
+        assert_pending!(dispatcher.as_mut().poll(&mut cx));
     }
 
     // try_reclaim does not allocate. If the old backing allocation survived,
@@ -168,7 +169,7 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
 
     // The connection must remain usable, including after a partial write.
     io.extend_read_buf("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(dispatcher.as_mut().poll(&mut cx).is_pending());
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
     let second_response = io.take_write_buf();
     let second_body_start = second_response
         .windows(4)
@@ -193,40 +194,40 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn oversized_write_buffer_released_after_flush() {
     check_buffer_retention(1024 * 1024, 32 * 1024, false, true).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn oversized_write_buffer_released_after_partial_write() {
     check_buffer_retention(1024 * 1024, 32 * 1024, true, true).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn normal_write_buffer_reused_after_flush() {
     check_buffer_retention(1024, 32 * 1024, false, false).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn configured_write_buffer_reused_after_flush() {
     // A custom watermark above 128 KiB also raises the retention limit.
     check_buffer_retention(256 * 1024, 1024 * 1024, false, false).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn small_write_watermark_preserves_normal_buffer() {
     // A small watermark must not lower the 128 KiB retention limit.
     check_buffer_retention(64 * 1024, 8 * 1024, false, false).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn buffer_above_configured_write_watermark_released() {
     // A larger watermark sets the limit directly; it is not multiplied by four.
     check_buffer_retention(512 * 1024, 256 * 1024, false, true).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn blocked_sized_body_retains_write_buffer() {
     const BODY_LEN: usize = 64 * 1024;
 
@@ -258,7 +259,7 @@ async fn blocked_sized_body_retains_write_buffer() {
         let mut dispatcher = pin!(dispatcher);
         let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
 
-        assert!(dispatcher.as_mut().poll(&mut cx).is_pending());
+        assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
         let DispatcherState::Normal { inner } = &dispatcher.inner else {
             panic!()
@@ -280,7 +281,7 @@ async fn blocked_sized_body_retains_write_buffer() {
         let retained_capacity = inner.write_buf.capacity();
 
         allowance.set(usize::MAX);
-        assert!(dispatcher.as_mut().poll(&mut cx).is_pending());
+        assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
         let response = io.take_write_buf();
         let body_start = response

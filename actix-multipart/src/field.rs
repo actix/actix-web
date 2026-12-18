@@ -79,7 +79,7 @@ impl Field {
 
     /// Returns a reference to the field's content (mime) type, if it is supplied by the client.
     ///
-    /// According to [RFC 7578](https://www.rfc-editor.org/rfc/rfc7578#section-4.4), if it is not
+    /// According to [RFC 7578](https://www.rfc-editor.org/info/rfc7578/#section-4.4), if it is not
     /// present, it should default to "text/plain". Note it is the responsibility of the client to
     /// provide the appropriate content type, there is no attempt to validate this by the server.
     pub fn content_type(&self) -> Option<&Mime> {
@@ -101,7 +101,7 @@ impl Field {
     /// The [`name()`](Self::name) method is also provided as a convenience for obtaining the
     /// aforementioned name parameter.
     ///
-    /// [RFC 7578 §4.2]: https://datatracker.ietf.org/doc/html/rfc7578#section-4.2
+    /// [RFC 7578 §4.2]: https://www.rfc-editor.org/info/rfc7578/#section-4.2
     pub fn content_disposition(&self) -> Option<&ContentDisposition> {
         self.content_disposition.as_ref()
     }
@@ -572,6 +572,7 @@ impl InnerField {
 #[cfg(test)]
 mod tests {
     use actix_http::h1;
+    use futures_test::assert_stream_pending;
     use futures_util::{stream, FutureExt as _, StreamExt as _};
 
     use super::*;
@@ -603,7 +604,7 @@ mod tests {
         (bytes, headers)
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn bytes_unlimited() {
         let (body, headers) = create_double_request_with_header();
 
@@ -632,7 +633,7 @@ mod tests {
         assert_eq!(field, "two+two+two");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn bytes_limited() {
         let (body, headers) = create_double_request_with_header();
 
@@ -660,7 +661,7 @@ mod tests {
         assert_eq!(field, "two+two+two");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn boundary_marker_split_across_chunks() {
         let (body, headers) = create_double_request_with_header();
         let boundary_start = memchr::memmem::find_iter(&body, b"\r\n--")
@@ -680,11 +681,9 @@ mod tests {
             .expect("Multipart should have two fields")
             .expect("Multipart body should be well formatted");
         assert_eq!(field.next().await.unwrap().unwrap(), "one+one+one");
-        let next = field.next().now_or_never();
-        assert!(
-            next.is_none(),
-            "partial boundary marker should not be emitted as field data: {next:?}",
-        );
+
+        // A partial boundary marker must not be emitted as field data.
+        assert_stream_pending!(field);
 
         tx.feed_data(body.slice(boundary_marker_end..));
         assert!(field.next().await.is_none());
@@ -702,7 +701,7 @@ mod tests {
         assert_eq!(field, "two+two+two");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn bare_cr_before_boundary_is_field_data() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -734,7 +733,7 @@ mod tests {
 
             if split {
                 assert_eq!(field.next().await.unwrap().unwrap(), "one");
-                assert!(field.next().now_or_never().is_none());
+                assert_stream_pending!(field);
 
                 // Consume the first chunk before the bare CR can enter the parser buffer.
                 tx.feed_data(body.slice(bare_cr..));
@@ -832,7 +831,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn marker_candidates_and_all_chunk_splits_preserve_field_data() {
         for content_type in [
             "",

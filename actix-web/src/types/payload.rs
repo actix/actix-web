@@ -17,8 +17,10 @@ use futures_core::{ready, stream::Stream};
 use mime::Mime;
 
 use crate::{
-    body, dev, error::ErrorBadRequest, http::header, web, Error, FromRequest, HttpMessage,
-    HttpRequest,
+    body, dev,
+    error::{ErrorBadRequest, ErrorUnsupportedMediaType},
+    http::header,
+    web, Error, FromRequest, HttpMessage, HttpRequest,
 };
 
 /// Extract a request's raw payload stream.
@@ -305,11 +307,10 @@ impl PayloadConfig {
         // check content-type
         if let Some(ref mt) = self.mimetype {
             match req.mime_type() {
-                Ok(Some(ref req_mt)) => {
-                    if mt != req_mt {
-                        return Err(ErrorBadRequest("Unexpected Content-Type"));
-                    }
+                Ok(Some(ref req_mt)) if mt != req_mt => {
+                    return Err(ErrorUnsupportedMediaType("Unexpected Content-Type"));
                 }
+                Ok(Some(_)) => {}
                 Ok(None) => {
                     return Err(ErrorBadRequest("Content-Type is expected"));
                 }
@@ -458,7 +459,7 @@ mod tests {
         App, Responder,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn payload_to_bytes() {
         async fn payload_handler(pl: Payload) -> crate::Result<impl Responder> {
             pl.to_bytes().await
@@ -501,7 +502,7 @@ mod tests {
         assert_eq!(body, "12345");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_payload_config() {
         let req = TestRequest::default().to_http_request();
         let cfg = PayloadConfig::default().mimetype(mime::APPLICATION_JSON);
@@ -520,7 +521,7 @@ mod tests {
 
     // allow deprecated App::data
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_config_recall_locations() {
         async fn bytes_handler(_: Bytes) -> impl Responder {
             "payload is probably json bytes"
@@ -559,6 +560,12 @@ mod tests {
         let resp = call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
+        let req = TestRequest::with_uri("/bytes-app-data")
+            .insert_header(header::ContentType(mime::TEXT_PLAIN))
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
         let req = TestRequest::with_uri("/bytes-data").to_request();
         let resp = call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -596,7 +603,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_bytes() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((header::CONTENT_LENGTH, "11"))
@@ -607,7 +614,7 @@ mod tests {
         assert_eq!(s, Bytes::from_static(b"hello=world"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_string() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((header::CONTENT_LENGTH, "11"))
@@ -618,7 +625,7 @@ mod tests {
         assert_eq!(s, "hello=world");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_message_body() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((header::CONTENT_LENGTH, "xxxx"))

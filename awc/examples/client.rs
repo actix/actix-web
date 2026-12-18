@@ -6,6 +6,7 @@ use std::{error::Error as StdError, sync::Arc};
 
 use rustls::ClientConfig;
 use rustls_platform_verifier::ConfigVerifierExt as _;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[actix_rt::main]
 async fn main() -> Result<(), Box<dyn StdError>> {
@@ -13,7 +14,15 @@ async fn main() -> Result<(), Box<dyn StdError>> {
         .install_default()
         .unwrap();
 
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
 
     let mut config = ClientConfig::with_platform_verifier();
 

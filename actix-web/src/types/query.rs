@@ -1,6 +1,6 @@
 //! For query parameter extractor documentation, see [`Query`].
 
-use std::{fmt, ops, sync::Arc};
+use std::sync::Arc;
 
 #[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
@@ -61,6 +61,9 @@ use crate::{dev::Payload, error::QueryPayloadError, Error, FromRequest, HttpRequ
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Query<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Query<T> => T);
+impl_more::forward_display!(<T> in Query<T>);
+
 impl<T> Query<T> {
     /// Unwrap into inner `T` value.
     pub fn into_inner(self) -> T {
@@ -83,26 +86,6 @@ impl<T: DeserializeOwned> Query<T> {
         serde_urlencoded::from_str::<T>(query_str)
             .map(Self)
             .map_err(QueryPayloadError::Deserialize)
-    }
-}
-
-impl<T> ops::Deref for Query<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Query<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Query<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 
@@ -200,7 +183,7 @@ mod tests {
         id: String,
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service_request_extract() {
         let req = TestRequest::with_uri("/name/user1/").to_srv_request();
         assert!(Query::<Id>::from_query(req.query_string()).is_err());
@@ -219,7 +202,7 @@ mod tests {
         assert_eq!(s.id, "test1");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_request_extract() {
         let req = TestRequest::with_uri("/name/user1/").to_srv_request();
         let (req, mut pl) = req.into_parts();
@@ -240,7 +223,7 @@ mod tests {
         assert_eq!(s.id, "test1");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     #[should_panic]
     async fn test_tuple_panic() {
         let req = TestRequest::with_uri("/?one=1&two=2").to_srv_request();
@@ -251,7 +234,7 @@ mod tests {
             .unwrap();
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_custom_error_responder() {
         let req = TestRequest::with_uri("/name/user1/")
             .app_data(QueryConfig::default().error_handler(|e, _| {

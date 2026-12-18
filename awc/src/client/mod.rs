@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Duration};
 use actix_http::{error::HttpError, header::HeaderMap, Method, RequestHead, Uri};
 use actix_rt::net::TcpStream;
 use actix_service::Service;
-pub use actix_tls::connect::{
+pub(crate) use actix_tls::connect::{
     ConnectError as TcpConnectError, ConnectInfo, Connection as TcpConnection,
 };
 
@@ -19,15 +19,25 @@ mod h1proto;
 mod h2proto;
 mod pool;
 
-pub use self::{
+pub(crate) use self::{
     connection::{Connection, ConnectionIo},
-    connector::{Connector, ConnectorService},
+    connector::ConnectorService,
+};
+pub use self::{
+    connector::Connector,
     error::{ConnectError, FreezeRequestError, InvalidUrl, SendRequestError},
 };
 
+/// Connection parameters for a request.
 #[derive(Clone)]
 pub struct Connect {
+    /// Request URI. Its host name identifies the server for HTTP and TLS.
     pub uri: Uri,
+
+    /// Explicit TCP destination supplied by the caller, if any.
+    ///
+    /// With `None`, the connector resolves the URI host when it needs a new connection.
+    /// The result of that lookup is never stored here.
     pub addr: Option<std::net::SocketAddr>,
 }
 

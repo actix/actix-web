@@ -1,6 +1,5 @@
 use std::{
     fmt, io,
-    ops::Deref,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -16,19 +15,49 @@ use actix_web::{
 use futures_core::future::LocalBoxFuture;
 
 use crate::{
-    named, Directory, DirectoryRenderer, FilesError, HttpService, MimeOverride, NamedFile,
-    PathBufWrap, PathFilter,
+    named, Directory, DirectoryRenderer, FilesError, HiddenFilesPolicy, HttpService, MimeOverride,
+    NamedFile, PathBufWrap, PathFilter,
 };
 
 /// Assembled file serving service.
 #[derive(Clone)]
 pub struct FilesService(pub(crate) Rc<FilesServiceInner>);
 
-impl Deref for FilesService {
-    type Target = FilesServiceInner;
+impl_more::impl_deref!(FilesService => FilesServiceInner);
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl fmt::Debug for FilesService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(inner) = self;
+        let FilesServiceInner {
+            directories,
+            index,
+            show_index,
+            redirect_to_slash,
+            default: _,
+            renderer: _,
+            mime_override: _,
+            path_filter: _,
+            file_flags,
+            guards: _,
+            follow_symlinks,
+            hidden_files,
+            try_compressed,
+            size_threshold,
+            with_permanent_redirect,
+        } = inner.as_ref();
+
+        f.debug_struct("FilesService")
+            .field("directories", directories)
+            .field("index", index)
+            .field("show_index", show_index)
+            .field("redirect_to_slash", redirect_to_slash)
+            .field("with_permanent_redirect", with_permanent_redirect)
+            .field("file_flags", file_flags)
+            .field("follow_symlinks", follow_symlinks)
+            .field("hidden_files", hidden_files)
+            .field("try_compressed", try_compressed)
+            .field("size_threshold", size_threshold)
+            .finish_non_exhaustive()
     }
 }
 
@@ -43,7 +72,8 @@ pub struct FilesServiceInner {
     pub(crate) path_filter: Option<Rc<PathFilter>>,
     pub(crate) file_flags: named::Flags,
     pub(crate) guards: Option<Rc<dyn Guard>>,
-    pub(crate) hidden_files: bool,
+    pub(crate) follow_symlinks: bool,
+    pub(crate) hidden_files: HiddenFilesPolicy,
     pub(crate) try_compressed: bool,
     pub(crate) size_threshold: u64,
     pub(crate) with_permanent_redirect: bool,
@@ -56,49 +86,61 @@ impl fmt::Debug for FilesServiceInner {
 }
 
 impl FilesService {
-    /// Opens a file after checking its resolved path on Windows.
+    /// Checks a path for symbolic links below the serving root.
     ///
-    /// `directory` is the canonical path of the configured serving root. On Windows, returns
-    /// errors from [`Self::canonicalize_path`]. On all platforms, returns file-open errors.
-    fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        #[cfg(windows)]
-        self.canonicalize_path(directory, path)?;
-
-        #[cfg(not(windows))]
-        let _ = directory;
-
-        NamedFile::open(path)
-    }
-
-    /// Resolves a path and applies the hidden-file policy to the resolved names on Windows.
+    /// Skips the check when link following is enabled. Otherwise, checks each component
+    /// of `path` after `directory`, including the final entry.
     ///
-    /// `directory` must be the canonical path of the configured serving root. When hidden files
-    /// are disabled, checks components below that root for a leading dot. If the resolved path
-    /// is outside the root, checks all of its components instead.
-    ///
-    /// Returns [`io::ErrorKind::NotFound`] for a hidden path on Windows, or an error from
-    /// [`Path::canonicalize`] if the path cannot be resolved.
-    fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
-        let resolved = path.canonicalize()?;
+    /// Returns [`io::ErrorKind::NotFound`] if `path` does not start with `directory` or
+    /// if a checked component is a symbolic link. Returns any error from reading metadata.
+    fn check_symlinks(&self, directory: &Path, path: &Path) -> io::Result<()> {
+        if self.follow_symlinks {
+            return Ok(());
+        }
 
-        #[cfg(windows)]
-        if !self.hidden_files {
-            // Windows short names can hide a leading dot. Check the resolved names, excluding
-            // the configured root. For symlinks outside the root, check the full target path.
-            let relative = resolved.strip_prefix(directory).unwrap_or(&resolved);
+        let mut current = directory.to_owned();
+        let relative = path
+            .strip_prefix(directory)
+            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Symbolic link disabled"))?;
 
-            if relative.components().any(|component| {
-                matches!(
-                    component,
-                    std::path::Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")
-                )
-            }) {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "hidden file"));
+        for component in relative.components() {
+            current.push(component);
+
+            if current.symlink_metadata()?.is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Symbolic link disabled",
+                ));
             }
         }
 
-        #[cfg(not(windows))]
-        let _ = directory;
+        Ok(())
+    }
+
+    /// Opens a file after checking its path.
+    ///
+    /// `directory` is the canonical path of the configured serving root.
+    fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
+        self.canonicalize_path(directory, path)?;
+        NamedFile::open(path)
+    }
+
+    /// Resolves a path and applies the hidden-file policy to the resolved names.
+    ///
+    /// `directory` must be the canonical path of the configured serving root. Components below
+    /// that root are validated against [`HiddenFilesPolicy`]. If the resolved path is outside the
+    /// root, all of its components are checked unless [`HiddenFilesPolicy::AllowAll`] is set.
+    ///
+    /// Returns [`io::ErrorKind::NotFound`] for a disallowed hidden path, or an error from
+    /// [`Path::canonicalize()`] if the path cannot be resolved.
+    fn canonicalize_path(&self, directory: &Path, path: &Path) -> io::Result<PathBuf> {
+        self.check_symlinks(directory, path)?;
+
+        let resolved = path.canonicalize()?;
+
+        if !self.hidden_files.allows_resolved_path(directory, &resolved) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "hidden file"));
+        }
 
         Ok(resolved)
     }
@@ -170,10 +212,11 @@ impl FilesService {
     }
 }
 
-impl fmt::Debug for FilesService {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FilesService")
-    }
+fn is_path_miss(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
 }
 
 impl Service<ServiceRequest> for FilesService {
@@ -196,18 +239,23 @@ impl Service<ServiceRequest> for FilesService {
 
         Box::pin(async move {
             if !is_method_valid {
+                let mut res = HttpResponse::MethodNotAllowed();
+                res.insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8));
+                if this.guards.is_none() {
+                    res.insert_header(header::Allow(vec![Method::GET, Method::HEAD]));
+                }
                 return Ok(req.into_response(
-                    HttpResponse::MethodNotAllowed()
-                        .insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8))
-                        .body("Request did not meet this resource's requirements."),
+                    res.body("Request did not meet this resource's requirements."),
                 ));
             }
 
-            let path_on_disk =
-                match PathBufWrap::parse_path(req.match_info().unprocessed(), this.hidden_files) {
-                    Ok(item) => item,
-                    Err(err) => return Ok(req.error_response(err)),
-                };
+            let path_on_disk = match PathBufWrap::parse_path_with_policy(
+                req.match_info().unprocessed(),
+                this.hidden_files,
+            ) {
+                Ok(item) => item,
+                Err(err) => return Ok(req.error_response(err)),
+            };
 
             if let Some(filter) = &this.path_filter {
                 if !filter(path_on_disk.as_ref(), req.head()) {
@@ -227,9 +275,12 @@ impl Service<ServiceRequest> for FilesService {
                 // full file path
                 let path = directory.join(&path_on_disk);
 
+                let resolved = this.canonicalize_path(directory, &path);
+                let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
+
                 // Try serving pre-compressed file even if the uncompressed file doesn't exist yet.
                 // Still handle directories (index/listing) through the normal branch below.
-                if this.try_compressed && !path.is_dir() {
+                if this.try_compressed && !is_dir {
                     if let Some((named_file, encoding)) =
                         find_compressed(&req, &path, &this, directory).await
                     {
@@ -237,11 +288,8 @@ impl Service<ServiceRequest> for FilesService {
                     }
                 }
 
-                if let Err(err) = this.canonicalize_path(directory, &path) {
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) {
+                if let Err(err) = resolved {
+                    if is_path_miss(&err) {
                         last_miss = Some(err);
                         continue;
                     }
@@ -249,12 +297,15 @@ impl Service<ServiceRequest> for FilesService {
                     return this.handle_err(err, req).await;
                 }
 
-                if path.is_dir() {
+                if is_dir {
                     if this.redirect_to_slash
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
                     {
-                        let redirect_to = format!("{}/", req.path());
+                        let redirect_to = match req.uri().query() {
+                            Some(query) => format!("{}/?{query}", req.path()),
+                            None => format!("{}/", req.path()),
+                        };
 
                         let response = if this.with_permanent_redirect {
                             HttpResponse::PermanentRedirect()
@@ -282,12 +333,7 @@ impl Service<ServiceRequest> for FilesService {
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                                Err(err)
-                                    if matches!(
-                                        err.kind(),
-                                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                                    ) =>
-                                {
+                                Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =
                                             Some((directory.to_path_buf(), path.clone()));
@@ -312,12 +358,7 @@ impl Service<ServiceRequest> for FilesService {
                 } else {
                     match NamedFile::open(&path) {
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                        Err(err)
-                            if matches!(
-                                err.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) =>
-                        {
+                        Err(err) if is_path_miss(&err) => {
                             last_miss = Some(err);
                         }
                         Err(err) => return this.handle_err(err, req).await,
@@ -336,7 +377,9 @@ impl Service<ServiceRequest> for FilesService {
                 ));
             }
 
+            // Only NotFound maps to a 404 when there is no default handler.
             let err = last_miss
+                .filter(|err| err.kind() == io::ErrorKind::NotFound)
                 .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
             this.handle_err(err, req).await
         })
@@ -435,7 +478,7 @@ mod tests {
         test, App,
     };
 
-    use crate::Files;
+    use crate::{Files, HiddenFilesPolicy};
 
     fn short_name(path: &Path) -> String {
         let output = Command::new("cmd")
@@ -467,7 +510,7 @@ mod tests {
         name
     }
 
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
     #[ignore = "requires an NTFS temporary directory with 8.3 name creation enabled"]
     async fn hidden_short_names() {
         let temp = tempfile::tempdir().unwrap();
@@ -498,7 +541,7 @@ mod tests {
                 .try_compressed();
 
             if allow_hidden {
-                files = files.use_hidden_files();
+                files = files.hidden_files_policy(HiddenFilesPolicy::AllowAll);
             }
 
             let app = test::init_service(App::new().service(files)).await;

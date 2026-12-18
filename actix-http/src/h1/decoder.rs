@@ -8,7 +8,7 @@ use http::{
 };
 use tracing::{debug, error, trace};
 
-use super::chunked::ChunkedState;
+use super::chunked::{ChunkedLimits, ChunkedState};
 use crate::{error::ParseError, header::HeaderMap, ConnectionType, Request, ResponseHead};
 
 pub(crate) const MAX_BUFFER_SIZE: usize = 131_072;
@@ -90,7 +90,8 @@ pub(crate) trait MessageType: Sized {
             let headers = self.headers_mut();
 
             for idx in raw_headers.iter() {
-                let name = HeaderName::from_bytes(&slice[idx.name.0..idx.name.1]).unwrap();
+                let name = HeaderName::from_bytes(&slice[idx.name.0..idx.name.1])
+                    .map_err(|_| ParseError::Header)?;
 
                 // SAFETY: httparse already checks header value is only visible ASCII bytes
                 // from_maybe_shared_unchecked contains debug assertions so they are omitted here
@@ -223,13 +224,16 @@ pub(crate) trait MessageType: Sized {
             self.set_expect()
         }
 
-        // https://datatracker.ietf.org/doc/html/rfc7230#section-3.3.3
+        // https://www.rfc-editor.org/info/rfc7230/#section-3.3.3
         if chunked {
             // Chunked encoding
             Ok(PayloadLength::Payload(PayloadType::Payload(
                 PayloadDecoder::chunked(),
             )))
-        } else if has_upgrade_websocket {
+        } else if has_upgrade_websocket
+            && ka == Some(ConnectionType::Upgrade)
+            && content_length.unwrap_or(0) == 0
+        {
             Ok(PayloadLength::UpgradeWebSocket)
         } else if let Some(len) = content_length {
             // Content-Length
@@ -276,7 +280,27 @@ impl MessageType for Request {
                 httparse::Status::Complete(len) => {
                     let method = Method::from_bytes(req.method.unwrap().as_bytes())
                         .map_err(|_| ParseError::Method)?;
-                    let uri = Uri::try_from(req.path.unwrap())?;
+                    let target = req.path.unwrap();
+                    // Check the wire form before Uri parsing discards a fragment.
+                    if target.contains('#') || (target == "*" && method != Method::OPTIONS) {
+                        return Err(ParseError::RequestTarget);
+                    }
+
+                    let uri = Uri::try_from(target)?;
+
+                    // Reject userinfo in the request-target authority. Senders must not
+                    // include userinfo in http/https request targets (RFC 9110 §4.2.4),
+                    // and authority-form (CONNECT) forbids it syntactically (RFC 9112 §3.2.3).
+                    // Rejecting it here prevents userinfo from reaching downstream callers
+                    // through `Uri::authority()`. Check the parsed authority rather than
+                    // the wire target because '@' is valid in path and query components.
+                    if uri
+                        .authority()
+                        .is_some_and(|authority| authority.as_str().contains('@'))
+                    {
+                        return Err(ParseError::RequestTarget);
+                    }
+
                     let version = if req.version.unwrap() == 1 {
                         Version::HTTP_11
                     } else {
@@ -304,10 +328,27 @@ impl MessageType for Request {
         // convert headers
         let mut length = msg.set_headers(&src.split_to(len).freeze(), &headers[..h_len], ver)?;
 
-        // disallow HTTP/1.1 requests that do not contain a Host header
-        // see https://datatracker.ietf.org/doc/html/rfc9112#section-3.2
-        if ver == Version::HTTP_11 && !msg.head().headers.contains_key(header::HOST) {
+        if let Some(host) = msg.head().headers.get(header::HOST) {
+            // Host contains only the host and optional port, never other URI components.
+            if host
+                .as_bytes()
+                .iter()
+                .any(|b| matches!(b, b'@' | b'/' | b'?' | b'#'))
+            {
+                return Err(ParseError::Header);
+            }
+
+            if ver == Version::HTTP_11 && host.is_empty() && uri.authority().is_none() {
+                debug!("empty authority for HTTP/1.1 request");
+                return Err(ParseError::Header);
+            }
+        } else if ver == Version::HTTP_11 {
             debug!("missing Host header for HTTP/1.1 request");
+            return Err(ParseError::Header);
+        }
+
+        if msg.head().headers.get_all(header::CONTENT_TYPE).len() > 1 {
+            debug!("multiple Content-Type headers not allowed");
             return Err(ParseError::Header);
         }
 
@@ -329,7 +370,7 @@ impl MessageType for Request {
         }
 
         // disallow HTTP/1.0 POST requests that do not contain a Content-Length headers
-        // see https://datatracker.ietf.org/doc/html/rfc1945#section-7.2.2
+        // see https://www.rfc-editor.org/info/rfc1945/#section-7.2.2
         if ver == Version::HTTP_10 && method == Method::POST && length.is_none() {
             debug!("no Content-Length specified for HTTP/1.0 POST request");
             return Err(ParseError::Header);
@@ -522,7 +563,11 @@ impl PayloadDecoder {
     /// Constructs a chunked encoding decoder.
     pub fn chunked() -> PayloadDecoder {
         PayloadDecoder {
-            kind: Kind::Chunked(ChunkedState::SizeFirst, 0),
+            kind: Kind::Chunked {
+                state: ChunkedState::SizeFirst,
+                remaining: 0,
+                limits: ChunkedLimits::default(),
+            },
         }
     }
 
@@ -530,15 +575,37 @@ impl PayloadDecoder {
     pub fn eof() -> PayloadDecoder {
         PayloadDecoder { kind: Kind::Eof }
     }
+
+    /// Whether a closed connection still owes this decoder body bytes.
+    ///
+    /// A response with no length is finished by the close itself, so that case
+    /// does not count.
+    pub(crate) fn expects_more(&self) -> bool {
+        match &self.kind {
+            Kind::Length(remaining) => *remaining > 0,
+            Kind::Chunked { state, .. } => *state != ChunkedState::End,
+            Kind::Eof => false,
+        }
+    }
 }
 
+/// Framing state for one HTTP/1 payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     /// A reader used when a `Content-Length` header is passed with a positive integer.
     Length(u64),
 
     /// A reader used when `Transfer-Encoding` is `chunked`.
-    Chunked(ChunkedState, u64),
+    Chunked {
+        /// Position at which to resume decoding after a partial read.
+        state: ChunkedState,
+
+        /// Size accumulated from hexadecimal digits, then the number of unread chunk data bytes.
+        remaining: u64,
+
+        /// Framing counters shared by all chunks and trailers in this body.
+        limits: ChunkedLimits,
+    },
 
     /// A reader used for responses that don't indicate a length or chunked.
     ///
@@ -553,7 +620,7 @@ enum Kind {
     /// > message body length cannot be determined reliably; the server MUST respond with the 400
     /// > (Bad Request) status code and then close the connection.
     ///
-    /// [RFC 7230 §3.3.3]: https://datatracker.ietf.org/doc/html/rfc7230#section-3.3.3
+    /// [RFC 7230 §3.3.3]: https://www.rfc-editor.org/info/rfc7230/#section-3.3.3
     Eof,
 }
 
@@ -584,12 +651,16 @@ impl Decoder for PayloadDecoder {
                 }
             }
 
-            Kind::Chunked(ref mut state, ref mut size) => {
+            Kind::Chunked {
+                ref mut state,
+                ref mut remaining,
+                ref mut limits,
+            } => {
                 loop {
                     let mut buf = None;
 
                     // advances the chunked state
-                    *state = match state.step(src, size, &mut buf) {
+                    *state = match state.step(src, remaining, limits, &mut buf) {
                         Poll::Pending => return Ok(None),
                         Poll::Ready(Ok(state)) => state,
                         Poll::Ready(Err(err)) => return Err(err),
@@ -1135,6 +1206,35 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_websocket_without_connection_does_not_shadow_content_length() {
+        let mut buf = BytesMut::from(
+            "POST /test HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             upgrade: websocket\r\n\
+             content-length: 5\r\n\
+             \r\n\
+             helloNEXT",
+        );
+
+        let mut reader = MessageDecoder::<Request>::default();
+        let (req, pl) = reader.decode(&mut buf).unwrap().unwrap();
+
+        assert!(!req.upgrade());
+
+        let mut pl = match pl {
+            PayloadType::Payload(pl) => pl,
+            other => panic!("expected fixed-length request payload, got {other:?}"),
+        };
+
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap(),
+            PayloadItem::Chunk(Bytes::from_static(b"hello"))
+        );
+        assert_eq!(pl.decode(&mut buf).unwrap().unwrap(), PayloadItem::Eof);
+        assert_eq!(&buf[..], b"NEXT");
+    }
+
+    #[test]
     fn test_http_request_upgrade_h2c() {
         let mut buf = BytesMut::from(
             "GET /test HTTP/1.1\r\n\
@@ -1192,6 +1292,34 @@ mod tests {
 
         let chunk = pl.decode(&mut buf).unwrap().unwrap();
         assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"test data")));
+    }
+
+    #[test]
+    fn upgrade_websocket_does_not_shadow_response_content_length() {
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 200 OK\r\n\
+             upgrade: websocket\r\n\
+             content-length: 5\r\n\
+             \r\n\
+             helloNEXT",
+        );
+
+        let mut reader = MessageDecoder::<ResponseHead>::default();
+        let (res, pl) = reader.decode(&mut buf).unwrap().unwrap();
+
+        assert_eq!(res.status, StatusCode::OK);
+
+        let mut pl = match pl {
+            PayloadType::Payload(pl) => pl,
+            other => panic!("expected fixed-length response payload, got {other:?}"),
+        };
+
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap(),
+            PayloadItem::Chunk(Bytes::from_static(b"hello"))
+        );
+        assert_eq!(pl.decode(&mut buf).unwrap().unwrap(), PayloadItem::Eof);
+        assert_eq!(&buf[..], b"NEXT");
     }
 
     #[test]
@@ -1380,6 +1508,103 @@ mod tests {
 
         let chunk = pl.decode(&mut buf).unwrap().unwrap();
         assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"a")));
+    }
+
+    #[test]
+    fn reject_multiple_request_content_types() {
+        let mut req = BytesMut::from(
+            "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Type: text/plain\r\nContent-Type: text/html\r\n\r\n",
+        );
+        expect_parse_err!(&mut req);
+    }
+
+    #[test]
+    fn asterisk_target_requires_options() {
+        for method in ["GET", "POST"] {
+            let req = format!("{method} * HTTP/1.1\r\nHost: example.com\r\n\r\n");
+            expect_parse_err!(&mut BytesMut::from(req.as_str()));
+        }
+
+        let mut req = BytesMut::from("OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        assert_eq!(parse_ready!(&mut req).path(), "*");
+    }
+
+    #[test]
+    fn reject_request_target_fragment() {
+        for target in ["/path#frag", "http://example.com/#frag"] {
+            let req = format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+            expect_parse_err!(&mut BytesMut::from(req.as_str()));
+        }
+
+        let mut req = BytesMut::from("GET /path%23frag HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        assert_eq!(parse_ready!(&mut req).path(), "/path%23frag");
+    }
+
+    #[test]
+    fn reject_request_target_userinfo() {
+        for target in [
+            "http://@example.com/",
+            "http://user@example.com/",
+            "http://user:pass@example.com/",
+            "http://user@example.com:80/",
+        ] {
+            let mut req = BytesMut::from(
+                format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n").as_str(),
+            );
+            let err = MessageDecoder::<Request>::default()
+                .decode(&mut req)
+                .unwrap_err();
+            assert!(matches!(err, ParseError::RequestTarget));
+        }
+
+        // Userinfo is not allowed in authority-form either (CONNECT).
+        for target in ["@example.com:443", "user@example.com:443"] {
+            let mut req = BytesMut::from(
+                format!("CONNECT {target} HTTP/1.1\r\nHost: example.com:443\r\n\r\n").as_str(),
+            );
+            let err = MessageDecoder::<Request>::default()
+                .decode(&mut req)
+                .unwrap_err();
+            assert!(matches!(err, ParseError::RequestTarget));
+        }
+
+        // '@' stays valid in path and query: only the authority is checked.
+        for target in [
+            "/user@example.com",
+            "/path?x=user@example.com",
+            "http://example.com/",
+            "http://example.com/user@host?x=a@b",
+        ] {
+            let req = format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+            parse_ready!(&mut BytesMut::from(req.as_str()));
+        }
+    }
+
+    #[test]
+    fn reject_host_uri_delimiters() {
+        for host in [
+            "user@example.com",
+            "example.com/path",
+            "example.com?q",
+            "example.com#frag",
+        ] {
+            let req = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            expect_parse_err!(&mut BytesMut::from(req.as_str()));
+        }
+
+        for (target, host) in [("/", "[::1]:8080"), ("/", "example.com:80")] {
+            let req = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            parse_ready!(&mut BytesMut::from(req.as_str()));
+        }
+    }
+
+    #[test]
+    fn empty_host_requires_target_authority_in_http11() {
+        let mut req = BytesMut::from("GET / HTTP/1.1\r\nHost: \r\n\r\n");
+        expect_parse_err!(&mut req);
+
+        let mut req = BytesMut::from("GET http://example.com/ HTTP/1.1\r\nHost: \r\n\r\n");
+        parse_ready!(&mut req);
     }
 
     #[test]

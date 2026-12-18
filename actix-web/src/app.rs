@@ -487,7 +487,28 @@ mod tests {
         web, HttpRequest, HttpResponse,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn test_overlapping_routes_list_allowed_method_once() {
+        let srv = init_service(
+            App::new()
+                .route("/test", web::get().to(HttpResponse::Ok))
+                .route("/{id}", web::get().to(HttpResponse::Created)),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/test").to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let req = TestRequest::with_uri("/test")
+            .method(Method::OPTIONS)
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "GET");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_default_resource() {
         let srv =
             init_service(App::new().service(web::resource("/test").to(HttpResponse::Ok))).await;
@@ -532,7 +553,7 @@ mod tests {
 
     // allow deprecated App::data
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data_factory() {
         let srv = init_service(
             App::new()
@@ -557,7 +578,7 @@ mod tests {
 
     // allow deprecated App::data
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data_factory_errors() {
         let srv = try_init_service(
             App::new()
@@ -569,7 +590,7 @@ mod tests {
         assert!(srv.is_err());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_extension() {
         let srv = init_service(App::new().app_data(10usize).service(web::resource("/").to(
             |req: HttpRequest| {
@@ -583,7 +604,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_wrap() {
         let srv = init_service(
             App::new()
@@ -603,7 +624,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_router_wrap() {
         let srv = init_service(
             App::new()
@@ -623,7 +644,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_wrap_fn() {
         let srv = init_service(
             App::new()
@@ -648,7 +669,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_router_wrap_fn() {
         let srv = init_service(
             App::new()
@@ -673,7 +694,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_external_resource() {
         let srv = init_service(
             App::new()

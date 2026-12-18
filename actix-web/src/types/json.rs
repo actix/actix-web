@@ -1,10 +1,8 @@
 //! For JSON helper documentation, see [`Json`].
 
 use std::{
-    fmt,
     future::Future,
     marker::PhantomData,
-    ops,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -76,30 +74,13 @@ use crate::{
 #[derive(Debug)]
 pub struct Json<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Json<T> => T);
+impl_more::forward_display!(<T> in Json<T>);
+
 impl<T> Json<T> {
     /// Unwrap into inner `T` value.
     pub fn into_inner(self) -> T {
         self.0
-    }
-}
-
-impl<T> ops::Deref for Json<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Json<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Json<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -480,7 +461,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_responder() {
         let req = TestRequest::default().to_http_request();
 
@@ -496,7 +477,7 @@ mod tests {
         assert_body_eq!(res, b"{\"name\":\"test\"}");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_custom_error_responder() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -526,7 +507,7 @@ mod tests {
         assert_eq!(msg.name, "invalid request");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_extract() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -586,7 +567,7 @@ mod tests {
         assert!(format!("{}", s.err().unwrap()).contains("Content type error"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_json_body() {
         let (req, mut pl) = TestRequest::default().to_http_parts();
         let json = JsonBody::<MyObject>::new(&req, &mut pl, None, true).await;
@@ -662,7 +643,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_with_json_and_bad_content_type() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -681,7 +662,7 @@ mod tests {
         assert!(s.is_err())
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_with_json_and_good_custom_content_type() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -702,7 +683,7 @@ mod tests {
         assert!(s.is_ok())
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_with_json_and_bad_custom_content_type() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -723,7 +704,7 @@ mod tests {
         assert!(s.is_err())
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_json_with_no_content_type() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -738,7 +719,7 @@ mod tests {
         assert!(s.is_ok())
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_json_ignoring_content_type() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((
@@ -757,7 +738,7 @@ mod tests {
         assert!(s.is_ok());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_with_config_in_data_wrapper() {
         let (req, mut pl) = TestRequest::default()
             .insert_header((CONTENT_TYPE, mime::APPLICATION_JSON))

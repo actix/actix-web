@@ -21,6 +21,7 @@ use actix_tls::connect::{
 use futures_core::{future::LocalBoxFuture, ready};
 use http::Uri;
 use pin_project_lite::pin_project;
+use tokio::sync::Semaphore;
 
 use super::{
     config::ConnectorConfig,
@@ -365,15 +366,23 @@ where
 
     /// Set total number of simultaneous connections per type of scheme.
     ///
-    /// If limit is 0, the connector has no limit.
+    /// A limit of 0 uses the maximum number of permits supported by the platform.
     ///
     /// The default limit size is 100.
+    ///
+    /// # Panics
+    /// Panics if `limit` exceeds [`Semaphore::MAX_PERMITS`].
     pub fn limit(mut self, limit: usize) -> Self {
-        if limit == 0 {
-            self.config.limit = u32::MAX as usize;
+        assert!(
+            limit <= Semaphore::MAX_PERMITS,
+            "connection limit exceeds Semaphore::MAX_PERMITS"
+        );
+
+        self.config.limit = if limit == 0 {
+            Semaphore::MAX_PERMITS
         } else {
-            self.config.limit = limit;
-        }
+            limit
+        };
 
         self
     }
@@ -932,7 +941,7 @@ where
 }
 
 /// Connector service for pooled Plain/Tls Tcp connections.
-pub type ConnectorService<Svc, IO> = ConnectorServicePriv<
+pub(crate) type ConnectorService<Svc, IO> = ConnectorServicePriv<
     TcpConnectorService<TcpConnectorInnerService<Svc>>,
     Rc<
         dyn Service<
@@ -1116,6 +1125,21 @@ mod resolver {
     }
 }
 
+#[cfg(test)]
+#[tokio::test(flavor = "local")]
+async fn connector_accepts_unlimited_and_maximum_limits() {
+    for limit in [0, Semaphore::MAX_PERMITS] {
+        let _connector = Connector::new().limit(limit).finish();
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "local")]
+#[should_panic(expected = "connection limit exceeds Semaphore::MAX_PERMITS")]
+async fn connector_rejects_oversized_limit() {
+    let _connector = Connector::new().limit(Semaphore::MAX_PERMITS + 1);
+}
+
 #[cfg(feature = "dangerous-h2c")]
 #[cfg(test)]
 mod tests {
@@ -1128,7 +1152,7 @@ mod tests {
     use super::*;
     use crate::Client;
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn h2c_connector() {
         let mut srv = test_server(|| {
             HttpService::build()

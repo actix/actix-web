@@ -78,8 +78,8 @@ pub(crate) trait MessageType: Sized {
                 | StatusCode::PROCESSING
                 | StatusCode::NO_CONTENT => {
                     // skip content-length and transfer-encoding headers
-                    // see https://datatracker.ietf.org/doc/html/rfc7230#section-3.3.1
-                    // and https://datatracker.ietf.org/doc/html/rfc7230#section-3.3.2
+                    // see https://www.rfc-editor.org/info/rfc7230/#section-3.3.1
+                    // and https://www.rfc-editor.org/info/rfc7230/#section-3.3.2
                     skip_len = true;
                     length = BodySize::None
                 }
@@ -87,7 +87,7 @@ pub(crate) trait MessageType: Sized {
                 StatusCode::NOT_MODIFIED => {
                     // 304 responses should never have a body but should retain a manually set
                     // content-length header
-                    // see https://datatracker.ietf.org/doc/html/rfc7232#section-4.1
+                    // see https://www.rfc-editor.org/info/rfc7232/#section-4.1
                     skip_len = false;
                     length = BodySize::None;
                 }
@@ -120,43 +120,56 @@ pub(crate) trait MessageType: Sized {
         // Response upgrade advertisements need a connection option (RFC 9110, Section 7.8).
         let has_upgrade = self.status().is_some() && self.headers().contains_key(UPGRADE);
 
-        match (conn_type, has_upgrade) {
-            (ConnectionType::Close, true) if version >= Version::HTTP_11 => {
-                if camel_case {
-                    dst.put_slice(b"Connection: close, upgrade\r\n")
-                } else {
-                    dst.put_slice(b"connection: close, upgrade\r\n")
+        if conn_type != ConnectionType::KeepAlive || has_upgrade || version < Version::HTTP_11 {
+            #[inline(never)]
+            fn write_connection_header(
+                dst: &mut BytesMut,
+                version: Version,
+                conn_type: ConnectionType,
+                has_upgrade: bool,
+                camel_case: bool,
+            ) {
+                match (conn_type, has_upgrade) {
+                    (ConnectionType::Close, true) if version >= Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: close, upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: close, upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::KeepAlive, true) if version < Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: keep-alive, upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: keep-alive, upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::Upgrade, _) | (_, true) => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: Upgrade\r\n")
+                        } else {
+                            dst.put_slice(b"connection: upgrade\r\n")
+                        }
+                    }
+                    (ConnectionType::KeepAlive, false) if version < Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: keep-alive\r\n")
+                        } else {
+                            dst.put_slice(b"connection: keep-alive\r\n")
+                        }
+                    }
+                    (ConnectionType::Close, false) if version >= Version::HTTP_11 => {
+                        if camel_case {
+                            dst.put_slice(b"Connection: close\r\n")
+                        } else {
+                            dst.put_slice(b"connection: close\r\n")
+                        }
+                    }
+                    _ => {}
                 }
             }
-            (ConnectionType::KeepAlive, true) if version < Version::HTTP_11 => {
-                if camel_case {
-                    dst.put_slice(b"Connection: keep-alive, upgrade\r\n")
-                } else {
-                    dst.put_slice(b"connection: keep-alive, upgrade\r\n")
-                }
-            }
-            (ConnectionType::Upgrade, _) | (_, true) => {
-                if camel_case {
-                    dst.put_slice(b"Connection: Upgrade\r\n")
-                } else {
-                    dst.put_slice(b"connection: upgrade\r\n")
-                }
-            }
-            (ConnectionType::KeepAlive, false) if version < Version::HTTP_11 => {
-                if camel_case {
-                    dst.put_slice(b"Connection: keep-alive\r\n")
-                } else {
-                    dst.put_slice(b"connection: keep-alive\r\n")
-                }
-            }
-            (ConnectionType::Close, false) if version >= Version::HTTP_11 => {
-                if camel_case {
-                    dst.put_slice(b"Connection: close\r\n")
-                } else {
-                    dst.put_slice(b"connection: close\r\n")
-                }
-            }
-            _ => {}
+
+            write_connection_header(dst, version, conn_type, has_upgrade, camel_case);
         }
 
         // write headers
@@ -190,19 +203,28 @@ pub(crate) trait MessageType: Sized {
                 let len = k_len + v_len + HEADER_DELIMITER_LEN;
 
                 if len > remaining {
-                    // SAFETY: all the bytes written up to position "pos" are initialized
-                    // the written byte count and pointer advancement are kept in sync
-                    unsafe {
+                    /// # Safety
+                    /// Callers must ensure that all `pos` bytes written to `dst` since the last
+                    /// cursor update are initialized.
+                    #[cold]
+                    unsafe fn grow_header_buf(
+                        dst: &mut BytesMut,
+                        pos: usize,
+                        len: usize,
+                    ) -> (*mut u8, usize) {
                         dst.advance_mut(pos);
+                        dst.reserve(len * 2);
+
+                        let remaining = dst.capacity() - dst.len();
+                        let buf = dst.chunk_mut().as_mut_ptr();
+
+                        (buf, remaining)
                     }
 
+                    // SAFETY: all the bytes written up to position "pos" are initialized
+                    // the written byte count and pointer advancement are kept in sync
+                    (buf, remaining) = unsafe { grow_header_buf(dst, pos, len) };
                     pos = 0;
-                    dst.reserve(len * 2);
-                    remaining = dst.capacity() - dst.len();
-
-                    // re-assign buf raw pointer since it's possible that the buffer was
-                    // reallocated and/or resized
-                    buf = dst.chunk_mut().as_mut_ptr();
                 }
 
                 // SAFETY: on each write, it is enough to ensure that the advancement of
@@ -546,6 +568,7 @@ unsafe fn write_data(value: &[u8], buf: *mut u8, len: usize) {
 /// # Safety
 /// Callers must ensure that the given `len` matches the given `value` length and that `buf` is
 /// valid for writes of at least `len` bytes.
+#[cold]
 unsafe fn write_camel_case(value: &[u8], buf: *mut u8, len: usize) {
     // first copy entire (potentially wrong) slice to output
     write_data(value, buf, len);
@@ -604,7 +627,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_camel_case() {
         let mut bytes = BytesMut::with_capacity(2048);
         let mut head = RequestHead::default();
@@ -678,7 +701,7 @@ mod tests {
         assert!(data.contains("date: date\r\n"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_extra_headers() {
         let mut bytes = BytesMut::with_capacity(2048);
 
@@ -711,7 +734,7 @@ mod tests {
         assert!(data.contains("date: date\r\n"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_no_content_length() {
         let mut bytes = BytesMut::with_capacity(2048);
 

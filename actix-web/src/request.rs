@@ -428,8 +428,8 @@ impl HttpRequest {
     /// Retrieves a piece of application state.
     ///
     /// Extracts any object stored with [`App::app_data()`](crate::App::app_data) (or the
-    /// counterpart methods on [`Scope`](crate::Scope::app_data) and
-    /// [`Resource`](crate::Resource::app_data)) during application configuration.
+    /// counterpart methods on [`Scope`](crate::Scope::app_data), [`Resource`](crate::Resource::app_data),
+    /// and [`Route`](crate::Route::app_data)) during application configuration.
     ///
     /// Since the Actix Web router layers application data, the returned object will reference the
     /// "closest" instance of the type. For example, if an `App` stores a `u32`, a nested `Scope`
@@ -468,12 +468,104 @@ impl HttpRequest {
         &self.inner.app_state
     }
 
-    /// Load request cookies.
+    /// Returns decoded request cookies using `cookie` v0.18.
     ///
-    /// The names and values of cookies are percent-decoded.
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     ///
-    /// Any cookie that cannot be parsed is omitted from the result.
-    /// This includes cookies with an empty name (e.g. `document.cookie = "=value"`).
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse_encoded)
+    }
+
+    /// Returns raw request cookies using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_raw_0_18(
+        &self,
+    ) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.parse_cookies_0_18(cookie_0_18::Cookie::split_parse)
+    }
+
+    /// Returns the named, decoded request cookie using `cookie` v0.18.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
+    /// for details.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.cookies_0_18()
+            .ok()?
+            .into_iter()
+            .find(|cookie| cookie.name() == name)
+    }
+
+    /// Returns the named, raw request cookie using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.cookies_raw_0_18()
+            .ok()?
+            .into_iter()
+            .find(|cookie| cookie.name() == name)
+    }
+
+    #[cfg(feature = "cookies-0_18")]
+    fn parse_cookies_0_18<'a>(
+        &'a self,
+        parse: impl Fn(&'a str) -> cookie_0_18::SplitCookies<'a>,
+    ) -> Result<Vec<cookie_0_18::Cookie<'a>>, cookie_0_18::ParseError> {
+        let mut cookies = Vec::new();
+        for header in self.headers().get_all(actix_http::header::COOKIE) {
+            cookies.extend(parse(str::from_utf8(header.as_bytes())?).flatten());
+        }
+        Ok(cookies)
+    }
+
+    /// Returns decoded request cookies.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies")]
     pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         use actix_http::header::COOKIE;
@@ -496,10 +588,13 @@ impl HttpRequest {
         }))
     }
 
-    /// Load request cookies **without** percent-decoding their names and values.
+    /// Returns raw request cookies.
     ///
-    /// Any cookie that cannot be parsed is omitted from the result.
-    /// This includes cookies with an empty name (e.g. `document.cookie = "=value"`).
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies")]
     pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         use actix_http::header::COOKIE;
@@ -522,7 +617,18 @@ impl HttpRequest {
         }))
     }
 
-    /// Return request cookie.
+    /// Returns the named, decoded request cookie.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
     #[cfg(feature = "cookies")]
     pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
         if let Ok(cookies) = self.cookies() {
@@ -532,7 +638,11 @@ impl HttpRequest {
         None
     }
 
-    /// Return request cookie **without** percent-decoding its name and value.
+    /// Returns the named, raw request cookie.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
+    /// raw name equals `name`.
     #[cfg(feature = "cookies")]
     pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
         if let Ok(cookies) = self.cookies_raw() {
@@ -805,6 +915,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+    fn test_request_cookie_name_collision() {
+        let req = TestRequest::default()
+            .append_header((
+                header::COOKIE,
+                "__Host-sess%69on=planted; __Host-session=real",
+            ))
+            .to_http_request();
+
+        // Decoded lookup matches the look-alike first.
+        #[cfg(feature = "cookies")]
+        assert_eq!(req.cookie("__Host-session").unwrap().value(), "planted");
+        #[cfg(feature = "cookies-0_18")]
+        assert_eq!(
+            req.cookie_0_18("__Host-session").unwrap().value(),
+            "planted"
+        );
+
+        // Raw lookup matches only the literal name.
+        #[cfg(feature = "cookies")]
+        assert_eq!(req.cookie_raw("__Host-session").unwrap().value(), "real");
+        #[cfg(feature = "cookies-0_18")]
+        assert_eq!(
+            req.cookie_raw_0_18("__Host-session").unwrap().value(),
+            "real"
+        );
+    }
+
+    #[test]
     #[cfg(feature = "cookies")]
     fn test_request_cookies_raw_is_independent_from_encoded_cookies() {
         let req = TestRequest::default()
@@ -979,7 +1118,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_drop_http_request_pool() {
         let srv = init_service(
             App::new().service(web::resource("/").to(|req: HttpRequest| {
@@ -998,7 +1137,7 @@ mod tests {
         assert_eq!(resp.headers().get("pool_cap").unwrap(), "128");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_request_dropped_after_service_does_not_reenter_pool() {
         struct State {
             _data: Arc<String>,
@@ -1033,7 +1172,7 @@ mod tests {
         assert!(weak_data.upgrade().is_none());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data() {
         let srv = init_service(App::new().app_data(10usize).service(web::resource("/").to(
             |req: HttpRequest| {
@@ -1066,7 +1205,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_cascading_data() {
         #[allow(dead_code)]
         fn echo_usize(req: HttpRequest) -> HttpResponse {
@@ -1097,7 +1236,7 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"88"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_overwrite_data() {
         #[allow(dead_code)]
         fn echo_usize(req: HttpRequest) -> HttpResponse {
@@ -1128,7 +1267,7 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"1"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_app_data_dropped() {
         struct Tracker {
             pub dropped: bool,
@@ -1163,7 +1302,7 @@ mod tests {
         assert!(tracker.borrow().dropped);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn extract_path_pattern() {
         let srv = init_service(
             App::new().service(
@@ -1192,7 +1331,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn extract_path_pattern_with_guards() {
         let srv = init_service(
             App::new().service(
@@ -1230,7 +1369,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn extract_path_pattern_complex() {
         let srv = init_service(
             App::new()
@@ -1266,7 +1405,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn url_for_closest_named_resource() {
         // we mount the route named 'nested' on 2 different scopes, 'a' and 'b'
         let srv = test::init_service(

@@ -50,7 +50,7 @@ pub enum WsClientError {
     SendRequest(SendRequestError),
 }
 
-impl std::error::Error for WsClientError {}
+impl_more::impl_leaf_error!(WsClientError);
 
 impl From<InvalidUrl> for WsClientError {
     fn from(err: InvalidUrl) -> Self {
@@ -78,4 +78,4 @@ pub enum JsonPayloadError {
     Payload(PayloadError),
 }
 
-impl std::error::Error for JsonPayloadError {}
+impl_more::impl_leaf_error!(JsonPayloadError);

@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
+
+## 3.23.2
+
+- Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::{h2_max_header_list_size, h2_max_concurrent_streams()` methods.
+- Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
+- Reject HTTP/1 chunked size lines over 4 KiB, excessive framing overhead, or more than 16 KiB of trailers. [GHSA-whjw-r68g-gpmf](https://github.com/actix/actix-web/security/advisories/GHSA-whjw-r68g-gpmf)
+- Reduce the HTTP date cache idle CPU usage.
+
+## 3.23.1
+
+- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` immediately, without buffering excess payload. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Pause WebSocket dispatcher reads when the write buffer is full or too many replies are outstanding. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Prevent panic when decoding HTTP/1 requests and responses with huge header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+- Honor nonzero `Content-Length` for HTTP/1 requests and responses with a rogue `Upgrade: websocket` header. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
+
+## 3.23.0
+
+- Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.
+- Add `header::parse_parameter_value()` utility function to parse HTTP header parameter values.
+- Add `header::display_parameter_value()` utility function to format HTTP header parameter values.
+- Add `header::is_token()` utility function to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Invalid elements found when `header::from_comma_delimited()` is parsing a list-style field are now skipped.
+
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
+## 3.22.2
+
+- Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
+- Reject HTTP/1 requests with user info, path, query, or fragment delimiters in `Host`.
+- Reject HTTP/1 request targets with a fragment.
+- Reject HTTP/1 requests with asterisk-form request target not using `OPTIONS` method.
+- Reject HTTP/1 requests with multiple `Content-Type` header fields.
+
+## 3.22.1
+
+- Apply client request timeout while auto-h2c mode waits for the first bytes on a connection. [GHSA-p4cp-vhp5-73wj](https://github.com/actix/actix-web/security/advisories/GHSA-p4cp-vhp5-73wj)
+- Enforce client request (head) timeout on the first HTTP/2 request.
+- Reduce inline size of `HeaderMap` values from 4 to 2, making most operations faster in the common case.
+
+## 3.22.0
+
+- Allow `InfallibleStream` to wrap streams with any item type.
+- Add `InfallibleStream::new()` constructor.
+- The `header::from_comma_delimited()` helper now correctly splits headers containing quoted strings.
+
+## 3.21.3
+
+- Handle quoted-pairs in chunk extensions and reject invalid control bytes inside quoted strings. [GHSA-9543-cj4x-h76q](https://github.com/actix/actix-web/security/advisories/GHSA-9543-cj4x-h76q)
+
+## 3.21.2
+
+- Apply the request head timeout to pipelined HTTP/1.1 partial requests on keep-alive connections. [GHSA-54pm-2wm5-hpmg](https://github.com/actix/actix-web/security/advisories/GHSA-54pm-2wm5-hpmg)
+
+## 3.21.1
+
+- Reject bare LF as trailer terminator after chunked encodings. [GHSA-9w4r-xc43-v236](https://github.com/actix/actix-web/security/advisories/GHSA-9w4r-xc43-v236)
+
 ## 3.21.0
 
 - Enable `TCP_NODELAY` by default.

@@ -4,14 +4,15 @@ use super::Quality;
 use crate::error::ParseError;
 
 /// Represents an item with a quality value as defined
-/// in [RFC 7231 §5.3.1](https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.1).
+/// in [RFC 7231 §5.3.1](https://www.rfc-editor.org/info/rfc7231/#section-5.3.1).
 ///
 /// # Parsing and Formatting
 /// This wrapper be used to parse header value items that have a q-factor annotation as well as
 /// serialize items with a their q-factor.
 ///
 /// When parsing, the `q` parameter is recognized at any position outside quoted parameter values.
-/// Other parameters are preserved for the wrapped item's parser.
+/// Other parameters are preserved for the wrapped item's parser. Quoted values can contain
+/// non-ASCII text.
 ///
 /// # Ordering
 /// Since this context of use for this type is header value items, ordering is defined for
@@ -93,10 +94,6 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
     type Err = ParseError;
 
     fn from_str(q_item_str: &str) -> Result<Self, Self::Err> {
-        if !q_item_str.is_ascii() {
-            return Err(ParseError::Header);
-        }
-
         let mut parameter_start = None;
         let mut quality_parameter = None;
         let mut quoted = false;
@@ -111,6 +108,9 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
             }
 
             match byte {
+                // Only quoted parameter values can contain obs-text.
+                0x80..=0xff if !quoted => return Err(ParseError::Header),
+
                 b'\\' if quoted => escaped = true,
 
                 b'"' => quoted = !quoted,
@@ -185,6 +185,19 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obs_text_in_quoted_parameter() {
+        let parsed =
+            r#"text/plain; note="café; q=0.8"; q=0.2"#.parse::<QualityItem<mime::Mime>>().unwrap();
+
+        assert_eq!(parsed.item.get_param("note").unwrap(), "café; q=0.8");
+        assert_eq!(parsed.quality, Quality(200));
+
+        for input in ["café", "text/plain; note=café", "text/plain; q=0.é"] {
+            assert!(input.parse::<QualityItem<String>>().is_err(), "{input}");
+        }
+    }
 
     #[test]
     fn quality_parameter_position() {
@@ -297,20 +310,16 @@ mod tests {
         EncodingExt(String),
     }
 
-    impl fmt::Display for Encoding {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            use Encoding::*;
-            f.write_str(match *self {
-                Chunked => "chunked",
-                Brotli => "br",
-                Gzip => "gzip",
-                Deflate => "deflate",
-                Compress => "compress",
-                Identity => "identity",
-                Trailers => "trailers",
-                EncodingExt(ref s) => s.as_ref(),
-            })
-        }
+    impl_more::impl_display_enum! {
+        Encoding:
+        Chunked => "chunked",
+        Brotli => "br",
+        Gzip => "gzip",
+        Deflate => "deflate",
+        Compress => "compress",
+        Identity => "identity",
+        Trailers => "trailers",
+        EncodingExt(s) => "{s}",
     }
 
     impl str::FromStr for Encoding {
