@@ -61,10 +61,10 @@ pub fn resource<T: IntoPatterns>(path: T) -> Resource {
     Resource::new(path)
 }
 
-/// Creates scope for common path prefix.
+/// Creates a [`Scope`] for services that share a path prefix.
 ///
-/// Scopes collect multiple paths under a common path prefix. The scope's path can contain dynamic
-/// path segments.
+/// The prefix can contain dynamic path segments. See [Route Matching](Scope#route-matching) for
+/// details on how registration order affects scopes with overlapping prefixes.
 ///
 /// # Avoid Trailing Slashes
 /// Avoid using trailing slashes in the scope prefix (e.g., `web::scope("/scope/")`). It will almost
@@ -72,20 +72,16 @@ pub fn resource<T: IntoPatterns>(path: T) -> Resource {
 /// to understand why this is the case and how to correctly construct scope/prefix definitions.
 ///
 /// # Examples
-/// In this example, three routes are set up (and will handle any method):
-/// - `/{project_id}/path1`
-/// - `/{project_id}/path2`
-/// - `/{project_id}/path3`
+/// These resources accept any HTTP method and share the `/{project_id}` prefix.
 ///
-/// # Examples
 /// ```
 /// use actix_web::{web, App, HttpResponse};
 ///
 /// let app = App::new().service(
 ///     web::scope("/{project_id}")
-///         .service(web::resource("/path1").to(|| HttpResponse::Ok()))
-///         .service(web::resource("/path2").to(|| HttpResponse::Ok()))
-///         .service(web::resource("/path3").to(|| HttpResponse::MethodNotAllowed()))
+///         .service(web::resource("/path1").to(HttpResponse::Ok))
+///         .service(web::resource("/path2").to(HttpResponse::Ok))
+///         .service(web::resource("/path3").to(HttpResponse::Ok))
 /// );
 /// ```
 ///
