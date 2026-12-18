@@ -782,7 +782,7 @@ where
                         .map_err(|err| err.into().error_response());
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(false, host.clone(), addr)
+                        AppConfig::from_parts(false, host.clone(), addr)
                     }))
                     .tcp()
                 })?;
@@ -852,7 +852,7 @@ where
                         .map_err(|err| err.into().error_response());
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(false, host.clone(), addr)
+                        AppConfig::from_parts(false, host.clone(), addr)
                     }))
                     .tcp_auto_h2c()
                 })?;
@@ -951,7 +951,7 @@ where
                     };
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(true, host.clone(), addr)
+                        AppConfig::from_parts(true, host.clone(), addr)
                     }))
                     .rustls_with_config(config.clone(), acceptor_config)
                 })?;
@@ -1018,7 +1018,7 @@ where
                     };
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(true, host.clone(), addr)
+                        AppConfig::from_parts(true, host.clone(), addr)
                     }))
                     .rustls_021_with_config(config.clone(), acceptor_config)
                 })?;
@@ -1101,7 +1101,7 @@ where
                     };
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(true, host.clone(), addr)
+                        AppConfig::from_parts(true, host.clone(), addr)
                     }))
                     .rustls_0_22_with_config(config.clone(), acceptor_config)
                 })?;
@@ -1184,7 +1184,7 @@ where
                     };
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(true, host.clone(), addr)
+                        AppConfig::from_parts(true, host.clone(), addr)
                     }))
                     .rustls_0_23_with_config(config.clone(), acceptor_config)
                 })?;
@@ -1270,7 +1270,7 @@ where
                     };
 
                     svc.finish(map_config(fac, move |_| {
-                        AppConfig::new(true, host.clone(), addr)
+                        AppConfig::from_parts(true, host.clone(), addr)
                     }))
                     .openssl_with_config(acceptor.clone(), acceptor_config)
                 })?;
@@ -1304,7 +1304,7 @@ where
             uds_path,
             move || {
                 let c = cfg.lock().unwrap();
-                let config = AppConfig::new(
+                let config = AppConfig::from_parts(
                     false,
                     c.host.clone().unwrap_or_else(|| format!("{}", socket_addr)),
                     socket_addr,
@@ -1362,7 +1362,7 @@ where
 
         self.builder = self.builder.listen_uds(name, lst, move || {
             let c = cfg.lock().unwrap();
-            let config = AppConfig::new(
+            let config = AppConfig::from_parts(
                 false,
                 c.host.clone().unwrap_or_else(|| format!("{}", socket_addr)),
                 socket_addr,

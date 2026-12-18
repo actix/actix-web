@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
+
 ## 4.24.2
 
 - Add `HttpServer::{h2_max_header_list_size, h2_max_concurrent_streams}()` methods to limit HTTP/2 request header size and concurrent streams per connection.
