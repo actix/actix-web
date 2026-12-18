@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix TLS test servers reporting insecure connections and generating HTTP URLs instead of HTTPS URLs.
+
 ## 0.1.6
 
 - Add `TestServer::query()` method for issuing HTTP `QUERY` requests.

@@ -1,6 +1,8 @@
 #[cfg(feature = "openssl")]
 extern crate tls_openssl as openssl;
 
+#[cfg(feature = "openssl")]
+use std::str;
 use std::{
     convert::Infallible,
     io,
@@ -12,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(feature = "openssl", feature = "http2"))]
+use actix_web::http::Version;
 use actix_web::{
     rt::{net::TcpStream, time::sleep},
     web, App, HttpRequest, HttpResponse, HttpServer,
@@ -441,9 +445,27 @@ async fn test_start_ssl() {
     let response = client.get(host.clone()).send().await.unwrap();
     assert!(response.status().is_success());
     #[cfg(not(feature = "http2"))]
-    assert_eq!(response.version(), actix_web::http::Version::HTTP_11);
+    assert_eq!(response.version(), Version::HTTP_11);
 
     srv.stop(false).await;
+}
+
+#[tokio::test(flavor = "local")]
+#[cfg(feature = "openssl")]
+async fn test_server_generates_https_url_over_http1() {
+    // Use HTTP/1.1 so the request target is "/" and supplies no scheme.
+    let config = actix_test::config().h1().openssl(ssl_acceptor().build());
+    let srv = actix_test::start_with(config, || {
+        App::new().service(web::resource("/").name("home").to(|req: HttpRequest| async move {
+            req.url_for_static("home").unwrap().to_string()
+        }))
+    });
+
+    let mut res = srv.get("/").send().await.unwrap();
+    assert_eq!(res.version(), Version::HTTP_11);
+
+    let body = res.body().await.unwrap();
+    assert_eq!(str::from_utf8(&body).unwrap(), srv.url("/"));
 }
 
 async fn assert_tcp_nodelay_config(nodelay: Option<bool>) {
@@ -611,7 +633,7 @@ async fn test_plaintext_protocol_selection() {
             .await
             .unwrap();
         assert!(response.status().is_success());
-        assert_eq!(response.version(), actix_web::http::Version::HTTP_11);
+        assert_eq!(response.version(), Version::HTTP_11);
 
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
