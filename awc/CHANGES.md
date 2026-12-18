@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deprecate `ClientBuilder::no_default_headers()`. It has no effect.
+
 ## 3.11.3
 
 - Retain the extra headers of a `FrozenClientRequest` set by `send_json()` and `send_form()`, when following a redirect.
