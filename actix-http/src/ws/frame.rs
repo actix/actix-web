@@ -364,31 +364,16 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
-    use bytes::Bytes;
-
     use super::*;
 
-    struct F {
-        finished: bool,
-        opcode: OpCode,
-        payload: Bytes,
-    }
+    macro_rules! assert_non_final_frame {
+        ($result:expr, $opcode:expr, $payload:expr) => {{
+            let (finished, opcode, payload) = $result.unwrap().expect("expected a complete frame");
 
-    fn is_none(frm: &Result<Option<(bool, OpCode, Option<BytesMut>)>, ProtocolError>) -> bool {
-        matches!(*frm, Ok(None))
-    }
-
-    fn extract(frm: Result<Option<(bool, OpCode, Option<BytesMut>)>, ProtocolError>) -> F {
-        match frm {
-            Ok(Some((finished, opcode, payload))) => F {
-                finished,
-                opcode,
-                payload: payload
-                    .map(|b| b.freeze())
-                    .unwrap_or_else(|| Bytes::from("")),
-            },
-            _ => unreachable!("error"),
-        }
+            assert!(!finished);
+            assert_eq!(opcode, $opcode);
+            assert_eq!(payload.as_deref().unwrap_or_default(), $payload);
+        }};
     }
 
     // RFC 6455 §5.2: the most significant bit of a 64-bit payload length MUST be 0.
@@ -471,54 +456,42 @@ mod tests {
     #[test]
     fn test_parse() {
         let mut buf = BytesMut::from(&[0b0000_0001u8, 0b0000_0001u8][..]);
-        assert!(is_none(&Parser::parse(&mut buf, false, 1024)));
+        assert_eq!(Parser::parse(&mut buf, false, 1024).unwrap(), None);
 
         let mut buf = BytesMut::from(&[0b0000_0001u8, 0b0000_0001u8][..]);
         buf.extend(b"1");
 
-        let frame = extract(Parser::parse(&mut buf, false, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert_eq!(frame.payload.as_ref(), &b"1"[..]);
+        assert_non_final_frame!(Parser::parse(&mut buf, false, 1024), OpCode::Text, b"1");
     }
 
     #[test]
     fn test_parse_length0() {
         let mut buf = BytesMut::from(&[0b0000_0001u8, 0b0000_0000u8][..]);
-        let frame = extract(Parser::parse(&mut buf, false, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert!(frame.payload.is_empty());
+        assert_non_final_frame!(Parser::parse(&mut buf, false, 1024), OpCode::Text, b"");
     }
 
     #[test]
     fn test_parse_length2() {
         let mut buf = BytesMut::from(&[0b0000_0001u8, 126u8][..]);
-        assert!(is_none(&Parser::parse(&mut buf, false, 1024)));
+        assert_eq!(Parser::parse(&mut buf, false, 1024).unwrap(), None);
 
         let mut buf = BytesMut::from(&[0b0000_0001u8, 126u8][..]);
         buf.extend(&[0u8, 4u8][..]);
         buf.extend(b"1234");
 
-        let frame = extract(Parser::parse(&mut buf, false, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert_eq!(frame.payload.as_ref(), &b"1234"[..]);
+        assert_non_final_frame!(Parser::parse(&mut buf, false, 1024), OpCode::Text, b"1234");
     }
 
     #[test]
     fn test_parse_length4() {
         let mut buf = BytesMut::from(&[0b0000_0001u8, 127u8][..]);
-        assert!(is_none(&Parser::parse(&mut buf, false, 1024)));
+        assert_eq!(Parser::parse(&mut buf, false, 1024).unwrap(), None);
 
         let mut buf = BytesMut::from(&[0b0000_0001u8, 127u8][..]);
         buf.extend(&[0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 4u8][..]);
         buf.extend(b"1234");
 
-        let frame = extract(Parser::parse(&mut buf, false, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert_eq!(frame.payload.as_ref(), &b"1234"[..]);
+        assert_non_final_frame!(Parser::parse(&mut buf, false, 1024), OpCode::Text, b"1234");
     }
 
     #[test]
@@ -529,10 +502,7 @@ mod tests {
 
         assert!(Parser::parse(&mut buf, false, 1024).is_err());
 
-        let frame = extract(Parser::parse(&mut buf, true, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert_eq!(frame.payload, Bytes::from(vec![1u8]));
+        assert_non_final_frame!(Parser::parse(&mut buf, true, 1024), OpCode::Text, b"\x01");
     }
 
     #[test]
@@ -542,10 +512,7 @@ mod tests {
 
         assert!(Parser::parse(&mut buf, true, 1024).is_err());
 
-        let frame = extract(Parser::parse(&mut buf, false, 1024));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Text);
-        assert_eq!(frame.payload, Bytes::from(vec![1u8]));
+        assert_non_final_frame!(Parser::parse(&mut buf, false, 1024), OpCode::Text, b"\x01");
     }
 
     #[test]
@@ -596,12 +563,10 @@ mod tests {
             Err(ProtocolError::Overflow)
         ));
         assert_eq!(buf.len(), 4);
-        let frame = extract(Parser::parse(&mut buf, false, 2));
-        assert!(!frame.finished);
-        assert_eq!(frame.opcode, OpCode::Binary);
-        assert_eq!(
-            frame.payload,
-            Bytes::from(vec![0b1111_1111u8, 0b1111_1111u8])
+        assert_non_final_frame!(
+            Parser::parse(&mut buf, false, 2),
+            OpCode::Binary,
+            b"\xff\xff"
         );
         assert_eq!(buf.len(), 0);
     }
