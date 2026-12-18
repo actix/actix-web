@@ -53,7 +53,7 @@ An HTTP error status does not mean the service call failed. Actix Web converts e
 - When the inner service returns `Err(err)`, propagate it with `?`. If the error reaches the server, the server creates the response after the middleware chain has finished.
 - To modify that response, call `err.add_response_mapper(mapper)` before you propagate the error. Modify responses you receive as `Ok(res)` directly.
 
-See the [middleware examples](https://docs.rs/actix-web/latest/actix_web/middleware/index.html#error-propagation) for both cases.
+See the [middleware examples](https://docs.rs/actix-web/4/actix_web/middleware/index.html#error-propagation) for both cases.
 
 ## When To (Not) Use Middleware
 
@@ -75,6 +75,6 @@ Avoid middleware when:
 ## Author's References
 
 - `EitherBody` + when is middleware appropriate: https://discord.com/channels/771444961383153695/952016890723729428
-- Actix Web Documentation: https://docs.rs/actix-web
+- Actix Web Documentation: https://docs.rs/actix-web/4/
 - Service Trait Documentation: https://docs.rs/actix-service
-- MessageBody Trait Documentation: https://docs.rs/actix-web/latest/actix_web/body/trait.MessageBody.html
+- MessageBody Trait Documentation: https://docs.rs/actix-web/4/actix_web/body/trait.MessageBody.html
