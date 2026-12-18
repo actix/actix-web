@@ -941,7 +941,7 @@ where
 }
 
 /// Connector service for pooled Plain/Tls Tcp connections.
-pub type ConnectorService<Svc, IO> = ConnectorServicePriv<
+pub(crate) type ConnectorService<Svc, IO> = ConnectorServicePriv<
     TcpConnectorService<TcpConnectorInnerService<Svc>>,
     Rc<
         dyn Service<

@@ -144,6 +144,8 @@ pin_project! {
             method: Option<Method>,
             headers: Option<header::HeaderMap>,
             body: Option<Bytes>,
+            // Socket address supplied by the caller for this origin. DNS resolution in the
+            // connector never populates this field.
             addr: Option<SocketAddr>,
             connector: Option<Rc<S>>,
         }
@@ -194,6 +196,12 @@ where
 
                         // rebuild uri from the location header value.
                         let next_uri = build_next_uri(&res, &prev_uri)?;
+
+                        // The caller may have validated this address. Do not reuse it for a
+                        // different origin or bypass that validation by resolving a new host.
+                        if addr.is_some() && is_cross_origin(&prev_uri, &next_uri) {
+                            return Poll::Ready(Ok(ConnectResponse::Client(res)));
+                        }
 
                         // take ownership of states that could be reused
                         let addr = addr.take();
@@ -323,11 +331,14 @@ fn build_next_uri(res: &ClientResponse, prev_uri: &Uri) -> Result<Uri, SendReque
     Ok(uri)
 }
 
-fn remove_sensitive_headers(headers: &mut header::HeaderMap, prev_uri: &Uri, next_uri: &Uri) {
-    if next_uri.host() != prev_uri.host()
+fn is_cross_origin(prev_uri: &Uri, next_uri: &Uri) -> bool {
+    next_uri.host() != prev_uri.host()
         || next_uri.port() != prev_uri.port()
         || next_uri.scheme() != prev_uri.scheme()
-    {
+}
+
+fn remove_sensitive_headers(headers: &mut header::HeaderMap, prev_uri: &Uri, next_uri: &Uri) {
+    if is_cross_origin(prev_uri, next_uri) {
         headers.remove(header::COOKIE);
         headers.remove(header::AUTHORIZATION);
         headers.remove(header::PROXY_AUTHORIZATION);
@@ -370,6 +381,39 @@ mod tests {
         let res = client.get(srv.url("/")).send().await.unwrap();
 
         assert_eq!(res.status().as_u16(), 400);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn redirect_with_explicit_address_stops_at_origin_change() {
+        let target = actix_test::start(|| {
+            App::new().default_service(web::to(|| async { HttpResponse::Ok().finish() }))
+        });
+        let location = target.url("/end");
+
+        let source = actix_test::start(move || {
+            App::new()
+                .service(web::redirect("/start", "/next"))
+                .service(
+                    web::redirect("/next", location.clone()).using_status_code(StatusCode::FOUND),
+                )
+        });
+
+        let client = ClientBuilder::new().finish();
+        let res = client
+            .get("http://source.invalid/start")
+            .address(source.addr())
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), StatusCode::FOUND);
+        assert_eq!(
+            res.headers().get(header::LOCATION).unwrap(),
+            target.url("/end").as_str()
+        );
+
+        let res = client.get(target.url("/end")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "local")]
