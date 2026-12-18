@@ -3,8 +3,6 @@
 name: Fuzz
 
 on:
-  pull_request:
-    types: [opened]
   push:
     branches: [main]
 
@@ -39,4 +37,5 @@ jobs:
 
       - name: Check all fuzz targets
         working-directory: actix-http
-        run: cargo +nightly fuzz check
+        # Prebuilt cargo-fuzz binaries can default to musl on a GNU runner.
+        run: cargo +nightly fuzz check --target "$(rustc +nightly --print host-tuple)"
