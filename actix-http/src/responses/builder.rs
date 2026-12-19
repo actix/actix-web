@@ -75,6 +75,9 @@ impl ResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
+    /// For HTTP/1, a `Connection` header with the `close` option has the same effect as calling
+    /// [`Self::force_close()`]. Other options cannot force connection reuse or a protocol upgrade.
+    ///
     /// # Examples
     /// ```
     /// use actix_http::{ResponseBuilder, header};
@@ -356,6 +359,43 @@ mod tests {
     fn test_force_close() {
         let resp = Response::build(StatusCode::OK).force_close().finish();
         assert!(!resp.keep_alive());
+    }
+
+    #[test]
+    fn connection_close_uses_current_header_values() {
+        let mut resp = Response::build(StatusCode::OK)
+            .keep_alive()
+            .insert_header((header::CONNECTION, "keep-alive"))
+            .append_header((header::CONNECTION, "other, ClOsE "))
+            .finish();
+
+        assert_eq!(resp.head().connection_type(), ConnectionType::Close);
+
+        resp.headers_mut().insert(
+            header::CONNECTION,
+            HeaderValue::from_static("upgrade, x-close"),
+        );
+        assert!(resp.keep_alive());
+    }
+
+    #[test]
+    fn http2_ignores_connection_close() {
+        let mut resp = Response::build(StatusCode::OK)
+            .insert_header((header::CONNECTION, "close"))
+            .finish();
+        resp.head_mut().version = crate::Version::HTTP_2;
+
+        assert!(resp.keep_alive());
+    }
+
+    #[test]
+    fn connection_keep_alive_cannot_override_force_close() {
+        let resp = Response::build(StatusCode::OK)
+            .force_close()
+            .insert_header((header::CONNECTION, "keep-alive"))
+            .finish();
+
+        assert_eq!(resp.head().connection_type(), ConnectionType::Close);
     }
 
     #[test]

@@ -50,6 +50,9 @@ impl HttpResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
+    /// For HTTP/1, a `Connection` header with the `close` option has the same effect as calling
+    /// [`Self::force_close()`]. Other options cannot force connection reuse or a protocol upgrade.
+    ///
     /// ```
     /// use actix_web::{HttpResponse, http::header};
     ///
@@ -476,6 +479,16 @@ mod tests {
             .force_close()
             .finish();
         assert!(!resp.keep_alive())
+    }
+
+    #[test]
+    fn connection_close_header_forces_close() {
+        let resp = HttpResponse::Ok()
+            .insert_header((header::CONNECTION, "close"))
+            .finish();
+
+        assert!(!resp.keep_alive());
+        assert_eq!(resp.headers().get(header::CONNECTION).unwrap(), "close");
     }
 
     #[test]
