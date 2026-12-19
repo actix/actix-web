@@ -1167,7 +1167,7 @@ async fn handler_drop_payload() {
         );
 
         if let DispatcherStateProj::Normal { inner } = h1.as_mut().project().inner.project() {
-            assert!(inner.state.is_none());
+            assert!(inner.state.has_no_active_request());
         }
     })
     .await;
@@ -1428,7 +1428,7 @@ async fn allow_half_closed() {
     else {
         panic!("End dispatcher state should be Normal");
     };
-    assert!(inner.state.is_none());
+    assert!(inner.state.has_no_active_request());
 }
 
 #[tokio::test(flavor = "local")]
