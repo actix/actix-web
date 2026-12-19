@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use actix_http::HttpService;
+use actix_http::{ws, HttpService, Request, StatusCode};
 use actix_http_test::test_server;
 use actix_service::{fn_service, map_config, ServiceFactoryExt};
 use actix_tls::connect::rustls_0_23::webpki_roots_cert_store;
@@ -79,6 +79,40 @@ mod danger {
     }
 }
 
+fn tls_client() -> awc::Client {
+    let mut config = ClientConfig::builder()
+        .with_root_certificates(webpki_roots_cert_store())
+        .with_no_client_auth();
+
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+    // disable TLS verification
+    config
+        .dangerous()
+        .set_certificate_verifier(Arc::new(danger::NoCertificateVerification));
+
+    awc::Client::builder()
+        .connector(awc::Connector::new().rustls_0_23(Arc::new(config)))
+        .finish()
+}
+
+// Regression test for https://github.com/actix/actix-web/issues/1069.
+#[tokio::test(flavor = "local")]
+async fn websocket_upgrade_when_server_prefers_h2() {
+    let srv = test_server(|| {
+        HttpService::build()
+            .finish(|req: Request| ready(ws::handshake(req.head()).map(|mut res| res.finish())))
+            .rustls_0_23(tls_config())
+    })
+    .await;
+
+    let url = format!("wss://localhost:{}/ws", srv.addr().port());
+    let (response, _) = tls_client().ws(url).connect().await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(response.version(), Version::HTTP_11);
+}
+
 #[tokio::test(flavor = "local")]
 async fn test_connection_reuse_h2() {
     let num = Arc::new(AtomicUsize::new(0));
@@ -102,21 +136,7 @@ async fn test_connection_reuse_h2() {
     })
     .await;
 
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(webpki_roots_cert_store())
-        .with_no_client_auth();
-
-    let protos = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    config.alpn_protocols = protos;
-
-    // disable TLS verification
-    config
-        .dangerous()
-        .set_certificate_verifier(Arc::new(danger::NoCertificateVerification));
-
-    let client = awc::Client::builder()
-        .connector(awc::Connector::new().rustls_0_23(Arc::new(config)))
-        .finish();
+    let client = tls_client();
 
     // req 1
     let request = client.get(srv.surl("/")).send();
