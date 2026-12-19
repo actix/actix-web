@@ -710,7 +710,10 @@ where
                     return Ok(PollResponse::DoNothing);
                 }
 
-                // Empty responses skip the payload loop and its write buffer check.
+                // A response without a body goes straight back to State::None after we encode
+                // its status line and headers. It skips the watermark check in the payload loop.
+                // Check here before taking another request from the queue so that a series of
+                // empty responses cannot keep growing the write buffer while writes are blocked.
                 StateProj::None if this.write_buf.len() >= *this.h1_write_buffer_size => {
                     return Ok(PollResponse::DrainWriteBuf);
                 }
@@ -1147,10 +1150,14 @@ where
                                 }
                             }
 
-                            // handle request early when no future in InnerDispatcher state.
+                            // Only call the service immediately if this request is next in line.
+                            // A blocked write can leave older requests queued with no active future.
                             if this.state.is_none() && this.messages.is_empty() {
                                 self.as_mut().handle_request(req, cx)?;
 
+                                // The service can return an empty response on its first poll.
+                                // If encoding it reached the watermark, stop decoding so that
+                                // poll_response can request a flush before we add more output.
                                 if self.pipeline_needs_flush() {
                                     break;
                                 }
@@ -1394,11 +1401,11 @@ where
         Ok(())
     }
 
-    /// Returns true when I/O stream can be disconnected after write to it.
+    /// Reads available bytes into the read buffer. Returns `true` on EOF. A connection reset also
+    /// returns `true` if this call read any bytes before the reset.
     ///
-    /// It covers these conditions:
-    /// - `std::io::ErrorKind::ConnectionReset` after partial read;
-    /// - all data read done.
+    /// At EOF, the read buffer can still contain several pipelined requests. The caller stops
+    /// reading from the socket and lets `poll_request` continue decoding the buffered bytes.
     #[inline(always)] // TODO: bench this inline
     fn read_available(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Result<bool, DispatchError> {
         let this = self.project();
@@ -1568,12 +1575,16 @@ where
                             .map_err(DispatchError::from)
                     }
                 } else {
+                    // A previous poll may have blocked while flushing response headers. If the
+                    // buffer is still at or above the watermark, retry the write before reading
+                    // or decoding more requests. Otherwise each poll could add another response.
                     if inner.pipeline_needs_flush() {
                         ready!(inner.as_mut().poll_flush(cx))?;
                     }
 
                     if inner.state.is_none() && inner.messages.len() >= MAX_PIPELINED_MESSAGES {
-                        // Retry the read once poll_response makes room in the queue.
+                        // Let poll_response make room in the queue first. Since we skip the
+                        // socket read, arrange another poll ourselves to retry it.
                         cx.waker().wake_by_ref();
                     } else if inner.as_mut().read_available(cx)? {
                         inner
@@ -1604,8 +1615,10 @@ where
 
                     inner.as_mut().poll_request(cx)?;
 
-                    // A blocked write can leave requests in the read buffer even when the queue is empty.
                     let drain_pending = loop {
+                        // At EOF, the rest of the request body may already be in the read buffer.
+                        // If decoding paused at the write watermark, let it resume after the flush
+                        // before deciding that the body is incomplete.
                         if inner.flags.contains(Flags::READ_DISCONNECT)
                             && !inner.pipeline_needs_flush()
                         {
@@ -1615,8 +1628,8 @@ where
                             }
                         }
 
-                        // poll response to populate write buffer
-                        // drain indicates whether write buffer should be emptied before next run
+                        // DrainWriteBuf means we paused work to make room for more output.
+                        // DoNothing can also leave bytes to flush, but needs no immediate retry.
                         let drain = match inner.as_mut().poll_response(cx)? {
                             PollResponse::DrainWriteBuf => true,
 
@@ -1650,23 +1663,20 @@ where
                             }
                         };
 
-                        // we didn't get WouldBlock from write operation, so data get written to
-                        // kernel completely (macOS) and we have to write again otherwise response
-                        // can get stuck
-                        //
-                        // TODO: want to find a reference for this behavior
-                        // see introduced commit: 3872d3ba
                         let flush_was_ready = inner.as_mut().poll_flush(cx)?.is_ready();
 
-                        // this assert seems to always be true but not willing to commit to it until
-                        // we understand what Nikolay meant when writing the above comment
-                        // debug_assert!(flush_was_ready);
-
+                        // A successful flush does not guarantee another poll. If poll_response
+                        // requested a drain, resume work in this poll or the pipeline can stall.
                         if !flush_was_ready || !drain {
                             break drain;
                         }
 
-                        // A completed head can pause decoding before the next request.
+                        // One socket read can contain several requests. If an empty response
+                        // fills the write buffer to its watermark, poll_request stops before
+                        // decoding the next request. Finish any active or queued responses
+                        // first, then resume decoding here. The client may be waiting for our
+                        // responses or may have closed its write half, so we cannot rely on
+                        // more input to wake the dispatcher.
                         if inner.state.is_none()
                             && inner.messages.is_empty()
                             && !inner.read_buf.is_empty()
@@ -1682,10 +1692,15 @@ where
                     }
 
                     let inner_p = inner.as_mut().project();
+
+                    // A blocked drain can leave entire requests in the read buffer with no
+                    // active service call or queued message. Use the drain result here because
+                    // a partial write can reduce the buffer below the watermark before blocking.
                     let idle =
                         !drain_pending && inner_p.state.is_none() && inner_p.messages.is_empty();
 
-                    // Allow active and queued requests to finish after a half-close.
+                    // Shutdown only flushes output we have already produced. If half-closures
+                    // are allowed, wait until all requests are processed before starting it.
                     if inner_p.flags.contains(Flags::READ_DISCONNECT)
                         && (!inner_p.config.h1_allow_half_closed() || idle)
                     {
