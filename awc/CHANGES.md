@@ -8,7 +8,7 @@
 - Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
 - Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
 - Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
-- Flush buffered HTTP/1 request data while waiting for the next upload chunk.
+- Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
 
 ## 3.11.3
 

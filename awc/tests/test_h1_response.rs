@@ -1,9 +1,14 @@
-use std::time::Duration;
+use std::{convert::Infallible, time::Duration};
 
 use actix_http::StatusCode;
 use actix_rt::net::{TcpListener, TcpStream};
 use awc::Client;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use bytes::Bytes;
+use futures_util::{stream, StreamExt as _};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::oneshot,
+};
 use tokio_util::future::FutureExt as _;
 
 async fn listen() -> (TcpListener, String) {
@@ -162,6 +167,132 @@ async fn continue_wait_is_bounded() {
         .unwrap();
 
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn headers_are_sent_before_the_first_chunk_is_ready() {
+    let (listener, url) = listen().await;
+
+    let server = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        read_until(&mut socket, b"\r\n\r\n").await;
+
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+
+        // There is no response payload, but the request is still incomplete.
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    });
+
+    let client = Client::default();
+
+    let res = client
+        .post(url)
+        .timeout(Duration::from_secs(2))
+        .send_stream(stream::pending::<Result<Bytes, Infallible>>())
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    server
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn no_reuse_after_early_response() {
+    let (listener, url) = listen().await;
+
+    let server = actix_rt::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+
+        read_until(&mut first, b"\r\nx\r\n").await;
+
+        first
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nfoo")
+            .await
+            .unwrap();
+
+        // Keep the first socket open. The next request must use a new connection.
+        let (mut second, _) = listener.accept().await.unwrap();
+
+        read_until(&mut second, b"\r\n\r\n").await;
+
+        second
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbar")
+            .await
+            .unwrap();
+    });
+
+    let client = Client::builder().timeout(Duration::from_secs(2)).finish();
+
+    let body =
+        stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"x"))]).chain(stream::pending());
+
+    let mut res = client.post(&url).send_stream(body).await.unwrap();
+
+    assert_eq!(res.body().await.unwrap(), "foo");
+
+    let mut res = client.get(&url).send().await.unwrap();
+
+    assert_eq!(res.body().await.unwrap(), "bar");
+
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn upload_can_continue_while_reading_the_response() {
+    let (listener, url) = listen().await;
+    let (tx, rx) = oneshot::channel();
+
+    let server = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        read_until(&mut socket, b"\r\nx\r\n").await;
+
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_until(&mut socket, b"0\r\n\r\n").await,
+            b"1\r\ny\r\n0\r\n\r\n"
+        );
+
+        socket.write_all(b"b").await.unwrap();
+    });
+
+    let body = stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"x"))])
+        .chain(stream::once(async move { Ok(rx.await.unwrap()) }));
+
+    let mut res = Client::default()
+        .post(url)
+        .timeout(Duration::from_secs(2))
+        .send_stream(body)
+        .await
+        .unwrap();
+
+    assert_eq!(res.next().await.unwrap().unwrap(), "a");
+
+    tx.send(Bytes::from_static(b"y")).unwrap();
+
+    let rest = res
+        .body()
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(rest, "b");
 
     server.await.unwrap();
 }

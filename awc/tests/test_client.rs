@@ -700,6 +700,53 @@ async fn client_streaming_explicit() {
     assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
 }
 
+// https://github.com/actix/actix-web/issues/2109
+#[tokio::test(flavor = "local")]
+async fn send_stream_returns_early_response() {
+    use actix_rt::net::TcpListener;
+    use futures_util::StreamExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let srv = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        // Read the first chunk, including its trailing CRLF, before closing the connection.
+        let mut request = Vec::new();
+
+        while !request.ends_with(b"\0\r\n") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+
+        socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+    });
+
+    // Make the first chunk large enough to flush, then wait for the server to close.
+    let chunk = || Ok::<_, Infallible>(Bytes::from_static(&[0; 16 * 1024]));
+    let first = stream::iter([chunk()]);
+
+    let rest = stream::once(async move {
+        srv.await.unwrap();
+
+        stream::iter((0..128).map(move |_| chunk()))
+    });
+
+    let res = awc::Client::default()
+        .post(format!("http://{addr}/"))
+        .send_stream(first.chain(rest.flatten()))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test(flavor = "local")]
 async fn body_streaming_implicit() {
     let srv = actix_test::start(|| {
