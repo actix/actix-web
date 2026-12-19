@@ -14,7 +14,7 @@ use futures_core::Stream;
 use crate::error::PayloadError;
 
 /// max buffer size 32k
-pub(crate) const MAX_BUFFER_SIZE: usize = 32_768;
+pub(crate) const MAX_BUFFER_SIZE: u128 = 32_768;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayloadStatus {
@@ -59,13 +59,13 @@ impl Payload {
     /// Length of the data in this payload
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.inner.borrow().len()
+        usize::try_from(self.inner.borrow().len).unwrap_or(usize::MAX)
     }
 
     /// Is payload empty
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.inner.borrow().len() == 0
+        self.inner.borrow().len == 0
     }
 
     /// Put unused data back to payload
@@ -150,7 +150,8 @@ impl Drop for PayloadSender {
 
 #[derive(Debug)]
 struct Inner {
-    len: usize,
+    // Shared chunks can represent more bytes than fit in the address space.
+    len: u128,
     eof: bool,
     err: Option<PayloadError>,
     sender_closed: bool,
@@ -231,15 +232,10 @@ impl Inner {
 
     #[inline]
     fn feed_data(&mut self, data: Bytes) {
-        self.len += data.len();
+        self.len += data.len() as u128;
         self.items.push_back(data);
         self.need_read = self.len < MAX_BUFFER_SIZE;
         self.wake();
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.len
     }
 
     fn poll_next(
@@ -247,7 +243,7 @@ impl Inner {
         cx: &Context<'_>,
     ) -> Poll<Option<Result<Bytes, PayloadError>>> {
         if let Some(data) = self.items.pop_front() {
-            self.len -= data.len();
+            self.len -= data.len() as u128;
             self.need_read = self.len < MAX_BUFFER_SIZE;
 
             if self.need_read && !self.eof {
@@ -268,7 +264,7 @@ impl Inner {
     }
 
     fn unread_data(&mut self, data: Bytes) {
-        self.len += data.len();
+        self.len += data.len() as u128;
         self.items.push_front(data);
     }
 }
@@ -278,6 +274,7 @@ mod tests {
     use std::{task::Poll, time::Duration};
 
     use actix_utils::future::poll_fn;
+    use futures_test::task::noop_context;
     use futures_util::{FutureExt, StreamExt};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use tokio::{
@@ -285,6 +282,7 @@ mod tests {
         task::{spawn_local, JoinHandle},
         time::timeout,
     };
+    use tokio_test::assert_pending;
 
     use super::*;
 
@@ -304,7 +302,7 @@ mod tests {
         let handle = spawn_local(async move {
             // Make sure to poll once to set the waker
             poll_fn(|cx| {
-                assert!(payload.poll_next_unpin(cx).is_pending());
+                assert_pending!(payload.poll_next_unpin(cx));
                 Poll::Ready(())
             })
             .await;
@@ -362,6 +360,27 @@ mod tests {
         rx.await.unwrap();
         drop(sender);
         timeout(WAKE_TIMEOUT, handle).await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn backpressure_tracks_more_than_four_gibibytes() {
+        let (mut sender, mut payload) = Payload::create(false);
+        let chunk = Bytes::from(vec![0; 1 << 20]);
+        let mut cx = noop_context();
+
+        for _ in 0..4096 {
+            sender.feed_data(chunk.clone());
+        }
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
+
+        payload.unread_data(chunk.clone());
+        for _ in 0..4096 {
+            payload.next().await.unwrap().unwrap();
+        }
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
+
+        payload.next().await.unwrap().unwrap();
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Read);
     }
 
     #[tokio::test(flavor = "local")]

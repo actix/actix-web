@@ -162,6 +162,13 @@ impl Decoder for ClientCodec {
             Ok(None)
         }
     }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match self.decode(src)? {
+            None if !src.is_empty() => Err(ParseError::Incomplete),
+            head => Ok(head),
+        }
+    }
 }
 
 impl Decoder for ClientPayloadCodec {
@@ -285,6 +292,27 @@ mod tests {
         buf.extend_from_slice(b": x\r\n\r\n");
 
         assert!(matches!(codec.decode(&mut buf), Err(ParseError::Header)));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_head_eof_before_blank_line_is_incomplete() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n");
+
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+
+        let err = codec.decode_eof(&mut buf).unwrap_err();
+        assert!(matches!(err, ParseError::Incomplete), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_head_eof_after_blank_line_is_complete() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n\r\n");
+
+        let head = codec.decode_eof(&mut buf).unwrap().unwrap();
+        assert_eq!(head.status, http::StatusCode::MOVED_PERMANENTLY);
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
     }
 
     #[tokio::test(flavor = "local")]

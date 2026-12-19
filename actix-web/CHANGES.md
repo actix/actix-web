@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
+- Add `Compress::with_predicate()` method for customizing when compression is applied.
+- Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
+- Mark `dev::AppConfig` and its getters as `#[must_use]`.
+
+## 4.24.2
+
+- Add `HttpServer::{h2_max_header_list_size, h2_max_concurrent_streams}()` methods to limit HTTP/2 request header size and concurrent streams per connection.
+- Count response sizes of 4 GiB or more correctly in `Logger` middleware on 32-bit targets.
+- Panic during registration if an app or scope exceeds 65,536 sibling resources.
+
+## 4.24.1
+
+- The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
+
 ## 4.24.0
 
 - Add `Logger::log_level_fn()` method to customize access-log levels from response status.

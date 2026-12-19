@@ -238,10 +238,13 @@ impl Service<ServiceRequest> for FilesService {
 
         Box::pin(async move {
             if !is_method_valid {
+                let mut res = HttpResponse::MethodNotAllowed();
+                res.insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8));
+                if this.guards.is_none() {
+                    res.insert_header(header::Allow(vec![Method::GET, Method::HEAD]));
+                }
                 return Ok(req.into_response(
-                    HttpResponse::MethodNotAllowed()
-                        .insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8))
-                        .body("Request did not meet this resource's requirements."),
+                    res.body("Request did not meet this resource's requirements."),
                 ));
             }
 

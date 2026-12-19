@@ -172,6 +172,31 @@ impl ServiceConfigBuilder {
         self
     }
 
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_HEADER_LIST_SIZE` and rejects larger
+    /// header lists. Each field counts as the uncompressed length of its name and value plus
+    /// 32 bytes of overhead. See [RFC 9113 §6.5.2].
+    ///
+    /// Defaults to `None`, which leaves the setting unset and uses the `h2` crate's limit.
+    ///
+    /// [RFC 9113 §6.5.2]: https://www.rfc-editor.org/info/rfc9113#section-6.5.2
+    pub fn h2_max_header_list_size(mut self, size: Option<u32>) -> Self {
+        self.inner.h2_max_header_list_size = size;
+        self
+    }
+
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_CONCURRENT_STREAMS` and rejects
+    /// new streams that would exceed it.
+    ///
+    /// Defaults to `None`, which leaves the setting unset and applies no limit.
+    pub fn h2_max_concurrent_streams(mut self, max: Option<u32>) -> Self {
+        self.inner.h2_max_concurrent_streams = max;
+        self
+    }
+
     /// Builds a [`ServiceConfig`] from this [`ServiceConfigBuilder`] instance
     pub fn build(self) -> ServiceConfig {
         ServiceConfig(Rc::new(self.inner))
@@ -195,6 +220,8 @@ struct Inner {
     h1_write_buffer_size: usize,
     h2_conn_window_size: u32,
     h2_stream_window_size: u32,
+    h2_max_header_list_size: Option<u32>,
+    h2_max_concurrent_streams: Option<u32>,
     graceful_shutdown_signal: Option<GracefulShutdownSignal>,
 }
 
@@ -212,6 +239,8 @@ impl Default for Inner {
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
             graceful_shutdown_signal: None,
         }
     }
@@ -238,6 +267,8 @@ impl ServiceConfig {
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
             graceful_shutdown_signal: None,
         }))
     }
@@ -330,6 +361,16 @@ impl ServiceConfig {
         self.0.h2_conn_window_size
     }
 
+    /// HTTP/2 maximum header list size (in bytes), if set.
+    pub fn h2_max_header_list_size(&self) -> Option<u32> {
+        self.0.h2_max_header_list_size
+    }
+
+    /// HTTP/2 maximum number of concurrent streams per connection, if set.
+    pub fn h2_max_concurrent_streams(&self) -> Option<u32> {
+        self.0.h2_max_concurrent_streams
+    }
+
     pub(crate) fn now(&self) -> Instant {
         self.0.date_service.now()
     }
@@ -371,6 +412,7 @@ mod tests {
         task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
+    use tokio_test::assert_pending;
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
@@ -385,19 +427,19 @@ mod tests {
 
         // Track wakeups from the worker separately from the test's own timer.
         let mut worker = tokio_test::task::spawn(local);
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         sleep(Duration::from_secs(5)).await;
         assert!(!worker.is_woken());
 
         settings.write_date_header(&mut BytesMut::new(), false);
         assert!(worker.is_woken());
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         // Let the cache expire, then check that the timer stays off.
         sleep(Duration::from_millis(600)).await;
         assert!(worker.is_woken());
-        assert!(worker.poll().is_pending());
+        assert_pending!(worker.poll());
 
         sleep(Duration::from_secs(5)).await;
         assert!(!worker.is_woken());

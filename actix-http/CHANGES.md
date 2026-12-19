@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Stop the HTTP date cache timer when a worker is idle. [#3411]
+- Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
 
-[#3411]: https://github.com/actix/actix-web/issues/3411
+## 3.23.2
+
+- Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::{h2_max_header_list_size, h2_max_concurrent_streams()` methods.
+- Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
+- Reject HTTP/1 chunked size lines over 4 KiB, excessive framing overhead, or more than 16 KiB of trailers. [GHSA-whjw-r68g-gpmf](https://github.com/actix/actix-web/security/advisories/GHSA-whjw-r68g-gpmf)
+- Reduce the HTTP date cache idle CPU usage.
 
 ## 3.23.1
 

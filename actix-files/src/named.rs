@@ -397,22 +397,18 @@ impl NamedFile {
                 }
             };
 
-            // Don't panic for pre-epoch modification times. Encode the timestamp as seconds and
-            // sub-second nanoseconds relative to the UNIX epoch, allowing negative values.
+            // ETags encode signed Unix seconds as 64-bit two's complement.
             let (secs, nanos) = match mtime.duration_since(UNIX_EPOCH) {
-                Ok(dur) => (dur.as_secs() as i64, dur.subsec_nanos()),
+                Ok(dur) => (dur.as_secs(), dur.subsec_nanos()),
                 Err(err) => {
                     let dur = err.duration();
+                    let secs = dur.as_secs().wrapping_neg();
 
-                    // For timestamps before the epoch, represent the time as a negative seconds
-                    // offset with positive nanoseconds (like POSIX timespec).
+                    // Borrow a second to keep the nanoseconds positive.
                     if dur.subsec_nanos() == 0 {
-                        (-(dur.as_secs() as i64), 0)
+                        (secs, 0)
                     } else {
-                        (
-                            -(dur.as_secs() as i64) - 1,
-                            1_000_000_000 - dur.subsec_nanos(),
-                        )
+                        (secs.wrapping_sub(1), 1_000_000_000 - dur.subsec_nanos())
                     }
                 }
             };
@@ -421,7 +417,7 @@ impl NamedFile {
                 "{:x}:{:x}:{:x}:{:x}",
                 ino,
                 self.md.len(),
-                secs as u64,
+                secs,
                 nanos
             ))
         })
@@ -747,6 +743,22 @@ impl HttpServiceFactory for NamedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn etag_handles_minimum_unix_timestamp() {
+        use std::time::Duration;
+
+        let Some(mtime) = UNIX_EPOCH.checked_sub(Duration::from_secs(1_u64 << 63)) else {
+            return;
+        };
+
+        let mut file = NamedFile::from_file(tempfile::tempfile().unwrap(), "file.txt").unwrap();
+        file.modified = Some(mtime);
+
+        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+        let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap();
+        assert!(etag.ends_with(":8000000000000000:0\""));
+    }
 
     #[test]
     fn audio_files_use_inline_content_disposition() {

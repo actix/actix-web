@@ -31,7 +31,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@v2.90.17
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: cargo-semver-checks
 

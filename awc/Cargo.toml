@@ -1,6 +1,6 @@
 [package]
 name = "awc"
-version = "3.11.2"
+version = "3.11.3"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>"]
 description = "Async HTTP and WebSocket client library"
 keywords = ["actix", "http", "framework", "async", "web"]
@@ -151,7 +151,7 @@ static_assertions = "1.1"
 rcgen = "0.14"
 rustls-pki-types = "1.13.1"
 rustls-platform-verifier = "0.5"
-tokio = { version = "1.51", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.51", features = ["rt-multi-thread", "macros", "test-util"] }
 tracing-subscriber.workspace = true
 zstd = "0.14"
 tls-rustls-0_23 = { package = "rustls", version = "0.23" } # add rustls 0.23 with default features to make aws_lc_rs work in tests

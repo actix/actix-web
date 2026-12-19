@@ -37,7 +37,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1.5.2
 
-      - name: Configure OpenSSL
+      - name: Configure Windows
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -50,6 +50,9 @@ jobs:
           # Use the static CRT to match the OpenSSL MT libraries.
           echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
 
+          # Run other tests while network tests wait for I/O.
+          echo 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
+
       - name: Setup mold linker
         if: runner.os == 'Linux'
         uses: rui314/setup-mold@v1
@@ -60,7 +63,7 @@ jobs:
           toolchain: ${{ env.TOOLCHAIN }}
 
       - name: Install just, cargo-hack, cargo-nextest, cargo-ci-cache-clean
-        uses: taiki-e/install-action@v2.90.17
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: just,cargo-hack,cargo-nextest,cargo-ci-cache-clean
 
@@ -135,7 +138,7 @@ jobs:
           toolchain: nightly
 
       - name: Install just
-        uses: taiki-e/install-action@v2.90.17
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
 

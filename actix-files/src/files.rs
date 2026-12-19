@@ -94,22 +94,6 @@ impl Clone for Files {
 #[derive(Debug)]
 pub struct FilesDirs(Vec<PathBuf>);
 
-impl FilesDirs {
-    fn canonicalize(self) -> Vec<PathBuf> {
-        self.0
-            .into_iter()
-            .map(|orig_dir| match orig_dir.canonicalize() {
-                Ok(canon_dir) => canon_dir,
-                Err(_) => {
-                    log::error!("Specified path is not a directory: {:?}", orig_dir);
-                    // Preserve original path so requests don't fall back to CWD.
-                    orig_dir
-                }
-            })
-            .collect()
-    }
-}
-
 impl From<&Path> for FilesDirs {
     fn from(dir: &Path) -> Self {
         Self(vec![dir.into()])
@@ -237,16 +221,40 @@ impl Files {
     /// If the mount path is set as the root path `/`, services registered after this one will
     /// be inaccessible. Register more specific handlers and services first.
     ///
-    /// If a `serve_from` path cannot be canonicalized at startup, an error is logged and the
-    /// original path is preserved. Requests will return `404 Not Found` until the path exists.
+    /// If a non-empty path cannot be canonicalized at startup, `Files` logs an error and keeps
+    /// the original path. This allows the directory to be created after startup.
     ///
     /// `Files` utilizes the existing Tokio thread-pool for blocking filesystem operations.
     /// The number of running threads is adjusted over time as needed, up to a maximum of 512 times
     /// the number of server [workers](actix_web::HttpServer::workers), by default.
+    ///
+    /// # Panics
+    /// Panics if `serve_from` is an empty path or contains an empty path.
+    /// Use `"."` to serve the current working directory.
     pub fn new<T: Into<FilesDirs>>(mount_path: &str, serve_from: T) -> Files {
+        fn canonicalized(FilesDirs(roots): FilesDirs) -> Vec<PathBuf> {
+            roots
+                .into_iter()
+                .map(|orig_dir| {
+                    assert!(
+                        !orig_dir.as_os_str().is_empty(),
+                        "Files::new received an empty path in `serve_from`. \
+                         Use \".\" only if you intend to serve the current working directory."
+                    );
+
+                    orig_dir.canonicalize().unwrap_or_else(|_| {
+                        log::error!("Specified path is not a directory: {:?}", orig_dir);
+
+                        // The directory may be created after startup.
+                        orig_dir
+                    })
+                })
+                .collect()
+        }
+
         Files {
             mount_path: mount_path.trim_end_matches('/').to_owned(),
-            directories: serve_from.into().canonicalize(),
+            directories: canonicalized(serve_from.into()),
             index: None,
             show_index: false,
             redirect_to_slash: false,

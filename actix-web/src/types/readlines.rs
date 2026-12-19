@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    cmp, mem,
     pin::Pin,
     str,
     task::{Context, Poll},
@@ -22,7 +23,7 @@ pub struct Readlines<T: HttpMessage> {
     stream: Payload<T::Stream>,
     buf: BytesMut,
     limit: usize,
-    checked_buff: bool,
+    remaining: Bytes,
     encoding: &'static Encoding,
     err: Option<ReadlinesError>,
 }
@@ -41,15 +42,18 @@ where
 
         Readlines {
             stream: req.take_payload(),
-            buf: BytesMut::with_capacity(262_144),
+            buf: BytesMut::new(),
             limit: 262_144,
-            checked_buff: true,
+            remaining: Bytes::new(),
             err: None,
             encoding,
         }
     }
 
-    /// Set maximum accepted payload size. The default limit is 256kB.
+    /// Sets the maximum number of bytes per line, including the terminating newline if present.
+    ///
+    /// The default limit is 256 KiB. The stream returns [`ReadlinesError::LimitOverflow`] as soon
+    /// as a line exceeds the limit, even if the newline has not arrived.
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
         self
@@ -60,7 +64,7 @@ where
             stream: Payload::None,
             buf: BytesMut::new(),
             limit: 262_144,
-            checked_buff: true,
+            remaining: Bytes::new(),
             encoding: UTF_8,
             err: Some(err),
         }
@@ -98,85 +102,81 @@ where
             return Poll::Ready(Some(Err(err)));
         }
 
-        // check if there is a newline in the buffer
-        if !this.checked_buff {
-            let mut found: Option<usize> = None;
-            for (ind, b) in this.buf.iter().enumerate() {
-                if *b == b'\n' {
-                    found = Some(ind);
+        loop {
+            let available = this
+                .limit
+                .checked_sub(this.buf.len())
+                .ok_or(ReadlinesError::LimitOverflow)?;
+
+            let mut bytes = if this.remaining.is_empty() {
+                let Some(chunk) = ready!(Pin::new(&mut this.stream).poll_next(cx)) else {
                     break;
-                }
-            }
-            if let Some(ind) = found {
-                // check if line is longer than limit
-                if ind + 1 > this.limit {
-                    return Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)));
-                }
-                let line = Self::decode(this.encoding, &this.buf.split_to(ind + 1))?;
-                return Poll::Ready(Some(Ok(line)));
-            }
-            this.checked_buff = true;
-        }
+                };
 
-        // poll req for more bytes
-        match ready!(Pin::new(&mut this.stream).poll_next(cx)) {
-            Some(Ok(mut bytes)) => {
-                // check if there is a newline in bytes
-                let mut found: Option<usize> = None;
-                for (ind, b) in bytes.iter().enumerate() {
-                    if *b == b'\n' {
-                        found = Some(ind);
-                        break;
-                    }
-                }
-                if let Some(ind) = found {
-                    // check if line is longer than limit
-                    if this.buf.len() + ind + 1 > this.limit {
-                        return Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)));
-                    }
+                chunk?
+            } else {
+                mem::take(&mut this.remaining)
+            };
 
-                    this.buf.extend_from_slice(&bytes.split_to(ind + 1));
-                    let line = Self::decode(this.encoding, &this.buf)?;
-                    this.buf.clear();
+            // Only search the bytes that can still fit in this line.
+            if let Some(ind) = memchr::memchr(b'\n', &bytes[..cmp::min(available, bytes.len())]) {
+                let end = bytes.split_to(ind + 1);
+                this.remaining = bytes;
 
-                    // buffer bytes following the returned line
-                    this.buf.extend_from_slice(&bytes);
-                    this.checked_buff = this.buf.is_empty();
-                    return Poll::Ready(Some(Ok(line)));
-                }
-                this.buf.extend_from_slice(&bytes);
-                Poll::Pending
-            }
-
-            None => {
                 if this.buf.is_empty() {
-                    return Poll::Ready(None);
+                    return Poll::Ready(Some(Self::decode(this.encoding, &end)));
                 }
-                if this.buf.len() > this.limit {
-                    return Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)));
-                }
-                let line = Self::decode(this.encoding, &this.buf)?;
-                this.buf.clear();
-                Poll::Ready(Some(Ok(line)))
+
+                this.buf.extend_from_slice(&end);
+                break;
             }
 
-            Some(Err(err)) => Poll::Ready(Some(Err(ReadlinesError::from(err)))),
+            if bytes.len() > available {
+                this.buf.clear();
+                return Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)));
+            }
+
+            this.buf.extend_from_slice(&bytes);
         }
+
+        if this.buf.is_empty() {
+            return Poll::Ready(None);
+        }
+
+        let line = Self::decode(this.encoding, &this.buf);
+        this.buf.clear();
+
+        Poll::Ready(Some(line))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::Pin,
-        task::{Context, Poll},
-    };
+    use std::task::Context;
 
     use actix_http::{h1, Request};
     use futures_util::{task::noop_waker_ref, StreamExt as _};
+    use tokio_test::{assert_pending, assert_ready};
 
     use super::*;
     use crate::{error::ReadlinesError, test::TestRequest};
+
+    macro_rules! assert_line {
+        ($stream:expr, $cx:expr, $expected:expr) => {{
+            let line = assert_ready!($stream.poll_next_unpin(&mut $cx)).expect("expected a line");
+            assert_eq!(line.unwrap(), $expected);
+        }};
+    }
+
+    macro_rules! assert_limit_overflow {
+        ($stream:expr, $cx:expr) => {{
+            let item = assert_ready!($stream.poll_next_unpin(&mut $cx)).expect("expected an error");
+            assert!(
+                matches!(item, Err(ReadlinesError::LimitOverflow)),
+                "{item:?}"
+            );
+        }};
+    }
 
     #[tokio::test(flavor = "local")]
     async fn test_readlines() {
@@ -214,16 +214,60 @@ mod tests {
         let mut cx = Context::from_waker(noop_waker_ref());
 
         sender.feed_data(Bytes::from_static(b"AAAAAAAAAA"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Pending
-        ));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
 
-        sender.feed_data(Bytes::from_static(b"A\n"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(Err(ReadlinesError::LimitOverflow)))
-        ));
+        sender.feed_data(Bytes::from_static(b"\n"));
+        assert_limit_overflow!(stream, cx);
+    }
+
+    #[test]
+    fn test_readlines_limit_without_newline() {
+        let (mut sender, payload) = h1::Payload::create(false);
+        let payload: actix_http::Payload = payload.into();
+        let mut req = Request::with_payload(payload);
+        let mut stream = Readlines::new(&mut req).limit(4);
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        sender.feed_data(Bytes::from_static(b"abcd"));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
+
+        sender.feed_data(Bytes::from_static(b"e"));
+        assert_limit_overflow!(stream, cx);
+
+        sender.feed_eof();
+        assert!(assert_ready!(stream.poll_next_unpin(&mut cx)).is_none());
+    }
+
+    #[test]
+    fn test_readlines_limit_after_complete_lines() {
+        let (mut sender, payload) = h1::Payload::create(false);
+        let payload: actix_http::Payload = payload.into();
+        let mut req = Request::with_payload(payload);
+        let mut stream = Readlines::new(&mut req).limit(4);
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        sender.feed_data(Bytes::from_static(b"one\ntwo\nabcde"));
+
+        for expected in ["one\n", "two\n"] {
+            assert_line!(stream, cx, expected);
+        }
+
+        assert_limit_overflow!(stream, cx);
+    }
+
+    #[test]
+    fn test_readlines_limit_at_eof() {
+        let (mut sender, payload) = h1::Payload::create(false);
+        let payload: actix_http::Payload = payload.into();
+        let mut req = Request::with_payload(payload);
+        let mut stream = Readlines::new(&mut req).limit(5);
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        sender.feed_data(Bytes::from_static(b"caf\xc3"));
+        sender.feed_data(Bytes::from_static(b"\xa9"));
+        sender.feed_eof();
+
+        assert_line!(stream, cx, "café");
     }
 
     #[test]
@@ -235,15 +279,9 @@ mod tests {
         let mut cx = Context::from_waker(noop_waker_ref());
 
         sender.feed_data(Bytes::from_static(b"hello "));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Pending
-        ));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
 
         sender.feed_data(Bytes::from_static(b"world\nnext"));
-        assert!(matches!(
-            Pin::new(&mut stream).poll_next(&mut cx),
-            Poll::Ready(Some(Ok(ref line))) if line == "hello world\n"
-        ));
+        assert_line!(stream, cx, "hello world\n");
     }
 }
