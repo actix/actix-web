@@ -1,50 +1,48 @@
-use actix_web::{get, web, App};
+#![deny(warnings)]
 
-trait UserRepository {
-    fn get_user(&self) -> u64;
+use actix_web::{web, App};
+use actix_web_codegen::{get, route, routes};
+
+#[get("/plain")]
+async fn plain() -> &'static str {
+    "ok"
 }
 
-#[derive(Clone)]
-struct UserClient;
-
-impl UserRepository for UserClient {
-    fn get_user(&self) -> u64 {
-        99
+// Applications can already implement traits on the generated service.
+impl Default for plain {
+    fn default() -> Self {
+        Self
     }
 }
 
-#[derive(Clone)]
-struct Flag;
-
-#[get("/")]
-async fn index<T>(client: web::Data<T>) -> String
-where
-    T: UserRepository + Send + Sync + 'static,
-{
-    client.get_ref().get_user().to_string()
+#[get("/borrowed")]
+async fn borrowed<'a>(value: web::Data<&'a str>) -> String {
+    value.get_ref().to_string()
 }
 
-#[get("/multi")]
-async fn multi<T, U>(client: web::Data<T>, _flag: web::Data<U>) -> String
-where
-    T: UserRepository + Send + Sync + 'static,
-    U: Clone + Send + Sync + 'static,
-{
-    client.get_ref().get_user().to_string()
+mod api {
+    use super::*;
+
+    #[routes]
+    #[get("/one")]
+    #[post("/two")]
+    pub async fn show<'a, T, U: Into<T::Item>, const FLAG: bool>(_: web::Data<&'a T>) -> String
+    where
+        T: Iterator,
+    {
+        FLAG.to_string()
+    }
 }
 
-#[get("/const")]
-async fn with_const<const N: usize>() -> String {
-    format!("{N}")
+#[route("/const", method = "GET")]
+async fn flag<const B: bool>() -> String {
+    B.to_string()
 }
 
 fn main() {
-    let app = App::new()
-        .app_data(web::Data::new(UserClient))
-        .app_data(web::Data::new(Flag))
-        .service(index::<UserClient>::default())
-        .service(multi::<UserClient, Flag>::default())
-        .service(with_const::<3>::default());
-
-    let _ = app;
+    let _ = App::new()
+        .service(plain)
+        .service(borrowed)
+        .service(api::show::<std::ops::Range<u32>, u16, true>)
+        .service(flag::<false>);
 }

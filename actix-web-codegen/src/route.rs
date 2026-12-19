@@ -353,9 +353,6 @@ pub struct Route {
     /// Name of the handler function being annotated.
     name: syn::Ident,
 
-    /// Handler function generics.
-    generics: syn::Generics,
-
     /// Args passed to routing macro.
     ///
     /// When using `#[routes]`, this will contain args for each specific routing macro.
@@ -364,15 +361,13 @@ pub struct Route {
     /// AST of the handler function being annotated.
     ast: syn::ItemFn,
 
-    /// The doc comment attributes to copy to generated struct, if any.
+    /// The doc comment attributes to copy to the generated service, if any.
     doc_attributes: Vec<syn::Attribute>,
 }
 
 impl Route {
     pub fn new(args: RouteArgs, ast: syn::ItemFn, method: Option<MethodType>) -> syn::Result<Self> {
         let name = ast.sig.ident.clone();
-
-        let generics = ast.sig.generics.clone();
 
         // Try and pull out the doc comments so that we can reapply them to the generated struct.
         // Note that multi line doc comments are converted to multiple doc attributes.
@@ -400,7 +395,6 @@ impl Route {
         }
 
         Ok(Self {
-            generics,
             name,
             args: vec![args],
             ast,
@@ -410,8 +404,6 @@ impl Route {
 
     fn multiple(args: Vec<Args>, ast: syn::ItemFn) -> syn::Result<Self> {
         let name = ast.sig.ident.clone();
-
-        let generics = ast.sig.generics.clone();
 
         // Try and pull out the doc comments so that we can reapply them to the generated struct.
         // Note that multi line doc comments are converted to multiple doc attributes.
@@ -431,7 +423,6 @@ impl Route {
 
         Ok(Self {
             name,
-            generics,
             args,
             ast,
             doc_attributes,
@@ -443,7 +434,6 @@ impl ToTokens for Route {
     fn to_tokens(&self, output: &mut TokenStream2) {
         let Self {
             name,
-            generics,
             ast,
             args,
             doc_attributes,
@@ -456,53 +446,61 @@ impl ToTokens for Route {
         #[cfg(feature = "compat-routing-macros-force-pub")]
         let vis = syn::Visibility::Public(<Token![pub]>::default());
 
-        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-
-        let mut struct_generics = generics.clone();
-        struct_generics.where_clause = None;
-
-        let phantom_args: Vec<TokenStream2> = generics
-            .params
-            .iter()
-            .map(|param| match param {
-                syn::GenericParam::Type(ty) => {
-                    let ident = &ty.ident;
-                    quote! { #ident }
-                }
-                syn::GenericParam::Lifetime(lt) => {
-                    let lifetime = &lt.lifetime;
-                    quote! { &#lifetime () }
-                }
-                syn::GenericParam::Const(konst) => {
-                    let ident = &konst.ident;
-                    quote! { [(); #ident] }
-                }
-            })
-            .collect();
-
-        let phantom_tuple = quote! { (#(#phantom_args, )*) };
-
-        let turbofish_args: Vec<TokenStream2> = generics
+        // Let Rust infer handler lifetimes, including late-bound lifetimes.
+        let params = ast
+            .sig
+            .generics
             .params
             .iter()
             .filter_map(|param| match param {
-                syn::GenericParam::Type(ty) => {
-                    let ident = &ty.ident;
-                    Some(quote! { #ident })
-                }
-                syn::GenericParam::Const(konst) => {
-                    let ident = &konst.ident;
-                    Some(quote! { #ident })
-                }
+                syn::GenericParam::Type(ty) => Some(&ty.ident),
+                syn::GenericParam::Const(param) => Some(&param.ident),
                 syn::GenericParam::Lifetime(_) => None,
             })
-            .collect();
+            .collect::<Vec<_>>();
 
-        let turbofish = if turbofish_args.is_empty() {
-            TokenStream2::new()
+        let mut generics = syn::Generics::default();
+        let (service, definition, handler) = if params.is_empty() {
+            // Keep the unit struct for existing handlers, including lifetime-only handlers.
+            let definition = quote! {
+                #(#doc_attributes)*
+                #[allow(non_camel_case_types)]
+                #vis struct #name;
+            };
+
+            (name.clone(), definition, quote!(#name))
         } else {
-            quote! { ::<#(#turbofish_args),*> }
+            generics = ast.sig.generics.clone();
+            for ty in generics.type_params_mut() {
+                ty.bounds.push(syn::parse_quote!('static));
+            }
+
+            let service = quote::format_ident!("__actix_web_service_{}", name);
+            let types = generics.type_params().map(|ty| &ty.ident);
+            let lifetimes = generics.lifetimes().map(|lt| &lt.lifetime);
+            let where_clause = &generics.where_clause;
+
+            // A unit variant can be used as `handler::<T>`. The uninhabited variant lets
+            // the enum carry the generic parameters without a constructor or a Default impl.
+            let definition = quote! {
+                #[doc(hidden)]
+                #[allow(non_camel_case_types)]
+                #vis enum #service #generics #where_clause {
+                    Service,
+                    __Marker(
+                        ::core::convert::Infallible,
+                        ::core::marker::PhantomData<fn() -> (#(&#lifetimes (),)* #(*const #types,)*)>,
+                    ),
+                }
+
+                #(#doc_attributes)*
+                #vis use #service::Service as #name;
+            };
+
+            (service, definition, quote!(#name::<#(#params),*>))
         };
+
+        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
         let registrations: TokenStream2 = args
             .iter()
@@ -546,38 +544,16 @@ impl ToTokens for Route {
                         #(.guard(#guard_objs))*
                         #(.app_data(#app_data))*
                         #(.wrap(#wrappers))*
-                        .to(#name #turbofish);
+                        .to(#handler);
                     ::actix_web::dev::HttpServiceFactory::register(__resource, __config);
                 }
             })
             .collect();
 
-        let struct_def = if generics.params.is_empty() {
-            quote! { #vis struct #name; }
-        } else {
-            quote! {
-                #vis struct #name #struct_generics (core::marker::PhantomData<#phantom_tuple>);
-            }
-        };
-
-        let default_expr = if generics.params.is_empty() {
-            quote! { Self }
-        } else {
-            quote! { Self(core::marker::PhantomData) }
-        };
-
         let stream = quote! {
-            #(#doc_attributes)*
-            #[allow(non_camel_case_types)]
-            #struct_def
+            #definition
 
-            impl #impl_generics ::core::default::Default for #name #ty_generics {
-                fn default() -> Self {
-                    #default_expr
-                }
-            }
-
-            impl #impl_generics ::actix_web::dev::HttpServiceFactory for #name #ty_generics
+            impl #impl_generics ::actix_web::dev::HttpServiceFactory for #service #ty_generics
             #where_clause
             {
                 fn register(self, __config: &mut actix_web::dev::AppService) {

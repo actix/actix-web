@@ -15,6 +15,47 @@ use actix_web_codegen::{
 use futures_core::future::LocalBoxFuture;
 
 #[tokio::test(flavor = "local")]
+async fn generic_handler() {
+    use actix_web::test::{call_and_read_body, init_service, TestRequest};
+
+    trait UserRepository {
+        fn user(&self) -> &'static str;
+    }
+
+    struct UserClient;
+    struct MockClient;
+
+    impl UserRepository for UserClient {
+        fn user(&self) -> &'static str {
+            "Alice"
+        }
+    }
+
+    impl UserRepository for MockClient {
+        fn user(&self) -> &'static str {
+            "Bob"
+        }
+    }
+
+    #[get("/")]
+    async fn index<T: UserRepository>(client: web::Data<T>) -> impl Responder {
+        client.user()
+    }
+
+    async fn get_user<T: UserRepository + 'static>(client: T) -> web::Bytes {
+        let app = App::new()
+            .app_data(web::Data::new(client))
+            .service(index::<T>);
+
+        let srv = init_service(app).await;
+        call_and_read_body(&srv, TestRequest::get().to_request()).await
+    }
+
+    assert_eq!(get_user(UserClient).await, "Alice");
+    assert_eq!(get_user(MockClient).await, "Bob");
+}
+
+#[tokio::test(flavor = "local")]
 async fn repeated_app_data() {
     use actix_web::test::{call_and_read_body, call_service, init_service, TestRequest};
 
