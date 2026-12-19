@@ -1702,6 +1702,14 @@ where
                     // A blocked drain can leave entire requests in the read buffer with no
                     // active service call or queued message. Use the drain result here because
                     // a partial write can reduce the buffer below the watermark before blocking.
+                    //
+                    // Do not require an empty read buffer. The decoder leaves a partial request
+                    // head in the buffer until more bytes arrive. At EOF, no more bytes can
+                    // arrive, so waiting for the buffer to empty would stall shutdown.
+                    //
+                    // RFC 9112 §8 makes an error response optional for an incomplete request.
+                    // We finish responding to the complete requests and close without sending
+                    // a 400 for the partial head.
                     let idle = !drain_pending
                         && inner_p.state.has_no_active_request()
                         && inner_p.messages.is_empty();

@@ -309,6 +309,47 @@ fn check_empty_response_pipeline(half_closed: bool) {
 }
 
 #[tokio::test(flavor = "local")]
+async fn incomplete_request_head_at_eof_closes_without_a_400() {
+    // The third request is missing the blank line that terminates the headers.
+    let io = TestSeqBuffer::new(
+        "GET /1 HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         GET /2 HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         GET /3 HTTP/1.1\r\nHost: localhost\r\n",
+    );
+    io.close_read();
+
+    let calls = Cell::new(0);
+    let service = fn_service(|req: Request| {
+        let n = calls.get() + 1;
+        assert_eq!(req.path(), format!("/{n}"));
+        calls.set(n);
+        async { Ok(Response::ok()) }
+    });
+
+    // The one-byte watermark pauses decoding after /1 even though we already reached EOF.
+    let allowance = Rc::new(Cell::new(0));
+    let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), 1, service);
+    let mut dispatcher = pin!(dispatcher);
+    let mut cx = Context::from_waker(noop_waker_ref());
+
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 1);
+    assert!(io.write_buf().is_empty());
+
+    allowance.set(usize::MAX);
+    assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 2);
+
+    let responses = io.take_write_buf();
+    let statuses = std::str::from_utf8(&responses)
+        .unwrap()
+        .split_terminator("\r\n\r\n")
+        .map(|head| head.lines().next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, ["HTTP/1.1 200 OK"; 2]);
+}
+
+#[tokio::test(flavor = "local")]
 async fn queued_empty_responses_resume_in_order() {
     let last = MAX_PIPELINED_MESSAGES + 2;
     let request = |n| format!("GET /{n} HTTP/1.1\r\nHost: localhost\r\n\r\n");
