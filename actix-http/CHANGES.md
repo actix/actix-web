@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- Apply the HTTP/1 write buffer watermark to pipelined responses without a body.
+## 3.23.3
+
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
 - Close lingering HTTP/1 connections when the disconnect deadline has already passed at timer setup.
+- Apply the HTTP/1 write buffer watermark to pipelined responses without a body. [GHSA-5278-v7c3-446q](https://github.com/actix/actix-web/security/advisories/GHSA-5278-v7c3-446q)
 
 ## 3.23.2
 
