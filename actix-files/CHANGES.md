@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Keep the query string when `Files` redirects a directory request to its trailing-slash form.
-- Fix `Files` returning 500 instead of 404 for overly long paths and paths that use a file as a directory.
-- Update `v_htmlescape` and use `v_html5escape` for file URLs in generated directory listings.
-
 ## 0.7.10
 
 - Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
