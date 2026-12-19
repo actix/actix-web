@@ -252,11 +252,25 @@ where
 
 #[tokio::test(flavor = "local")]
 async fn pipelined_empty_responses_respect_write_buffer_watermark() {
+    check_empty_response_pipeline(false);
+}
+
+#[tokio::test(flavor = "local")]
+async fn pipelined_empty_responses_finish_after_read_eof() {
+    check_empty_response_pipeline(true);
+}
+
+fn check_empty_response_pipeline(half_closed: bool) {
     const THRESHOLD: usize = 4096;
     const REQUESTS: usize = 512;
 
     let request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let io = TestSeqBuffer::new(request.repeat(REQUESTS).as_str());
+    if half_closed {
+        // The dispatcher sees EOF before the first blocked write.
+        io.close_read();
+    }
+
     let allowance = Rc::new(Cell::new(0));
     let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), THRESHOLD, ok_service());
     let mut dispatcher = pin!(dispatcher);
@@ -277,7 +291,13 @@ async fn pipelined_empty_responses_respect_write_buffer_watermark() {
 
     // No new input is needed to finish the pipeline.
     allowance.set(usize::MAX);
-    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+
+    let result = dispatcher.as_mut().poll(&mut cx);
+    if half_closed {
+        assert_ready_ok!(result);
+    } else {
+        assert_pending!(result);
+    }
 
     let responses = io.take_write_buf();
     assert_eq!(memmem::find_iter(&responses, b"\r\n\r\n").count(), REQUESTS);

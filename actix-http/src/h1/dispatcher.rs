@@ -46,7 +46,7 @@ const WRITE_BUFFER_RETENTION_LIMIT: usize = 1024 * 128;
 
 bitflags! {
     #[derive(Debug, Clone, Copy)]
-    pub struct Flags: u8 {
+    pub struct Flags: u16 {
         /// Set when stream is read for first time.
         const STARTED          = 0b0000_0001;
 
@@ -75,6 +75,9 @@ bitflags! {
         /// after the current response finishes. [`LINGER`](Self::LINGER) remains separate and is
         /// used only to close cleanly after a response to an unread request payload.
         const DRAINING         = 0b1000_0000;
+
+        /// Set when the peer stops sending data. The read buffer can still contain requests.
+        const READ_EOF         = 0b0001_0000_0000;
     }
 }
 
@@ -185,8 +188,6 @@ pin_project! {
 
         pub(super) io: Option<T>,
         read_buf: BytesMut,
-        // The peer can close its write half while buffered requests still await dispatch.
-        read_eof: bool,
 
         // Encoded response heads and buffered body chunks, in wire order.
         //
@@ -349,7 +350,6 @@ where
 
                     io: Some(io),
                     read_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
-                    read_eof: false,
                     write_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
                     write_body: None,
                     h1_write_buffer_size: config.h1_write_buffer_size(),
@@ -1578,8 +1578,10 @@ where
                     if inner.state.is_none() && inner.messages.len() >= MAX_PIPELINED_MESSAGES {
                         // Retry the read once poll_response makes room in the queue.
                         cx.waker().wake_by_ref();
-                    } else if !inner.read_eof && inner.as_mut().read_available(cx)? {
-                        *inner.as_mut().project().read_eof = true;
+                    } else if !inner.flags.contains(Flags::READ_EOF)
+                        && inner.as_mut().read_available(cx)?
+                    {
+                        inner.as_mut().project().flags.insert(Flags::READ_EOF);
                     }
 
                     // after reading something from stream, clear keep-alive timer
@@ -1604,7 +1606,7 @@ where
                     inner.as_mut().poll_request(cx)?;
 
                     loop {
-                        if inner.read_eof
+                        if inner.flags.contains(Flags::READ_EOF)
                             && !inner.pipeline_needs_flush()
                             && !inner.flags.contains(Flags::READ_DISCONNECT)
                         {
