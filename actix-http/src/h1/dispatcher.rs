@@ -594,6 +594,8 @@ where
             (
                 this.flags.contains(Flags::DRAINING),
                 !is_upgrade
+                    // with a pipelined request queued, `payload` is not this response's payload
+                    && this.messages.is_empty()
                     && should_close_for_unread_payload(
                         this.payload.as_ref(),
                         *this.payload_drainable,
@@ -645,6 +647,8 @@ where
             (
                 this.flags.contains(Flags::DRAINING),
                 !is_upgrade
+                    // with a pipelined request queued, `payload` is not this response's payload
+                    && this.messages.is_empty()
                     && should_close_for_unread_payload(
                         this.payload.as_ref(),
                         *this.payload_drainable,

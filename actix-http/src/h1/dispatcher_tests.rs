@@ -532,6 +532,67 @@ async fn pipelining_ok_then_ok() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn empty_response_does_not_close_for_pipelined_request_payload() {
+    lazy(|cx| {
+        let mut buf = TestBuffer::new(
+            "\
+            GET /first HTTP/1.1\r\n\
+            Host: localhost\r\n\r\n\
+            POST /second HTTP/1.1\r\n\
+            Host: localhost\r\n\
+            Content-Length: 4\r\n\r\n\
+            ab",
+        );
+
+        let cfg = ServiceConfig::new(
+            KeepAlive::Os,
+            Duration::from_millis(1),
+            Duration::ZERO,
+            false,
+            None,
+        );
+
+        // the first request is still pending when the second request and part of its body are
+        // decoded, so the unread payload belongs to the queued second request
+        let services = HttpFlow::new(YieldService, ExpectHandler, None);
+
+        let h1 = Dispatcher::<_, _, _, _, UpgradeHandler>::new(
+            buf.clone(),
+            services,
+            cfg,
+            None,
+            OnConnectData::default(),
+        );
+        let mut h1 = pin!(h1);
+
+        for _ in 0..4 {
+            let _ = h1.as_mut().poll(cx);
+        }
+
+        buf.extend_read_buf("cd");
+
+        for _ in 0..8 {
+            let _ = h1.as_mut().poll(cx);
+        }
+
+        let res = buf.take_write_buf().to_vec();
+        let res = String::from_utf8_lossy(&res);
+
+        let first_head = res.split("\r\n\r\n").next().unwrap();
+        assert!(
+            !first_head.contains("connection: close"),
+            "first response must not close the connection:\n{res}"
+        );
+        assert_eq!(
+            res.matches("HTTP/1.1 200 OK").count(),
+            2,
+            "both pipelined requests must get a response:\n{res}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
 async fn early_response_with_payload_lingers_before_closing() {
     lazy(|cx| {
         let buf = TestSeqBuffer::new(http_msg(
