@@ -6,6 +6,8 @@
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
 - Mark `dev::AppConfig` and its getters as `#[must_use]`.
+- Add `ContentDisposition::inline()`.
+- `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
 
 ## 4.24.2
 

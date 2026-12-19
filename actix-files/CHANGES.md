@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Apply `Files::path_filter()` to default directory listings. [#3207]
+- Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.
 
 [#3207]: https://github.com/actix/actix-web/issues/3207
 
