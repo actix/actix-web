@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support type and const parameters in route handlers, e.g., `.service(index::<T>)`.
 - Generate method guards in declaration order for reproducible builds with `#[route]`.
 
 ## 4.7.0
