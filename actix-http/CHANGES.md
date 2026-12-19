@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix HTTP/1 connections closing after an empty response while a pipelined request is queued, which left the queued request unanswered.
+
 ## 3.23.3
 
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
