@@ -309,7 +309,7 @@ impl Files {
         for<'r, 's> F:
             Fn(&'r Directory, &'s HttpRequest) -> Result<ServiceResponse, io::Error> + 'static,
     {
-        self.renderer = Rc::new(f);
+        self.renderer = Rc::new(move |dir, req, _| f(dir, req));
         self
     }
 
@@ -352,8 +352,15 @@ impl Files {
     /// You can safely join this path with the `serve_from` path to get the real path.
     /// However, the real path may not exist since the filter is called before checking path existence.
     ///
-    /// When a path doesn't pass the filter, [`Files::default_handler`] is called if set, otherwise,
-    /// `404 Not Found` is returned.
+    /// If the filter rejects a request path, the service calls [`Files::default_handler()`] if set.
+    /// Otherwise, it returns `404 Not Found`.
+    ///
+    /// The default listing from [`Files::show_files_listing()`] also applies the filter to each
+    /// visible entry. It passes the path relative to the serving root and the request head for the
+    /// listing. Entry paths can contain non-UTF-8 names. If your filter requires UTF-8, return
+    /// `false` when [`Path::to_str()`] returns `None`. The listing omits rejected entries.
+    ///
+    /// Custom renderers set with [`Files::files_listing_renderer()`] must filter their own entries.
     ///
     /// # Examples
     /// ```
