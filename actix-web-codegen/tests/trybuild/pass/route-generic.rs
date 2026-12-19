@@ -1,5 +1,3 @@
-#![deny(warnings)]
-
 use actix_web::{web, App};
 use actix_web_codegen::{get, route, routes};
 

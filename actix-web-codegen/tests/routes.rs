@@ -16,43 +16,26 @@ use futures_core::future::LocalBoxFuture;
 
 #[tokio::test(flavor = "local")]
 async fn generic_handler() {
+    use std::fmt::Display;
+
     use actix_web::test::{call_and_read_body, init_service, TestRequest};
 
-    trait UserRepository {
-        fn user(&self) -> &'static str;
-    }
-
-    struct UserClient;
-    struct MockClient;
-
-    impl UserRepository for UserClient {
-        fn user(&self) -> &'static str {
-            "Alice"
-        }
-    }
-
-    impl UserRepository for MockClient {
-        fn user(&self) -> &'static str {
-            "Bob"
-        }
-    }
-
     #[get("/")]
-    async fn index<T: UserRepository>(client: web::Data<T>) -> impl Responder {
-        client.user()
+    async fn index<T: Display>(value: web::Data<T>) -> String {
+        value.get_ref().to_string()
     }
 
-    async fn get_user<T: UserRepository + 'static>(client: T) -> web::Bytes {
+    async fn request<T: Display + 'static>(value: T) -> web::Bytes {
         let app = App::new()
-            .app_data(web::Data::new(client))
+            .app_data(web::Data::new(value))
             .service(index::<T>);
 
         let srv = init_service(app).await;
         call_and_read_body(&srv, TestRequest::get().to_request()).await
     }
 
-    assert_eq!(get_user(UserClient).await, "Alice");
-    assert_eq!(get_user(MockClient).await, "Bob");
+    assert_eq!(request(42u32).await, "42");
+    assert_eq!(request("hello").await, "hello");
 }
 
 #[tokio::test(flavor = "local")]
