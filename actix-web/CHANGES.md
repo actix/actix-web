@@ -7,7 +7,7 @@
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
 - Mark `dev::AppConfig` and its getters as `#[must_use]`.
 - Add `ContentDisposition::inline()`.
-- `ContentDisposition::attachment()` now replaces ASCII control characters in the filename with `_` and adds the original name as `filename*`, so the header value stays valid.
+- `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
 
 ## 4.24.2
 

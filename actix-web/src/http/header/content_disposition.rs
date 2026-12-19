@@ -330,19 +330,18 @@ pub struct ContentDisposition {
 impl ContentDisposition {
     /// Constructs a Content-Disposition header suitable for downloads.
     ///
-    /// Includes a `filename` parameter and adds a UTF-8 encoded `filename*` parameter if the
-    /// filename contains non-ASCII characters. ASCII control characters, other than a horizontal
-    /// tab, cannot appear in a header value: they are replaced by `_` in `filename`, and
-    /// `filename*` then carries the original name.
+    /// The `filename` parameter preserves visible ASCII characters, spaces, and horizontal tabs.
+    /// It replaces all other characters with `_`. If any character is replaced, the `filename*`
+    /// parameter carries the original filename encoded in UTF-8.
     ///
     /// # Examples
     /// ```
     /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
     ///
-    /// let cd = ContentDisposition::attachment("files.zip");
+    /// let cd = ContentDisposition::attachment("café.pdf");
     ///
     /// let cd_val = cd.try_into_value().unwrap();
-    /// assert_eq!(cd_val, "attachment; filename=\"files.zip\"");
+    /// assert_eq!(cd_val, "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf");
     /// ```
     pub fn attachment(filename: impl Into<String>) -> Self {
         Self::with_filename(DispositionType::Attachment, filename.into())
@@ -366,30 +365,22 @@ impl ContentDisposition {
     }
 
     fn with_filename(disposition: DispositionType, filename: String) -> Self {
-        // a header value cannot hold ASCII control characters, except for a horizontal tab
-        let is_invalid = |ch: char| ch.is_ascii_control() && ch != '\t';
+        let needs_replacement = |ch: char| !matches!(ch, '\t' | ' '..='~');
 
-        let fallback = if filename.contains(is_invalid) {
-            filename
-                .chars()
-                .map(|ch| if is_invalid(ch) { '_' } else { ch })
-                .collect()
+        let parameters = if filename.contains(needs_replacement) {
+            let fallback = filename.replace(needs_replacement, "_");
+
+            vec![
+                DispositionParam::Filename(fallback),
+                DispositionParam::FilenameExt(ExtendedValue {
+                    charset: header::Charset::Ext(String::from("UTF-8")),
+                    language_tag: None,
+                    value: filename.into_bytes(),
+                }),
+            ]
         } else {
-            filename.clone()
+            vec![DispositionParam::Filename(filename)]
         };
-
-        // `filename*` keeps the original name whenever the fallback is not the same string
-        let needs_extended = fallback != filename || !filename.is_ascii();
-
-        let mut parameters = vec![DispositionParam::Filename(fallback)];
-
-        if needs_extended {
-            parameters.push(DispositionParam::FilenameExt(ExtendedValue {
-                charset: header::Charset::Ext(String::from("UTF-8")),
-                language_tag: None,
-                value: filename.into_bytes(),
-            }));
-        }
 
         Self {
             disposition,
@@ -678,8 +669,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            header.as_bytes(),
-            "inline; filename=\"café_.txt\"; filename*=UTF-8''caf%C3%A9%01.txt".as_bytes()
+            header,
+            "inline; filename=\"caf__.txt\"; filename*=UTF-8''caf%C3%A9%01.txt"
         );
     }
 
@@ -711,8 +702,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            header.as_bytes(),
-            "attachment; filename=\"café.pdf\"; filename*=UTF-8''caf%C3%A9.pdf".as_bytes()
+            header,
+            "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf"
         );
     }
 
