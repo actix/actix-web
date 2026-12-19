@@ -46,7 +46,7 @@ const WRITE_BUFFER_RETENTION_LIMIT: usize = 1024 * 128;
 
 bitflags! {
     #[derive(Debug, Clone, Copy)]
-    pub struct Flags: u16 {
+    pub struct Flags: u8 {
         /// Set when stream is read for first time.
         const STARTED          = 0b0000_0001;
 
@@ -59,7 +59,7 @@ bitflags! {
         /// Set if in shutdown procedure.
         const SHUTDOWN         = 0b0000_1000;
 
-        /// Set if read-half is disconnected.
+        /// Stop reading from the socket. At EOF, buffered requests can still be decoded.
         const READ_DISCONNECT  = 0b0001_0000;
 
         /// Set if write-half is disconnected.
@@ -75,9 +75,6 @@ bitflags! {
         /// after the current response finishes. [`LINGER`](Self::LINGER) remains separate and is
         /// used only to close cleanly after a response to an unread request payload.
         const DRAINING         = 0b1000_0000;
-
-        /// Set when the peer stops sending data. The read buffer can still contain requests.
-        const READ_EOF         = 0b0001_0000_0000;
     }
 }
 
@@ -384,8 +381,8 @@ where
         self.state.is_none() && self.write_buf.len() >= self.h1_write_buffer_size
     }
 
-    fn can_read(&self, cx: &mut Context<'_>) -> bool {
-        if self.flags.contains(Flags::READ_DISCONNECT) {
+    fn can_decode(&self, cx: &mut Context<'_>) -> bool {
+        if self.error.is_some() {
             false
         } else if let Some(ref info) = self.payload {
             matches!(
@@ -1097,10 +1094,10 @@ where
         }
 
         let pipeline_queue_full = self.messages.len() >= MAX_PIPELINED_MESSAGES;
-        let can_not_read = !self.can_read(cx);
+        let can_decode = self.can_decode(cx);
 
         // limit amount of non-processed requests
-        if pipeline_queue_full || can_not_read {
+        if pipeline_queue_full || !can_decode {
             return Ok(false);
         }
 
@@ -1578,10 +1575,12 @@ where
                     if inner.state.is_none() && inner.messages.len() >= MAX_PIPELINED_MESSAGES {
                         // Retry the read once poll_response makes room in the queue.
                         cx.waker().wake_by_ref();
-                    } else if !inner.flags.contains(Flags::READ_EOF)
-                        && inner.as_mut().read_available(cx)?
-                    {
-                        inner.as_mut().project().flags.insert(Flags::READ_EOF);
+                    } else if inner.as_mut().read_available(cx)? {
+                        inner
+                            .as_mut()
+                            .project()
+                            .flags
+                            .insert(Flags::READ_DISCONNECT);
                     }
 
                     // after reading something from stream, clear keep-alive timer
@@ -1605,14 +1604,12 @@ where
 
                     inner.as_mut().poll_request(cx)?;
 
-                    loop {
-                        if inner.flags.contains(Flags::READ_EOF)
+                    // A blocked write can leave requests in the read buffer even when the queue is empty.
+                    let drain_pending = loop {
+                        if inner.flags.contains(Flags::READ_DISCONNECT)
                             && !inner.pipeline_needs_flush()
-                            && !inner.flags.contains(Flags::READ_DISCONNECT)
                         {
-                            let inner = inner.as_mut().project();
-                            inner.flags.insert(Flags::READ_DISCONNECT);
-                            if let Some(mut payload) = inner.payload.take() {
+                            if let Some(mut payload) = inner.as_mut().project().payload.take() {
                                 payload.set_error(PayloadError::Incomplete(None));
                                 payload.feed_eof();
                             }
@@ -1666,7 +1663,7 @@ where
                         // debug_assert!(flush_was_ready);
 
                         if !flush_was_ready || !drain {
-                            break;
+                            break drain;
                         }
 
                         // A completed head can pause decoding before the next request.
@@ -1676,7 +1673,7 @@ where
                         {
                             inner.as_mut().poll_request(cx)?;
                         }
-                    }
+                    };
 
                     // client is gone
                     if inner.flags.contains(Flags::WRITE_DISCONNECT) {
@@ -1685,7 +1682,8 @@ where
                     }
 
                     let inner_p = inner.as_mut().project();
-                    let idle = inner_p.state.is_none() && inner_p.messages.is_empty();
+                    let idle =
+                        !drain_pending && inner_p.state.is_none() && inner_p.messages.is_empty();
 
                     // Allow active and queued requests to finish after a half-close.
                     if inner_p.flags.contains(Flags::READ_DISCONNECT)

@@ -289,6 +289,11 @@ fn check_empty_response_pipeline(half_closed: bool) {
         THRESHOLD.div_ceil(head_len) * head_len
     );
 
+    // Drop below the watermark while the rest of the write is still blocked.
+    allowance.set(head_len);
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(io.write_buf().len(), head_len);
+
     // No new input is needed to finish the pipeline.
     allowance.set(usize::MAX);
 
