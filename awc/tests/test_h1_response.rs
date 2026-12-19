@@ -98,3 +98,69 @@ async fn early_hints_before_and_after_continue() {
 
     server.await.unwrap();
 }
+
+#[tokio::test(flavor = "local")]
+async fn final_response_before_continue_stops_upload() {
+    let (listener, url) = listen().await;
+
+    let server = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        read_until(&mut socket, b"\r\n\r\n").await;
+
+        socket
+            .write_all(
+                b"HTTP/1.1 103 Early Hints\r\n\r\n\
+                  HTTP/1.1 417 Expectation Failed\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno",
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+    });
+
+    let mut res = Client::default()
+        .post(url)
+        .insert_header(("expect", "100-continue"))
+        .send_body("x")
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::EXPECTATION_FAILED);
+    assert_eq!(res.body().await.unwrap(), "no");
+
+    timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn continue_wait_is_bounded() {
+    let (listener, url) = listen().await;
+
+    let server = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        read_until(&mut socket, b"\r\n\r\n").await;
+
+        assert_eq!(socket.read_u8().await.unwrap(), b'x');
+
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+    });
+
+    let res = Client::default()
+        .post(url)
+        .insert_header(("expect", "100-continue"))
+        .timeout(Duration::from_secs(3))
+        .send_body("x")
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    server.await.unwrap();
+}
