@@ -1,6 +1,8 @@
 use std::{cell::Cell, convert::Infallible, pin::pin};
 
 use actix_service::fn_service;
+use futures_util::task::noop_waker_ref;
+use memchr::memmem;
 use tokio::io::ReadBuf;
 use tokio_test::{assert_pending, assert_ready_ok};
 
@@ -109,7 +111,7 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
         OnConnectData::default(),
     );
     let mut dispatcher = pin!(dispatcher);
-    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    let mut cx = Context::from_waker(noop_waker_ref());
 
     // Pending is expected even after a complete response: the keep-alive
     // connection stays open and waits for another request.
@@ -258,7 +260,7 @@ async fn pipelined_empty_responses_respect_write_buffer_watermark() {
     let allowance = Rc::new(Cell::new(0));
     let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), THRESHOLD, ok_service());
     let mut dispatcher = pin!(dispatcher);
-    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    let mut cx = Context::from_waker(noop_waker_ref());
 
     assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
@@ -267,7 +269,7 @@ async fn pipelined_empty_responses_respect_write_buffer_watermark() {
     };
 
     // Only the head that reaches the watermark can extend past it.
-    let head_len = memchr::memmem::find(&inner.write_buf, b"\r\n\r\n").unwrap() + 4;
+    let head_len = memmem::find(&inner.write_buf, b"\r\n\r\n").unwrap() + 4;
     assert_eq!(
         inner.write_buf.len(),
         THRESHOLD.div_ceil(head_len) * head_len
@@ -278,10 +280,7 @@ async fn pipelined_empty_responses_respect_write_buffer_watermark() {
     assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
     let responses = io.take_write_buf();
-    assert_eq!(
-        memchr::memmem::find_iter(&responses, b"\r\n\r\n").count(),
-        REQUESTS
-    );
+    assert_eq!(memmem::find_iter(&responses, b"\r\n\r\n").count(), REQUESTS);
 }
 
 #[tokio::test(flavor = "local")]
@@ -312,7 +311,7 @@ async fn queued_empty_responses_resume_in_order() {
     let allowance = Rc::new(Cell::new(0));
     let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), 1, service);
     let mut dispatcher = pin!(dispatcher);
-    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    let mut cx = Context::from_waker(noop_waker_ref());
 
     assert_pending!(dispatcher.as_mut().poll(&mut cx));
     assert_eq!(calls.get(), 1);
@@ -365,7 +364,7 @@ async fn blocked_sized_body_retains_write_buffer() {
             OnConnectData::default(),
         );
         let mut dispatcher = pin!(dispatcher);
-        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+        let mut cx = Context::from_waker(noop_waker_ref());
 
         assert_pending!(dispatcher.as_mut().poll(&mut cx));
 
