@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Treat `Connection: close` on HTTP/1 responses like `ResponseBuilder::force_close()`.
+- Treat `Connection: close` in `ResponseBuilder::insert_header()` and `append_header()` like `force_close()` for HTTP/1.
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
 
 ## 3.23.2

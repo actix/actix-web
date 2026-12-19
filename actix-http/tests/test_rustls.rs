@@ -353,6 +353,8 @@ async fn h2_headers() {
         HttpService::build()
             .h2(move |_| {
                 let mut config = Response::build(StatusCode::OK);
+                config.insert_header((header::CONNECTION, "close"));
+
                 for idx in 0..90 {
                     config.insert_header((
                     format!("X-TEST-{}", idx).as_str(),
@@ -379,6 +381,7 @@ async fn h2_headers() {
 
     let response = srv.sget("/").send().await.unwrap();
     assert!(response.status().is_success());
+    assert!(!response.headers().contains_key(header::CONNECTION));
 
     // read response
     let bytes = srv.load_body(response).await.unwrap();

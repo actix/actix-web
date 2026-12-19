@@ -5,7 +5,7 @@ use std::{cell::RefCell, fmt, str};
 use crate::{
     body::{EitherBody, MessageBody},
     error::{Error, HttpError},
-    header::{self, TryIntoHeaderPair, TryIntoHeaderValue},
+    header::{self, HeaderName, HeaderValue, TryIntoHeaderPair, TryIntoHeaderValue},
     responses::{BoxedResponseHead, ResponseHead},
     ConnectionType, Extensions, Response, StatusCode,
 };
@@ -75,8 +75,8 @@ impl ResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
-    /// For HTTP/1, a `Connection` header with the `close` option has the same effect as calling
-    /// [`Self::force_close()`]. Other options cannot force connection reuse or a protocol upgrade.
+    /// For HTTP/1, inserting a `Connection` header with the `close` option has the same effect as
+    /// calling [`Self::force_close()`]. Replacing or removing the header later does not undo this.
     ///
     /// # Examples
     /// ```
@@ -94,6 +94,7 @@ impl ResponseBuilder {
         if let Some(parts) = self.inner() {
             match header.try_into_pair() {
                 Ok((key, value)) => {
+                    apply_connection_header(parts, &key, &value);
                     parts.headers.insert(key, value);
                 }
                 Err(err) => self.set_error(err.into()),
@@ -104,6 +105,9 @@ impl ResponseBuilder {
     }
 
     /// Append a header, keeping any that were set with an equivalent field name.
+    ///
+    /// For HTTP/1, appending a `Connection` header with the `close` option has the same effect as
+    /// calling [`Self::force_close()`]. Replacing or removing the header later does not undo this.
     ///
     /// # Examples
     /// ```
@@ -121,7 +125,10 @@ impl ResponseBuilder {
     pub fn append_header(&mut self, header: impl TryIntoHeaderPair) -> &mut Self {
         if let Some(parts) = self.inner() {
             match header.try_into_pair() {
-                Ok((key, value)) => parts.headers.append(key, value),
+                Ok((key, value)) => {
+                    apply_connection_header(parts, &key, &value);
+                    parts.headers.append(key, value);
+                }
                 Err(err) => self.set_error(err.into()),
             };
         }
@@ -263,6 +270,17 @@ impl ResponseBuilder {
     }
 }
 
+fn apply_connection_header(head: &mut ResponseHead, name: &HeaderName, value: &HeaderValue) {
+    if name == header::CONNECTION
+        && value
+            .as_bytes()
+            .split(|&byte| byte == b',')
+            .any(|option| option.trim_ascii().eq_ignore_ascii_case(b"close"))
+    {
+        head.set_connection_type(ConnectionType::Close);
+    }
+}
+
 #[cold]
 fn http_error(err: HttpError) -> Error {
     Error::new_http().with_cause(err)
@@ -333,7 +351,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::header::{HeaderName, HeaderValue, CONTENT_TYPE};
+    use crate::header::CONTENT_TYPE;
 
     #[test]
     fn test_basic_builder() {
@@ -362,28 +380,23 @@ mod tests {
     }
 
     #[test]
-    fn connection_close_uses_current_header_values() {
-        let mut resp = Response::build(StatusCode::OK)
+    fn appended_connection_close_survives_header_replacement() {
+        let resp = Response::build(StatusCode::OK)
             .keep_alive()
-            .insert_header((header::CONNECTION, "keep-alive"))
             .append_header((header::CONNECTION, "other, ClOsE "))
+            .insert_header((header::CONNECTION, "keep-alive"))
             .finish();
 
         assert_eq!(resp.head().connection_type(), ConnectionType::Close);
-
-        resp.headers_mut().insert(
-            header::CONNECTION,
-            HeaderValue::from_static("upgrade, x-close"),
-        );
-        assert!(resp.keep_alive());
+        assert_eq!(resp.headers().get_all(header::CONNECTION).count(), 1);
     }
 
     #[test]
-    fn http2_ignores_connection_close() {
-        let mut resp = Response::build(StatusCode::OK)
-            .insert_header((header::CONNECTION, "close"))
+    fn connection_close_requires_a_complete_option() {
+        let resp = Response::build(StatusCode::OK)
+            .insert_header((header::CONNECTION, "upgrade, x-close"))
+            .append_header(("x-test", "close"))
             .finish();
-        resp.head_mut().version = crate::Version::HTTP_2;
 
         assert!(resp.keep_alive());
     }

@@ -2,11 +2,7 @@
 
 use std::{cell::RefCell, ops};
 
-use crate::{
-    header::{HeaderMap, CONNECTION},
-    message::Flags,
-    ConnectionType, StatusCode, Version,
-};
+use crate::{header::HeaderMap, message::Flags, ConnectionType, StatusCode, Version};
 
 thread_local! {
     static RESPONSE_POOL: BoxedResponsePool = BoxedResponsePool::create();
@@ -70,10 +66,16 @@ impl ResponseHead {
 
     #[inline]
     pub fn connection_type(&self) -> ConnectionType {
-        match self.conn_type() {
-            Some(ty) => ty,
-            None if self.version < Version::HTTP_11 => ConnectionType::Close,
-            None => ConnectionType::KeepAlive,
+        if self.flags.contains(Flags::CLOSE) {
+            ConnectionType::Close
+        } else if self.flags.contains(Flags::KEEP_ALIVE) {
+            ConnectionType::KeepAlive
+        } else if self.flags.contains(Flags::UPGRADE) {
+            ConnectionType::Upgrade
+        } else if self.version < Version::HTTP_11 {
+            ConnectionType::Close
+        } else {
+            ConnectionType::KeepAlive
         }
     }
 
@@ -86,8 +88,7 @@ impl ResponseHead {
     /// Check upgrade status of this message
     #[inline]
     pub fn upgrade(&self) -> bool {
-        // Avoid a header lookup unless the application requested an upgrade.
-        self.flags.contains(Flags::UPGRADE) && self.connection_type() == ConnectionType::Upgrade
+        self.connection_type() == ConnectionType::Upgrade
     }
 
     /// Get custom reason for the response
@@ -102,7 +103,7 @@ impl ResponseHead {
 
     #[inline]
     pub(crate) fn conn_type(&self) -> Option<ConnectionType> {
-        if self.flags.contains(Flags::CLOSE) || self.has_close_option() {
+        if self.flags.contains(Flags::CLOSE) {
             Some(ConnectionType::Close)
         } else if self.flags.contains(Flags::KEEP_ALIVE) {
             Some(ConnectionType::KeepAlive)
@@ -111,16 +112,6 @@ impl ResponseHead {
         } else {
             None
         }
-    }
-
-    fn has_close_option(&self) -> bool {
-        self.version < Version::HTTP_2
-            && self.headers.get_all(CONNECTION).any(|value| {
-                value
-                    .as_bytes()
-                    .split(|&byte| byte == b',')
-                    .any(|option| option.trim_ascii().eq_ignore_ascii_case(b"close"))
-            })
     }
 
     /// Get response body chunking state
