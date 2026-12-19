@@ -834,48 +834,60 @@ async fn http1_keepalive_disabled() {
 
 #[tokio::test(flavor = "local")]
 async fn content_length() {
-    use actix_http::{
-        header::{HeaderName, HeaderValue},
-        StatusCode,
-    };
+    use actix_codec::Framed;
+    use actix_http::h1::ClientCodec;
 
     let mut srv = test_server(|| {
         HttpService::build()
             .h1(|req: Request| {
-                let idx: usize = req.uri().path()[1..].parse().unwrap();
-                let statuses = [
-                    StatusCode::NO_CONTENT,
-                    StatusCode::CONTINUE,
-                    StatusCode::SWITCHING_PROTOCOLS,
-                    StatusCode::PROCESSING,
-                    StatusCode::OK,
-                    StatusCode::NOT_FOUND,
-                ];
-                ready(Ok::<_, Infallible>(Response::new(statuses[idx])))
+                let status = req.uri().path()[1..].parse().unwrap();
+
+                ready(Ok::<_, Infallible>(Response::new(status)))
             })
             .tcp()
     })
     .await;
 
-    let header = HeaderName::from_static("content-length");
-    let value = HeaderValue::from_static("0");
+    // Read the first response head directly. For 100 and 102, awc waits for a final response
+    // that this test server never sends.
+    for status in [
+        StatusCode::NO_CONTENT,
+        StatusCode::CONTINUE,
+        StatusCode::SWITCHING_PROTOCOLS,
+        StatusCode::PROCESSING,
+    ] {
+        for method in ["GET", "HEAD"] {
+            let mut stream = TcpStream::connect(srv.addr()).await.unwrap();
 
-    {
-        for i in 0..4 {
-            let req = srv.request(http::Method::GET, srv.url(&format!("/{}", i)));
-            let response = req.send().await.unwrap();
-            assert_eq!(response.headers().get(&header), None);
+            let request = format!(
+                "{method} /{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                status.as_u16()
+            );
 
-            let req = srv.request(http::Method::HEAD, srv.url(&format!("/{}", i)));
-            let response = req.send().await.unwrap();
-            assert_eq!(response.headers().get(&header), None);
+            stream.write_all(request.as_bytes()).await.unwrap();
+
+            let mut framed = Framed::new(stream, ClientCodec::default());
+
+            let head = timeout(Duration::from_secs(5), framed.next())
+                .await
+                .expect("timed out waiting for response head")
+                .expect("connection closed before response head")
+                .unwrap();
+
+            assert_eq!(head.status, status);
+            assert!(!head.headers.contains_key(header::CONTENT_LENGTH));
         }
+    }
 
-        for i in 4..6 {
-            let req = srv.request(http::Method::GET, srv.url(&format!("/{}", i)));
-            let response = req.send().await.unwrap();
-            assert_eq!(response.headers().get(&header), Some(&value));
-        }
+    for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+        let response = srv
+            .get(format!("/{}", status.as_u16()))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers().get(header::CONTENT_LENGTH).unwrap(), "0");
     }
 
     srv.stop().await;
