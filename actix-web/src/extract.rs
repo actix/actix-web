@@ -431,12 +431,15 @@ mod tuple_from_req {
 mod tests {
     use actix_http::header;
     use bytes::Bytes;
+    use futures_util::FutureExt as _;
     use serde::Deserialize;
 
     use super::*;
     use crate::{
+        http::StatusCode,
         test::TestRequest,
-        types::{Form, FormConfig},
+        types::{Form, FormConfig, Query},
+        HttpResponse,
     };
 
     #[derive(Deserialize, Debug, PartialEq)]
@@ -534,6 +537,77 @@ mod tests {
         let req = TestRequest::default().method(Method::GET).to_http_request();
         let method = Method::extract(&req).await.unwrap();
         assert_eq!(method, Method::GET);
+    }
+
+    #[quickcheck_macros::quickcheck]
+    fn immediate_extractor_errors_follow_declaration_order(errors: [Option<u8>; 4]) {
+        use std::future::{ready, Ready};
+
+        use crate::error::InternalError;
+
+        struct Extractor<const I: usize>;
+
+        impl<const I: usize> FromRequest for Extractor<I> {
+            type Error = InternalError<&'static str>;
+            type Future = Ready<Result<Self, Self::Error>>;
+
+            fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+                let errors = req.app_data::<[Option<StatusCode>; 4]>().unwrap();
+
+                ready(match errors[I] {
+                    Some(status) => Err(InternalError::new("extraction failed", status)),
+                    None => Ok(Self),
+                })
+            }
+        }
+
+        fn first_error<T: FromRequest>(req: &HttpRequest) -> Option<StatusCode> {
+            T::extract(req)
+                .now_or_never()
+                .expect("all extractors are ready on the first poll")
+                .err()
+                .map(|err| HttpResponse::from_error(err).status())
+        }
+
+        let errors = errors
+            .map(|code| code.map(|n| StatusCode::from_u16(400 + u16::from(n % 200)).unwrap()));
+        let req = TestRequest::default().app_data(errors).to_http_request();
+
+        assert_eq!(
+            first_error::<(Extractor<0>, Extractor<1>, Extractor<2>, Extractor<3>)>(&req),
+            errors.into_iter().flatten().next(),
+        );
+        assert_eq!(
+            first_error::<(Extractor<3>, Extractor<2>, Extractor<1>, Extractor<0>)>(&req),
+            errors.into_iter().flatten().next_back(),
+        );
+    }
+
+    #[test]
+    fn pending_extractor_does_not_block_immediate_error() {
+        #[derive(Debug)]
+        struct PendingExtractor;
+
+        impl FromRequest for PendingExtractor {
+            type Error = Infallible;
+            type Future = std::future::Pending<Result<Self, Self::Error>>;
+
+            fn from_request(_: &HttpRequest, _: &mut Payload) -> Self::Future {
+                std::future::pending()
+            }
+        }
+
+        // The query is missing the required `hello` field.
+        let req = TestRequest::default().to_http_request();
+        let err = <(PendingExtractor, Query<Info>)>::extract(&req)
+            .now_or_never()
+            .expect("the query error should be returned on the first poll")
+            .unwrap_err();
+
+        assert_eq!(
+            HttpResponse::from_error(err).status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test(flavor = "local")]
