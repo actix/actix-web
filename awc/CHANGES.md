@@ -6,6 +6,7 @@
 - Deprecate `ClientBuilder::no_default_headers()`. It has no effect.
 - Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods which limit how long response body data socket reads can wait.
 - Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
+- Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
 
 ## 3.11.3
 

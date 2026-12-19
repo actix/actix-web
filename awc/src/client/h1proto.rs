@@ -111,21 +111,17 @@ where
         false
     };
 
-    let mut pin_framed = Pin::new(&mut framed);
-
     // special handle for EXPECT request.
     let (do_send, mut res_head) = if is_expect {
-        pin_framed.send((head, length).into()).await?;
+        framed.send((head, length).into()).await?;
 
-        let head = poll_fn(|cx| pin_framed.as_mut().poll_next(cx))
-            .await
-            .ok_or(ConnectError::Disconnected)??;
+        let head = poll_fn(|cx| poll_response(&mut framed, cx, true)).await?;
 
         // return response head in case status code is not continue
         // and current head would be used as final response head.
         (head.status == StatusCode::CONTINUE, Some(head))
     } else {
-        pin_framed.feed((head, length).into()).await?;
+        framed.feed((head, length).into()).await?;
 
         (true, None)
     };
@@ -134,25 +130,23 @@ where
         // send request body
         match length {
             BodySize::None | BodySize::Sized(0) => {
-                poll_fn(|cx| pin_framed.as_mut().flush(cx)).await?;
+                poll_fn(|cx| Pin::new(&mut framed).flush(cx)).await?;
             }
-            _ => send_body(body.as_mut(), pin_framed.as_mut(), first_chunk).await?,
+            _ => send_body(body.as_mut(), Pin::new(&mut framed), first_chunk).await?,
         };
 
         // read response and init read body
-        let head = poll_fn(|cx| pin_framed.as_mut().poll_next(cx))
-            .await
-            .ok_or(ConnectError::Disconnected)??;
+        let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
 
         res_head = Some(head);
     }
 
     let head = res_head.unwrap();
 
-    match pin_framed.codec_ref().message_type() {
+    match framed.codec_ref().message_type() {
         h1::MessageType::None => {
-            let keep_alive = pin_framed.codec_ref().keep_alive();
-            pin_framed.io_mut().on_release(keep_alive);
+            let keep_alive = framed.codec_ref().keep_alive();
+            framed.io_mut().on_release(keep_alive);
 
             Ok((head, Payload::None))
         }
@@ -165,6 +159,27 @@ where
     }
 }
 
+fn poll_response<Io: ConnectionIo>(
+    framed: &mut Framed<Io, h1::ClientCodec>,
+    cx: &mut Context<'_>,
+    waiting_for_continue: bool,
+) -> Poll<Result<ResponseHead, SendRequestError>> {
+    // Bound work per poll even if the peer keeps sending informational responses.
+    for _ in 0..16 {
+        let head =
+            ready!(Pin::new(&mut *framed).next_item(cx)).ok_or(ConnectError::Disconnected)??;
+
+        if !head.status.is_informational()
+            || head.status == StatusCode::SWITCHING_PROTOCOLS
+            || (waiting_for_continue && head.status == StatusCode::CONTINUE)
+        {
+            return Poll::Ready(Ok(head));
+        }
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
+}
+
 pub(crate) async fn open_tunnel<Io>(
     io: Io,
     head: RequestHeadType,
@@ -172,15 +187,10 @@ pub(crate) async fn open_tunnel<Io>(
 where
     Io: ConnectionIo,
 {
-    // create Framed and send request.
     let mut framed = Framed::new(io, h1::ClientCodec::default());
     framed.send((head, BodySize::None).into()).await?;
 
-    // read response head.
-    let head = poll_fn(|cx| Pin::new(&mut framed).poll_next(cx))
-        .await
-        .ok_or(ConnectError::Disconnected)??;
-
+    let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
     Ok((head, framed))
 }
 
