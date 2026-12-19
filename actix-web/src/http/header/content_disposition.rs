@@ -331,7 +331,9 @@ impl ContentDisposition {
     /// Constructs a Content-Disposition header suitable for downloads.
     ///
     /// Includes a `filename` parameter and adds a UTF-8 encoded `filename*` parameter if the
-    /// filename contains non-ASCII characters.
+    /// filename contains non-ASCII characters. ASCII control characters, other than a horizontal
+    /// tab, cannot appear in a header value: they are replaced by `_` in `filename`, and
+    /// `filename*` then carries the original name.
     ///
     /// # Examples
     /// ```
@@ -343,15 +345,45 @@ impl ContentDisposition {
     /// assert_eq!(cd_val, "attachment; filename=\"files.zip\"");
     /// ```
     pub fn attachment(filename: impl Into<String>) -> Self {
-        let filename = filename.into();
-        let is_ascii = filename.is_ascii();
+        Self::with_filename(DispositionType::Attachment, filename.into())
+    }
 
-        let mut parameters = Vec::new();
+    /// Constructs an `inline` disposition with the given filename.
+    ///
+    /// The filename is handled as in [`attachment()`](Self::attachment).
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
+    ///
+    /// let cd = ContentDisposition::inline("image.png");
+    ///
+    /// let cd_val = cd.try_into_value().unwrap();
+    /// assert_eq!(cd_val, "inline; filename=\"image.png\"");
+    /// ```
+    pub fn inline(filename: impl Into<String>) -> Self {
+        Self::with_filename(DispositionType::Inline, filename.into())
+    }
 
-        if is_ascii {
-            parameters.push(DispositionParam::Filename(filename));
+    fn with_filename(disposition: DispositionType, filename: String) -> Self {
+        // a header value cannot hold ASCII control characters, except for a horizontal tab
+        let is_invalid = |ch: char| ch.is_ascii_control() && ch != '\t';
+
+        let fallback = if filename.contains(is_invalid) {
+            filename
+                .chars()
+                .map(|ch| if is_invalid(ch) { '_' } else { ch })
+                .collect()
         } else {
-            parameters.push(DispositionParam::Filename(filename.clone()));
+            filename.clone()
+        };
+
+        // `filename*` keeps the original name whenever the fallback is not the same string
+        let needs_extended = fallback != filename || !filename.is_ascii();
+
+        let mut parameters = vec![DispositionParam::Filename(fallback)];
+
+        if needs_extended {
             parameters.push(DispositionParam::FilenameExt(ExtendedValue {
                 charset: header::Charset::Ext(String::from("UTF-8")),
                 language_tag: None,
@@ -360,7 +392,7 @@ impl ContentDisposition {
         }
 
         Self {
-            disposition: DispositionType::Attachment,
+            disposition,
             parameters,
         }
     }
@@ -616,6 +648,60 @@ mod tests {
             .unwrap();
 
         assert_eq!(header, "attachment; filename=\"file name.zip\"");
+    }
+
+    #[test]
+    fn test_inline_ascii() {
+        let header = ContentDisposition::inline("file name.zip")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"file name.zip\"");
+    }
+
+    #[test]
+    fn test_control_character_gets_a_fallback_and_an_extended_filename() {
+        let header = ContentDisposition::inline("a\x01b.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "inline; filename=\"a_b.txt\"; filename*=UTF-8''a%01b.txt"
+        );
+    }
+
+    #[test]
+    fn test_control_character_in_a_non_ascii_name() {
+        let header = ContentDisposition::inline("café\x01.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header.as_bytes(),
+            "inline; filename=\"café_.txt\"; filename*=UTF-8''caf%C3%A9%01.txt".as_bytes()
+        );
+    }
+
+    #[test]
+    fn test_line_breaks_get_the_same_treatment() {
+        let header = ContentDisposition::attachment("a\n\x0B\x0C\rb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "attachment; filename=\"a____b.txt\"; filename*=UTF-8''a%0A%0B%0C%0Db.txt"
+        );
+    }
+
+    #[test]
+    fn test_tab_stays_in_the_fallback() {
+        let header = ContentDisposition::inline("a\tb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"a\tb.txt\"");
     }
 
     #[test]
