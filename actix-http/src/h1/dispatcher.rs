@@ -1111,8 +1111,38 @@ where
 
         let mut updated = false;
 
-        // decode from read buf as many full requests as possible
         loop {
+            // A blocked write can leave requests queued with no active service. Feed any
+            // unfinished payload first, then start queued work before decoding another head.
+            if !this.messages.is_empty()
+                && this.state.has_no_active_request()
+                && this.payload.is_none()
+            {
+                if this.read_buf.is_empty() {
+                    break;
+                }
+
+                let req = match this.messages.pop_front().unwrap() {
+                    DispatcherMessage::Item(req) => req,
+                    // Only poll_response handles upgrades and errors.
+                    other => {
+                        this.messages.push_front(other);
+                        break;
+                    }
+                };
+
+                self.as_mut().handle_request(req, cx)?;
+                updated = true;
+
+                if self.pipeline_needs_flush() {
+                    break;
+                }
+
+                // A pending service may need more input from the decoder.
+                this = self.as_mut().project();
+                continue;
+            }
+
             match this.codec.decode(this.read_buf) {
                 Ok(Some(msg)) => {
                     updated = true;

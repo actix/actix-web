@@ -1,7 +1,7 @@
 use std::{cell::Cell, convert::Infallible, pin::pin};
 
 use actix_service::fn_service;
-use futures_util::task::noop_waker_ref;
+use futures_util::{task::noop_waker_ref, StreamExt as _};
 use memchr::memmem;
 use tokio::io::ReadBuf;
 use tokio_test::{assert_pending, assert_ready_ok};
@@ -395,9 +395,62 @@ async fn queued_empty_responses_resume_in_order() {
         assert_eq!(calls.get(), expected);
     }
 
+    // The third response hit the watermark. The new head must still be undecoded.
+    let DispatcherState::Normal { inner } = &dispatcher.inner else {
+        panic!()
+    };
+    assert_eq!(inner.read_buf.as_ref(), request(last).as_bytes());
+
     allowance.set(usize::MAX);
     assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
     assert_eq!(calls.get(), last);
+}
+
+#[tokio::test(flavor = "local")]
+async fn queued_request_can_read_its_body_after_a_blocked_write() {
+    let mut io = TestSeqBuffer::new(
+        "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         POST /b HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nab",
+    );
+    let calls = Cell::new(0);
+    let service = fn_service(|mut req: Request| {
+        let n = calls.get();
+        assert_eq!(req.path(), ["/a", "/b", "/c"][n]);
+        calls.set(n + 1);
+
+        async move {
+            if n == 0 {
+                // Queue B before A sends its response.
+                tokio::task::yield_now().await;
+            } else if n == 1 {
+                let mut body = Vec::new();
+                while let Some(chunk) = req.payload().next().await {
+                    body.extend_from_slice(&chunk.unwrap());
+                }
+                assert_eq!(body, b"abcd");
+            }
+
+            Ok(Response::ok().set_body(crate::body::None::new()))
+        }
+    });
+
+    let allowance = Rc::new(Cell::new(0));
+    let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), 1, service);
+    let mut dispatcher = pin!(dispatcher);
+    let mut cx = Context::from_waker(noop_waker_ref());
+
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 1);
+
+    // Let B start while it still needs input.
+    allowance.set(usize::MAX);
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 2);
+
+    io.extend_read_buf("cdGET /c HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    io.close_read();
+    assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 3);
 }
 
 #[tokio::test(flavor = "local")]
