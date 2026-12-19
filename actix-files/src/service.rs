@@ -185,10 +185,12 @@ impl FilesService {
             _ => unreachable!(),
         };
         if let Some(header_value) = header_value {
-            res.headers_mut().insert(
-                header::CONTENT_ENCODING,
-                header::HeaderValue::from_static(header_value),
-            );
+            if res.status().is_success() {
+                res.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    header::HeaderValue::from_static(header_value),
+                );
+            }
             // Response representation varies by Accept-Encoding when serving pre-compressed assets.
             res.headers_mut().append(
                 header::VARY,
