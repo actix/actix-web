@@ -4,6 +4,7 @@
 
 - Apply the HTTP/1 write buffer watermark to pipelined responses without a body.
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
+- Close lingering HTTP/1 connections when the disconnect deadline has already passed at timer setup.
 
 ## 3.23.2
 
