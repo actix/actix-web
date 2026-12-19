@@ -4,7 +4,7 @@ use crate::http::header;
 
 crate::http::header::common_header! {
     /// `Allow` header, defined
-    /// in [RFC 7231 §7.4.1](https://datatracker.ietf.org/doc/html/rfc7231#section-7.4.1)
+    /// in [RFC 7231 §7.4.1](https://www.rfc-editor.org/info/rfc7231/#section-7.4.1)
     ///
     /// The `Allow` header field lists the set of methods advertised as
     /// supported by the target resource. The purpose of this field is
@@ -48,6 +48,15 @@ crate::http::header::common_header! {
     (Allow, header::ALLOW) => (Method)*
 
     test_parse_and_format {
+        #[test]
+        fn trims_only_http_whitespace() {
+            let req = test::TestRequest::default()
+                .insert_header((header::ALLOW, "GET\u{a0}, \tPOST\t".as_bytes()))
+                .finish();
+
+            assert_eq!(Allow::parse(&req).unwrap(), Allow(vec![Method::POST]));
+        }
+
         // from the RFC
 
         crate::http::header::common_header_test!(

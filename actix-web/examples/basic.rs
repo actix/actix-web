@@ -1,5 +1,7 @@
 use actix_web::{get, middleware, web, App, HttpRequest, HttpResponse, HttpServer};
 
+mod common;
+
 #[get("/resource1/{name}/index.html")]
 async fn index(req: HttpRequest, name: web::Path<String>) -> String {
     println!("REQ: {:?}", req);
@@ -16,11 +18,11 @@ async fn no_params() -> &'static str {
     "Hello world!\r\n"
 }
 
-#[actix_web::main]
+#[tokio::main(flavor = "local")]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
-    log::info!("starting HTTP server at http://localhost:8080");
+    tracing::info!("starting HTTP server at http://localhost:8080");
 
     HttpServer::new(|| {
         App::new()

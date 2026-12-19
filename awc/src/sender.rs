@@ -66,7 +66,9 @@ impl From<PrepForSendingError> for SendRequestError {
     }
 }
 
-/// Future that sends request's payload and resolves to a server response.
+/// A future that sends an HTTP request and resolves to the server's response.
+///
+/// The client starts sending the request only when this future is polled.
 #[must_use = "futures do nothing unless polled"]
 pub enum SendClientRequest {
     Fut(
@@ -287,6 +289,7 @@ impl RequestSender {
         match self {
             RequestSender::Owned(head) => {
                 if !head.headers.contains_key(&key) {
+                    #[expect(clippy::question_mark)]
                     match value.try_into_value() {
                         Ok(value) => {
                             head.headers.insert(key, value);
@@ -299,6 +302,7 @@ impl RequestSender {
                 if !head.headers.contains_key(&key)
                     && !extra_headers.iter().any(|h| h.contains_key(&key))
                 {
+                    #[expect(clippy::question_mark)]
                     match value.try_into_value() {
                         Ok(v) => {
                             let h = extra_headers.get_or_insert(HeaderMap::new());

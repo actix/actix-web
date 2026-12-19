@@ -74,8 +74,21 @@ impl ResourceMap {
     /// To add a non-prefix pattern, `nested` must be `None`.
     /// To add external resource, supply a pattern without a leading `/`.
     /// The root pattern of `nested`, if present, should match `pattern`.
+    ///
+    /// # Panics
+    /// Panics if the app or scope would have more than 65,536 sibling resources.
+    /// External resources do not count toward this limit.
     pub fn add(&mut self, pattern: &mut ResourceDef, nested: Option<Rc<ResourceMap>>) {
-        pattern.set_id(self.nodes.as_ref().unwrap().len() as u16);
+        let is_external = nested.is_none()
+            && pattern
+                .pattern()
+                .is_some_and(|p| !p.is_empty() && !p.starts_with('/'));
+
+        match u16::try_from(self.nodes.as_ref().unwrap().len()) {
+            Ok(id) => pattern.set_id(id),
+            Err(_) if is_external => {}
+            Err(_) => panic!("cannot register more than 65,536 sibling resources"),
+        }
 
         if let Some(new_node) = nested {
             debug_assert_eq!(
@@ -96,11 +109,6 @@ impl ResourceMap {
             if let Some(name) = pattern.name() {
                 self.named.insert(name.to_owned(), Rc::clone(&new_node));
             }
-
-            let is_external = match pattern.pattern() {
-                Some(p) => !p.is_empty() && !p.starts_with('/'),
-                None => false,
-            };
 
             // don't add external resources to the tree
             if !is_external {
@@ -240,8 +248,38 @@ impl ResourceMap {
         )
     }
 
+    pub(crate) fn is_resource_path_match(&self, resource_path: &[u16]) -> bool {
+        self.find_node_by_resource_path(resource_path)
+            .is_some_and(|node| node.nodes.is_none())
+    }
+
+    pub(crate) fn match_name_by_resource_path(&self, resource_path: &[u16]) -> Option<&str> {
+        self.find_node_by_resource_path(resource_path)?
+            .pattern
+            .name()
+    }
+
+    pub(crate) fn match_pattern_by_resource_path(&self, resource_path: &[u16]) -> Option<String> {
+        self.find_node_by_resource_path(resource_path)?
+            .root_rmap_fn(String::with_capacity(AVG_PATH_LEN), |mut acc, node| {
+                let pattern = node.pattern.pattern()?;
+                acc.push_str(pattern);
+                Some(acc)
+            })
+    }
+
     fn find_matching_node(&self, path: &str) -> Option<&ResourceMap> {
         self._find_matching_node(path).flatten()
+    }
+
+    fn find_node_by_resource_path(&self, resource_path: &[u16]) -> Option<&ResourceMap> {
+        let mut node = self;
+
+        for id in resource_path {
+            node = node.nodes.as_ref()?.get(*id as usize)?;
+        }
+
+        Some(node)
     }
 
     /// Returns `None` if root pattern doesn't match;
@@ -289,6 +327,40 @@ impl ResourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn full_resource_map() -> ResourceMap {
+        let mut root = ResourceMap::new(ResourceDef::root_prefix(""));
+        let mut scope = ResourceDef::root_prefix("/scope");
+        let nested = Rc::new(ResourceMap::new(scope.clone()));
+
+        for _ in 0..=u16::MAX {
+            root.add(&mut scope, Some(Rc::clone(&nested)));
+        }
+
+        assert_eq!(scope.id(), u16::MAX);
+        root
+    }
+
+    #[test]
+    fn external_resource_does_not_need_a_sibling_id() {
+        let mut root = full_resource_map();
+        let mut external = ResourceDef::new("https://example.com/{id}");
+        external.set_name("external");
+        root.add(&mut external, None);
+
+        let req = crate::test::TestRequest::default().to_http_request();
+        assert_eq!(
+            root.url_for(&req, "external", ["42"]).unwrap().as_str(),
+            "https://example.com/42"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot register more than 65,536 sibling resources")]
+    fn rejects_resource_id_overflow() {
+        let mut root = full_resource_map();
+        root.add(&mut ResourceDef::new("/overflow"), None);
+    }
 
     #[test]
     fn extract_matched_pattern() {

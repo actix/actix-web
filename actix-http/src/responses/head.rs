@@ -176,6 +176,13 @@ impl BoxedResponsePool {
     /// Get message from the pool.
     #[inline]
     fn get_message(&self, status: StatusCode) -> BoxedResponseHead {
+        #[cold]
+        fn alloc_message(status: StatusCode) -> BoxedResponseHead {
+            BoxedResponseHead {
+                head: Some(Box::new(ResponseHead::new(status))),
+            }
+        }
+
         if let Some(mut head) = self.0.borrow_mut().pop() {
             head.reason = None;
             head.status = status;
@@ -183,9 +190,7 @@ impl BoxedResponsePool {
             head.flags = Flags::empty();
             BoxedResponseHead { head: Some(head) }
         } else {
-            BoxedResponseHead {
-                head: Some(Box::new(ResponseHead::new(status))),
-            }
+            alloc_message(status)
         }
     }
 
@@ -215,7 +220,7 @@ mod tests {
         Error, Request, Response, ServiceConfig,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn camel_case_headers() {
         let mut srv = actix_http_test::test_server(|| {
             H1Service::with_config(ServiceConfig::default(), |req: Request| async move {
@@ -238,7 +243,7 @@ mod tests {
 
         let mut stream = net::TcpStream::connect(srv.addr()).unwrap();
         stream
-            .write_all(b"GET /camel HTTP/1.1\r\nConnection: Close\r\n\r\n")
+            .write_all(b"GET /camel HTTP/1.1\r\nHost: localhost\r\nConnection: Close\r\n\r\n")
             .unwrap();
         let mut data = vec![];
         let _ = stream.read_to_end(&mut data).unwrap();
@@ -252,7 +257,7 @@ mod tests {
 
         let mut stream = net::TcpStream::connect(srv.addr()).unwrap();
         stream
-            .write_all(b"GET /lower HTTP/1.1\r\nConnection: Close\r\n\r\n")
+            .write_all(b"GET /lower HTTP/1.1\r\nHost: localhost\r\nConnection: Close\r\n\r\n")
             .unwrap();
         let mut data = vec![];
         let _ = stream.read_to_end(&mut data).unwrap();

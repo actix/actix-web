@@ -30,6 +30,15 @@ pub struct AppService {
         Option<Guards>,
         Option<Rc<ResourceMap>>,
     )>,
+    #[cfg(feature = "experimental-introspection")]
+    pub current_prefix: String,
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) introspector:
+        std::rc::Rc<std::cell::RefCell<crate::introspection::IntrospectionCollector>>,
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) scope_id_stack: Vec<usize>,
+    #[cfg(feature = "experimental-introspection")]
+    pending_scope_id: Option<usize>,
 }
 
 impl AppService {
@@ -40,6 +49,16 @@ impl AppService {
             default,
             root: true,
             services: Vec::new(),
+            #[cfg(feature = "experimental-introspection")]
+            current_prefix: "".to_string(),
+            #[cfg(feature = "experimental-introspection")]
+            introspector: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::introspection::IntrospectionCollector::new(),
+            )),
+            #[cfg(feature = "experimental-introspection")]
+            scope_id_stack: Vec::new(),
+            #[cfg(feature = "experimental-introspection")]
+            pending_scope_id: None,
         }
     }
 
@@ -49,6 +68,24 @@ impl AppService {
     }
 
     #[allow(clippy::type_complexity)]
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) fn into_services(
+        self,
+    ) -> (
+        AppConfig,
+        Vec<(
+            ResourceDef,
+            BoxedHttpServiceFactory,
+            Option<Guards>,
+            Option<Rc<ResourceMap>>,
+        )>,
+        std::rc::Rc<std::cell::RefCell<crate::introspection::IntrospectionCollector>>,
+    ) {
+        (self.config, self.services, self.introspector)
+    }
+
+    #[allow(clippy::type_complexity)]
+    #[cfg(not(feature = "experimental-introspection"))]
     pub(crate) fn into_services(
         self,
     ) -> (
@@ -71,6 +108,14 @@ impl AppService {
             default: Rc::clone(&self.default),
             services: Vec::new(),
             root: false,
+            #[cfg(feature = "experimental-introspection")]
+            current_prefix: self.current_prefix.clone(),
+            #[cfg(feature = "experimental-introspection")]
+            introspector: std::rc::Rc::clone(&self.introspector),
+            #[cfg(feature = "experimental-introspection")]
+            scope_id_stack: self.scope_id_stack.clone(),
+            #[cfg(feature = "experimental-introspection")]
+            pending_scope_id: None,
         }
     }
 
@@ -101,12 +146,107 @@ impl AppService {
                 InitError = (),
             > + 'static,
     {
+        #[cfg(feature = "experimental-introspection")]
+        {
+            use std::borrow::Borrow;
+
+            // Extract methods and guards for introspection
+            let guard_list: &[Box<dyn Guard>] = guards.borrow().as_ref().map_or(&[], |v| &v[..]);
+            let methods = guard_list
+                .iter()
+                .flat_map(|g| g.details().unwrap_or_default())
+                .flat_map(|d| {
+                    if let crate::guard::GuardDetail::HttpMethods(v) = d {
+                        v.into_iter()
+                            .filter_map(|s| s.parse().ok())
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let guard_names = guard_list.iter().map(|g| g.name()).collect::<Vec<_>>();
+            let guard_details = crate::introspection::guard_reports_from_iter(guard_list.iter());
+
+            let is_resource = nested.is_none();
+            let full_paths = crate::introspection::expand_patterns(&self.current_prefix, &rdef);
+            let patterns = rdef
+                .pattern_iter()
+                .map(|pattern| pattern.to_string())
+                .collect::<Vec<_>>();
+            let resource_name = rdef.name().map(|name| name.to_string());
+            let is_prefix = rdef.is_prefix();
+            let scope_id = if nested.is_some() {
+                self.pending_scope_id.take()
+            } else {
+                None
+            };
+            let parent_scope_id = self.scope_id_stack.last().copied();
+
+            for full_path in full_paths {
+                let info = crate::introspection::RouteInfo::new(
+                    full_path,
+                    methods.clone(),
+                    guard_names.clone(),
+                    guard_details.clone(),
+                    patterns.clone(),
+                    resource_name.clone(),
+                );
+                self.introspector.borrow_mut().register_service(
+                    info,
+                    is_resource,
+                    is_prefix,
+                    scope_id,
+                    parent_scope_id,
+                );
+            }
+        }
+
         self.services
             .push((rdef, boxed::factory(factory.into_factory()), guards, nested));
     }
+
+    /// Update the current path prefix.
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) fn update_prefix(&mut self, prefix: &str) {
+        let next = ResourceDef::root_prefix(prefix);
+
+        if self.current_prefix.is_empty() {
+            self.current_prefix = next.pattern().unwrap_or("").to_string();
+            return;
+        }
+
+        let current = ResourceDef::root_prefix(&self.current_prefix);
+        let joined = current.join(&next);
+        self.current_prefix = joined.pattern().unwrap_or("").to_string();
+    }
+
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) fn prepare_scope_id(&mut self) -> usize {
+        let scope_id = self.introspector.borrow_mut().next_scope_id();
+        self.pending_scope_id = Some(scope_id);
+        scope_id
+    }
 }
 
-/// Application connection config.
+/// Connection settings for an application.
+///
+/// [`HttpServer`](crate::HttpServer) supplies these settings automatically. If you serve an
+/// [`App`](crate::App) with a custom server, create a separate configuration for each listener.
+///
+/// # Security
+///
+/// These settings describe the server's configuration. They do not enable TLS or enforce
+/// transport security.
+///
+/// Incorrect settings can cause generated URLs to use an insecure scheme or an unintended host.
+///
+/// The configured scheme and host are fallbacks. Request headers and the request URI can take
+/// precedence over these settings. See [`ConnectionInfo`](crate::dev::ConnectionInfo) for details.
+///
+/// When generating security-sensitive URLs, such as password reset links, use a trusted origin
+/// or validate the generated URL against one.
+#[must_use]
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     secure: bool,
@@ -115,33 +255,75 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub(crate) fn new(secure: bool, host: String, addr: SocketAddr) -> Self {
+    /// Creates a configuration for a plain HTTP listener bound to `local_addr`.
+    ///
+    /// The host defaults to the listener's IP address and port. Use [`with_host()`](Self::with_host())
+    /// to supply a different host and [`with_secure()`](Self::with_secure()) for a TLS listener.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_web::dev::AppConfig;
+    ///
+    /// let local_addr = "127.0.0.1:8443".parse().unwrap();
+    /// let config = AppConfig::new(local_addr);
+    ///
+    /// assert_eq!(config.local_addr(), local_addr);
+    /// assert_eq!(config.host(), "127.0.0.1:8443");
+    /// assert!(!config.secure());
+    ///
+    /// let config = config.with_secure(true).with_host("example.com");
+    ///
+    /// assert!(config.secure());
+    /// assert_eq!(config.host(), "example.com");
+    /// ```
+    pub fn new(local_addr: SocketAddr) -> Self {
+        Self::from_parts(false, local_addr.to_string(), local_addr)
+    }
+
+    /// Sets whether the listener uses TLS.
+    ///
+    /// This setting determines the fallback URL scheme when the request supplies none.
+    /// Configure TLS separately on the server.
+    pub fn with_secure(mut self, secure: bool) -> Self {
+        self.secure = secure;
+        self
+    }
+
+    /// Sets the fallback host for URL generation.
+    ///
+    /// Supply a hostname with an optional port, without a scheme or path.
+    /// See [`ConnectionInfo::host()`](crate::dev::ConnectionInfo::host()) for the order of precedence.
+    pub fn with_host(mut self, host: impl Into<String>) -> Self {
+        self.host = host.into();
+        self
+    }
+
+    pub(crate) fn from_parts(secure: bool, host: String, addr: SocketAddr) -> Self {
         AppConfig { secure, host, addr }
     }
 
     /// Needed in actix-test crate. Semver exempt.
     #[doc(hidden)]
+    #[deprecated(note = "Use `AppConfig::new(addr).with_secure(secure).with_host(host)` instead.")]
     pub fn __priv_test_new(secure: bool, host: String, addr: SocketAddr) -> Self {
-        AppConfig::new(secure, host, addr)
+        Self::from_parts(secure, host, addr)
     }
 
-    /// Server host name.
-    ///
-    /// Host name is used by application router as a hostname for URL generation.
-    /// Check [ConnectionInfo](super::dev::ConnectionInfo::host())
-    /// documentation for more information.
-    ///
-    /// By default host name is set to a "localhost" value.
+    /// Returns the fallback host for URL generation.
+    #[must_use]
     pub fn host(&self) -> &str {
         &self.host
     }
 
-    /// Returns true if connection is secure (i.e., running over `https:`).
+    /// Returns whether the application is configured to use HTTPS.
+    #[must_use]
     pub fn secure(&self) -> bool {
         self.secure
     }
 
-    /// Returns the socket address of the local half of this TCP connection.
+    /// Returns the listener's local socket address.
+    #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
@@ -153,18 +335,9 @@ impl AppConfig {
 }
 
 impl Default for AppConfig {
-    /// Returns the default AppConfig.
-    /// Note: The included socket address is "127.0.0.1".
-    ///
-    /// 127.0.0.1: non-routable meta address that denotes an unknown, invalid or non-applicable target.
-    /// If you need a service only accessed by itself, use a loopback address.
-    /// A loopback address for IPv4 is any loopback address that begins with "127".
-    /// Loopback addresses should be only used to test your application locally.
-    /// The default configuration provides a loopback address.
-    ///
-    /// 0.0.0.0: if configured to use this special address, the application will listen to any IP address configured on the machine.
+    /// Defaults to plain HTTP with host `localhost:8080` and local address `127.0.0.1:8080`.
     fn default() -> Self {
-        AppConfig::new(
+        Self::from_parts(
             false,
             "localhost:8080".to_owned(),
             "127.0.0.1:8080".parse().unwrap(),
@@ -312,7 +485,7 @@ mod tests {
 
     // allow deprecated `ServiceConfig::data`
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data() {
         let cfg = |cfg: &mut ServiceConfig| {
             cfg.data(10usize);
@@ -331,7 +504,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_external_resource() {
         let srv = init_service(
             App::new()
@@ -354,7 +527,7 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"https://youtube.com/watch/12345"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn registers_default_service() {
         let srv = init_service(
             App::new()
@@ -386,7 +559,7 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"scoped four oh four"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service() {
         let srv = init_service(App::new().configure(|cfg| {
             cfg.service(web::resource("/test").route(web::get().to(HttpResponse::Created)))
@@ -407,7 +580,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn nested_service_configure() {
         fn cfg_root(cfg: &mut ServiceConfig) {
             cfg.configure(cfg_sub);

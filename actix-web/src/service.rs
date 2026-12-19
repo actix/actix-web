@@ -290,18 +290,132 @@ impl ServiceRequest {
         self.req.conn_data()
     }
 
-    /// Return request cookies.
+    /// Returns decoded request cookies using `cookie` v0.18.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.req.cookies_0_18()
+    }
+
+    /// Returns raw request cookies using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_raw_0_18(
+        &self,
+    ) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.req.cookies_raw_0_18()
+    }
+
+    /// Returns the named, decoded request cookie using `cookie` v0.18.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
+    /// for details.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.req.cookie_0_18(name)
+    }
+
+    /// Returns the named, raw request cookie using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.req.cookie_raw_0_18(name)
+    }
+
+    /// Returns decoded request cookies.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         self.req.cookies()
     }
 
-    /// Return request cookie.
+    /// Returns raw request cookies.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    #[cfg(feature = "cookies")]
+    #[inline]
+    pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
+        self.req.cookies_raw()
+    }
+
+    /// Returns the named, decoded request cookie.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
         self.req.cookie(name)
+    }
+
+    /// Returns the named, raw request cookie.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
+    /// raw name equals `name`.
+    #[cfg(feature = "cookies")]
+    #[inline]
+    pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
+        self.req.cookie_raw(name)
     }
 
     /// Set request payload.
@@ -319,6 +433,21 @@ impl ServiceRequest {
             .unwrap()
             .app_data
             .push(extensions);
+    }
+
+    #[inline]
+    pub(crate) fn push_resource_id(&mut self, id: u16) {
+        self.req.push_resource_id(id);
+    }
+
+    #[inline]
+    pub(crate) fn mark_resource_path(&mut self, is_matched: bool) {
+        self.req.mark_resource_path(is_matched);
+    }
+
+    #[inline]
+    pub(crate) fn resource_id_path(&self) -> &[u16] {
+        self.req.resource_path()
     }
 
     /// Creates a context object for use with a routing [guard](crate::guard).
@@ -694,8 +823,9 @@ service_tuple! { A B C D E F G H I J K L }
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
+
     use actix_service::Service;
-    use actix_utils::future::ok;
 
     use super::*;
     use crate::{
@@ -704,12 +834,12 @@ mod tests {
         web, App,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service() {
         let srv =
             init_service(
                 App::new().service(web::service("/test").name("test").finish(
-                    |req: ServiceRequest| ok(req.into_response(HttpResponse::Ok().finish())),
+                    |req: ServiceRequest| ready(Ok(req.into_response(HttpResponse::Ok().finish()))),
                 )),
             )
             .await;
@@ -717,23 +847,22 @@ mod tests {
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
 
-        let srv =
-            init_service(
-                App::new().service(web::service("/test").guard(guard::Get()).finish(
-                    |req: ServiceRequest| ok(req.into_response(HttpResponse::Ok().finish())),
-                )),
-            )
-            .await;
+        let srv = init_service(
+            App::new().service(web::service("/test").guard(guard::Get()).finish(
+                |req: ServiceRequest| ready(Ok(req.into_response(HttpResponse::Ok().finish()))),
+            )),
+        )
+        .await;
         let req = TestRequest::with_uri("/test")
             .method(http::Method::PUT)
             .to_request();
         let resp = srv.call(req).await.unwrap();
-        assert_eq!(resp.status(), http::StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), http::StatusCode::METHOD_NOT_ALLOWED);
     }
 
     // allow deprecated App::data
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service_data() {
         let srv = init_service(
             App::new()
@@ -743,7 +872,7 @@ mod tests {
                         .name("test")
                         .finish(|req: ServiceRequest| {
                             assert_eq!(req.app_data::<web::Data<u32>>().unwrap().as_ref(), &42);
-                            ok(req.into_response(HttpResponse::Ok().finish()))
+                            ready(Ok(req.into_response(HttpResponse::Ok().finish())))
                         }),
                 ),
         )
@@ -774,7 +903,7 @@ mod tests {
         assert!(s.contains("x-test"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_services_macro() {
         let scoped = services![
             web::service("/scoped_test1").name("scoped_test1").finish(
@@ -812,7 +941,7 @@ mod tests {
         assert_eq!(resp.status(), http::StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_services_vec() {
         let services = vec![
             web::resource("/test1").to(|| async { "test1" }),
@@ -848,7 +977,7 @@ mod tests {
         assert_eq!(resp.status(), http::StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     #[should_panic(expected = "called `Option::unwrap()` on a `None` value")]
     async fn cloning_request_panics() {
         async fn index(_name: web::Path<(String,)>) -> &'static str {

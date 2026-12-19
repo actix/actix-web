@@ -142,6 +142,7 @@ mod tests {
     use crate::{
         path::Path,
         router::{ResourceId, Router},
+        ResourceDef,
     };
 
     #[allow(clippy::cognitive_complexity)]
@@ -162,56 +163,43 @@ mod tests {
         let mut path = Path::new("/unknown");
         assert!(router.recognize_mut(&mut path).is_none());
 
-        let mut path = Path::new("/name");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 10);
-        assert_eq!(info, ResourceId(0));
+        macro_rules! assert_route {
+            ($input:literal => $handler:expr, $id:expr) => {{
+                let mut path = Path::new($input);
+                let (handler, id) = router.recognize_mut(&mut path).expect($input);
+
+                assert_eq!(*handler, $handler);
+                assert_eq!(id, $id);
+                path
+            }};
+        }
+
+        let path = assert_route!("/name" => 10, ResourceId(0));
         assert!(path.is_empty());
 
-        let mut path = Path::new("/name/value");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 11);
-        assert_eq!(info, ResourceId(1));
-        assert_eq!(path.get("val").unwrap(), "value");
+        let path = assert_route!("/name/value" => 11, ResourceId(1));
+        assert_eq!(path.get("val"), Some("value"));
         assert_eq!(&path["val"], "value");
 
-        let mut path = Path::new("/name/value2/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 12);
-        assert_eq!(info, ResourceId(2));
-        assert_eq!(path.get("val").unwrap(), "value2");
+        let path = assert_route!("/name/value2/index.html" => 12, ResourceId(2));
+        assert_eq!(path.get("val"), Some("value2"));
 
-        let mut path = Path::new("/file/file.gz");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 13);
-        assert_eq!(info, ResourceId(3));
-        assert_eq!(path.get("file").unwrap(), "file");
-        assert_eq!(path.get("ext").unwrap(), "gz");
+        let path = assert_route!("/file/file.gz" => 13, ResourceId(3));
+        assert_eq!(path.get("file"), Some("file"));
+        assert_eq!(path.get("ext"), Some("gz"));
 
-        let mut path = Path::new("/v2/ttt/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 14);
-        assert_eq!(info, ResourceId(4));
-        assert_eq!(path.get("val").unwrap(), "2");
-        assert_eq!(path.get("val2").unwrap(), "ttt");
+        let path = assert_route!("/v2/ttt/index.html" => 14, ResourceId(4));
+        assert_eq!(path.get("val"), Some("2"));
+        assert_eq!(path.get("val2"), Some("ttt"));
 
-        let mut path = Path::new("/v/blah-blah/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 15);
-        assert_eq!(info, ResourceId(5));
-        assert_eq!(path.get("tail").unwrap(), "blah-blah/index.html");
+        let path = assert_route!("/v/blah-blah/index.html" => 15, ResourceId(5));
+        assert_eq!(path.get("tail"), Some("blah-blah/index.html"));
 
-        let mut path = Path::new("/test2/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 16);
-        assert_eq!(info, ResourceId(6));
-        assert_eq!(path.get("test").unwrap(), "index");
+        let path = assert_route!("/test2/index.html" => 16, ResourceId(6));
+        assert_eq!(path.get("test"), Some("index"));
 
-        let mut path = Path::new("/bbb/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 17);
-        assert_eq!(info, ResourceId(7));
-        assert_eq!(path.get("test").unwrap(), "bbb");
+        let path = assert_route!("/bbb/index.html" => 17, ResourceId(7));
+        assert_eq!(path.get("test"), Some("bbb"));
     }
 
     #[test]
@@ -238,16 +226,16 @@ mod tests {
         let mut router = router.finish();
 
         let mut path = Path::new("/name");
-        path.skip(5);
+        path.skip_bytes(5);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test/name");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test/name/value");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, id) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(id, ResourceId(1));
@@ -262,22 +250,93 @@ mod tests {
 
         // test skip beyond path length
         let mut path = Path::new("/name");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test2/name-test");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name/ttt");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(&path["val"], "ttt");
+    }
+
+    #[test]
+    fn builder_methods_expose_mutable_registration_parts() {
+        let mut builder = Router::<u8, bool>::build();
+        let (resource, value, context) = builder.prefix("/prefix", 1);
+        resource.set_id(7);
+        *value = 2;
+        *context = true;
+
+        let (resource, value, context) = builder.rdef(ResourceDef::new("/exact"), 3);
+        resource.set_id(8);
+        *value = 4;
+        assert!(!*context);
+
+        let router = builder.finish();
+
+        let mut path = Path::new("/prefix/child");
+        let (value, id) = router.recognize(&mut path).unwrap();
+        assert_eq!(*value, 2);
+        assert_eq!(id, ResourceId(7));
+        assert_eq!(path.unprocessed(), "/child");
+
+        let mut path = Path::new("/exact");
+        let (value, id) = router.recognize(&mut path).unwrap();
+        assert_eq!(*value, 4);
+        assert_eq!(id, ResourceId(8));
+    }
+
+    #[test]
+    fn recognize_fn_filters_matches_using_context() {
+        let mut builder = Router::<u8, bool>::build();
+        *builder.prefix("/prefix", 2).2 = true;
+        builder.path("/exact", 4);
+        let router = builder.finish();
+
+        let mut path = Path::new("/prefix/child");
+        let (value, _) = router
+            .recognize_fn(&mut path, |resource, allowed| {
+                resource.as_str().starts_with("/prefix") && *allowed
+            })
+            .unwrap();
+        assert_eq!(*value, 2);
+        assert_eq!(path.unprocessed(), "/child");
+
+        let mut path = Path::new("/exact");
+        assert!(router
+            .recognize_fn(&mut path, |_, allowed| *allowed)
+            .is_none());
+        assert_eq!(path.unprocessed(), "/exact");
+    }
+
+    #[test]
+    fn recognize_mut_fn_returns_mutable_values() {
+        let mut builder = Router::<u8, bool>::build();
+        let (resource, _, context) = builder.prefix("/prefix", 2);
+        resource.set_id(7);
+        *context = true;
+        let mut router = builder.finish();
+
+        let mut path = Path::new("/prefix/child");
+        let (value, id) = router
+            .recognize_mut_fn(&mut path, |_, allowed| *allowed)
+            .unwrap();
+        *value = 9;
+        assert_eq!(id, ResourceId(7));
+        assert_eq!(path.unprocessed(), "/child");
+
+        let mut path = Path::new("/prefix/child");
+        let (value, _) = router.recognize(&mut path).unwrap();
+        assert_eq!(*value, 9);
     }
 }

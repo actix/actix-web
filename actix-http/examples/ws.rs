@@ -18,9 +18,11 @@ use bytestring::ByteString;
 use futures_core::{ready, Stream};
 use tokio_util::codec::Encoder;
 
+mod common;
+
 #[actix_rt::main]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     Server::build()
         .bind("tcp", ("127.0.0.1", 8080), || {
@@ -82,11 +84,11 @@ impl Stream for Heartbeat {
 }
 
 fn tls_config() -> rustls::ServerConfig {
-    let rcgen::CertifiedKey { cert, key_pair } =
+    let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
     let cert_chain = vec![cert.der().clone()];
     let key_der = rustls_pki_types::PrivateKeyDer::Pkcs8(
-        rustls_pki_types::PrivatePkcs8KeyDer::from(key_pair.serialize_der()),
+        rustls_pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()),
     );
 
     let mut config = rustls::ServerConfig::builder()

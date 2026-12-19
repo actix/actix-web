@@ -1,6 +1,6 @@
 use std::{mem, rc::Rc};
 
-use actix_http::{body::MessageBody, Method};
+use actix_http::{body::MessageBody, Extensions, Method};
 use actix_service::{
     apply,
     boxed::{self, BoxService},
@@ -23,6 +23,8 @@ use crate::{
 pub struct Route {
     service: BoxedHttpServiceFactory,
     guards: Rc<Vec<Box<dyn Guard>>>,
+    app_data: Option<Rc<Extensions>>,
+    wrapped: bool,
 }
 
 impl Route {
@@ -34,6 +36,8 @@ impl Route {
                 Ok(req.into_response(HttpResponse::NotFound()))
             })),
             guards: Rc::new(Vec::new()),
+            app_data: None,
+            wrapped: false,
         }
     }
 
@@ -41,6 +45,17 @@ impl Route {
     ///
     /// `mw` is a middleware component (type), that can modify the requests and responses handled by
     /// this `Route`.
+    ///
+    /// This middleware wraps the currently configured route service. Call this method after
+    /// [`Route::to`] or [`Route::service`] so the middleware is applied to the final handler.
+    ///
+    /// # Examples
+    /// ```
+    /// # use actix_web::{web, HttpResponse, middleware};
+    /// web::get()
+    ///     .to(|| async { HttpResponse::Ok() })
+    ///     .wrap(middleware::Logger::default());
+    /// ```
     ///
     /// See [`App::wrap`](crate::App::wrap) for more details.
     #[doc(alias = "middleware")]
@@ -58,12 +73,24 @@ impl Route {
     {
         Route {
             service: boxed::factory(apply(Compat::new(mw), self.service)),
-            guards: self.guards,
+            wrapped: true,
+            ..self
         }
     }
 
     pub(crate) fn take_guards(&mut self) -> Vec<Box<dyn Guard>> {
         mem::take(Rc::get_mut(&mut self.guards).unwrap())
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn panic_after_wrap(replaced: &str, example: &str) -> ! {
+        panic!(
+            "Route middleware was already registered with `.wrap()`. \
+             Calling `.{replaced}()` now would replace the wrapped service and silently drop middleware. \
+             Call `.{replaced}()` before `.wrap()` (for example: `{example}`)."
+        );
     }
 }
 
@@ -78,10 +105,15 @@ impl ServiceFactory<ServiceRequest> for Route {
     fn new_service(&self, _: ()) -> Self::Future {
         let fut = self.service.new_service(());
         let guards = Rc::clone(&self.guards);
+        let app_data = self.app_data.clone();
 
         Box::pin(async move {
             let service = fut.await?;
-            Ok(RouteService { service, guards })
+            Ok(RouteService {
+                service,
+                guards,
+                app_data,
+            })
         })
     }
 }
@@ -89,6 +121,7 @@ impl ServiceFactory<ServiceRequest> for Route {
 pub struct RouteService {
     service: BoxService<ServiceRequest, ServiceResponse, Error>,
     guards: Rc<Vec<Box<dyn Guard>>>,
+    app_data: Option<Rc<Extensions>>,
 }
 
 impl RouteService {
@@ -113,12 +146,27 @@ impl Service<ServiceRequest> for RouteService {
 
     actix_service::forward_ready!(service);
 
-    fn call(&self, req: ServiceRequest) -> Self::Future {
+    fn call(&self, mut req: ServiceRequest) -> Self::Future {
+        if let Some(data) = &self.app_data {
+            req.add_data_container(Rc::clone(data));
+        }
+
         self.service.call(req)
     }
 }
 
 impl Route {
+    /// Registers application data for this route.
+    ///
+    /// Route middleware and handlers can access the value after the route's guards match.
+    /// It overrides data of the same type on the enclosing resource, scope, or app.
+    /// Register a [`web::Data<T>`](crate::web::Data) to use it as a handler extractor.
+    pub fn app_data<U: 'static>(mut self, data: U) -> Self {
+        let extensions = self.app_data.get_or_insert_with(Rc::default);
+        Rc::get_mut(extensions).unwrap().insert(data);
+        self
+    }
+
     /// Add method guard to the route.
     ///
     /// # Examples
@@ -157,6 +205,11 @@ impl Route {
     pub fn guard<F: Guard + 'static>(mut self, f: F) -> Self {
         Rc::get_mut(&mut self.guards).unwrap().push(Box::new(f));
         self
+    }
+
+    #[cfg(feature = "experimental-introspection")]
+    pub(crate) fn guards(&self) -> &Vec<Box<dyn Guard>> {
+        &self.guards
     }
 
     /// Set handler function, use request extractors for parameters.
@@ -207,12 +260,21 @@ impl Route {
     ///         .route(web::get().to(index))
     /// );
     /// ```
+    ///
+    /// # Panics
+    /// Panics if called after [`Route::wrap`], since this would replace the wrapped service and
+    /// silently discard middleware.
+    #[track_caller]
     pub fn to<F, Args>(mut self, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: FromRequest + 'static,
         F::Output: Responder + 'static,
     {
+        if self.wrapped {
+            Self::panic_after_wrap("to", "web::get().to(handler).wrap(mw)");
+        }
+
         self.service = handler_service(handler);
         self
     }
@@ -249,6 +311,11 @@ impl Route {
     ///     web::get().service(fn_factory(|| async { Ok(HelloWorld) })),
     /// );
     /// ```
+    ///
+    /// # Panics
+    /// Panics if called after [`Route::wrap`], since this would replace the wrapped service and
+    /// silently discard middleware.
+    #[track_caller]
     pub fn service<S, E>(mut self, service_factory: S) -> Self
     where
         S: ServiceFactory<
@@ -260,6 +327,10 @@ impl Route {
             > + 'static,
         E: Into<Error> + 'static,
     {
+        if self.wrapped {
+            Self::panic_after_wrap("service", "web::get().service(factory).wrap(mw)");
+        }
+
         self.service = boxed::factory(service_factory.map_err(Into::into));
         self
     }
@@ -269,16 +340,16 @@ impl Route {
 mod tests {
     use std::{convert::Infallible, time::Duration};
 
-    use actix_rt::time::sleep;
     use bytes::Bytes;
     use futures_core::future::LocalBoxFuture;
     use serde::Serialize;
+    use tokio::time::sleep;
 
     use crate::{
         dev::{always_ready, fn_factory, fn_service, Service},
         error,
         http::{header, Method, StatusCode},
-        middleware::{DefaultHeaders, Logger},
+        middleware::{from_fn, DefaultHeaders, Logger, Next},
         service::{ServiceRequest, ServiceResponse},
         test::{call_service, init_service, read_body, TestRequest},
         web, App, HttpResponse,
@@ -289,7 +360,7 @@ mod tests {
         name: String,
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_route() {
         let srv =
             init_service(
@@ -356,7 +427,38 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"{\"name\":\"test\"}"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn app_data_on_matched_route() {
+        async fn handler(value: web::Data<u32>, req: crate::HttpRequest) -> String {
+            format!("{} {}", value.get_ref(), req.app_data::<&str>().unwrap())
+        }
+
+        let srv = init_service(
+            App::new().app_data("inherited").service(
+                web::resource("/")
+                    .app_data(web::Data::new(1u32))
+                    .route(
+                        web::get()
+                            .app_data(web::Data::new(2u32))
+                            .app_data("route")
+                            .to(handler)
+                            .wrap(from_fn(|req: ServiceRequest, next: Next<_>| async move {
+                                assert_eq!(req.app_data::<web::Data<u32>>().unwrap().get_ref(), &2);
+                                next.call(req).await
+                            })),
+                    )
+                    .route(web::post().to(handler)),
+            ),
+        )
+        .await;
+
+        for (method, expected) in [(Method::GET, "2 route"), (Method::POST, "1 inherited")] {
+            let req = TestRequest::with_uri("/").method(method).to_request();
+            assert_eq!(read_body(call_service(&srv, req).await).await, expected);
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn route_middleware() {
         let srv = init_service(
             App::new()
@@ -394,7 +496,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::ACCEPTED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service_handler() {
         struct HelloWorld;
 
@@ -453,5 +555,26 @@ mod tests {
             body,
             Bytes::from_static(b"Goodbye, and thanks for all the fish!")
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "Route middleware was already registered with `.wrap()`")]
+    fn wrap_before_to_panics() {
+        web::get()
+            .wrap(DefaultHeaders::new().add(("x-test", "x-value")))
+            .to(HttpResponse::Ok);
+    }
+
+    #[test]
+    #[should_panic(expected = "Route middleware was already registered with `.wrap()`")]
+    fn wrap_before_service_panics() {
+        web::get()
+            .wrap(DefaultHeaders::new().add(("x-test", "x-value")))
+            .service(fn_factory(|| async {
+                Ok::<_, ()>(fn_service(|req: ServiceRequest| async {
+                    let (req, _) = req.into_parts();
+                    Ok::<_, Infallible>(ServiceResponse::new(req, HttpResponse::Ok().finish()))
+                }))
+            }));
     }
 }

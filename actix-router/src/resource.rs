@@ -1,8 +1,11 @@
 use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
+    fmt,
     hash::{BuildHasher, Hash, Hasher},
     mem,
+    ops::Deref,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use tracing::error;
@@ -42,7 +45,7 @@ const REGEX_FLAGS: &str = "(?s-m)";
 /// vs `["user", "123", "456"]`.
 ///
 /// This definition is consistent with the definition of absolute URL path in
-/// [RFC 3986 §3.3](https://datatracker.ietf.org/doc/html/rfc3986#section-3.3)
+/// [RFC 3986 §3.3](https://www.rfc-editor.org/info/rfc3986/#section-3.3)
 ///
 ///
 /// # Static Resources
@@ -243,10 +246,10 @@ enum PatternType {
     Static(String),
 
     /// Single regular expression and list of dynamic segment names.
-    Dynamic(Regex, Vec<&'static str>),
+    Dynamic(Regex, Names),
 
     /// Regular expression set and list of component expressions plus dynamic segment names.
-    DynamicSet(RegexSet, Vec<(Regex, Vec<&'static str>)>),
+    DynamicSet(RegexSet, Vec<(Regex, Names)>),
 }
 
 impl ResourceDef {
@@ -697,7 +700,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -721,7 +724,7 @@ impl ResourceDef {
 
                 for (no, name) in names.iter().enumerate() {
                     if let Some(m) = captures.name(name) {
-                        segments[no] = PathItem::Segment(m.start() as u16, m.end() as u16);
+                        segments[no] = PathItem::Segment(m.start(), m.end());
                     } else {
                         error!("Dynamic path match but not all segments found: {}", name);
                         return false;
@@ -745,7 +748,7 @@ impl ResourceDef {
             }
         }
 
-        path.skip(matched_len as u16);
+        path.skip_bytes(matched_len);
 
         true
     }
@@ -922,7 +925,7 @@ impl ResourceDef {
             })
             .unwrap_or_else(|| {
                 panic!(
-                    r#"pattern "{}" contains malformed dynamic segment"#,
+                    r#"Pattern "{}" contains malformed dynamic segment"#,
                     pattern
                 )
             });
@@ -953,7 +956,7 @@ impl ResourceDef {
         };
 
         let segment = PatternSegment::Var(name.to_string());
-        let regex = format!(r"(?P<{}>{})", &name, &pattern);
+        let regex = format!(r"(?P<{name}>{pattern})");
 
         (segment, regex, unprocessed, tail)
     }
@@ -1018,7 +1021,7 @@ impl ResourceDef {
 
             // panic in tests to make this case detectable
             #[cfg(test)]
-            panic!("prefix resource definitions should not have tail segments");
+            panic!("Prefix resource definitions should not have tail segments");
         }
 
         #[allow(clippy::literal_string_with_formatting_args)]
@@ -1034,7 +1037,7 @@ impl ResourceDef {
 
             // panic in tests to make this case detectable
             #[cfg(test)]
-            panic!("tail segments must have names");
+            panic!("Tail segments must have names");
         } else if !has_tail_segment && !unprocessed.is_empty() {
             // prevent `Const("")` element from being added after last dynamic segment
 
@@ -1061,22 +1064,74 @@ impl ResourceDef {
             }
         }
 
-        let re = match Regex::new(&re) {
-            Ok(re) => re,
-            Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
-        };
-
-        // `Bok::leak(Box::new(name))` is an intentional memory leak. In typical applications the
-        // routing table is only constructed once (per worker) so leak is bounded. If you are
-        // constructing `ResourceDef`s more than once in your application's lifecycle you would
-        // expect a linear increase in leaked memory over time.
-        let names = re
-            .capture_names()
-            .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
-            .collect();
+        let (re, names) = compile(&re, pattern);
 
         (PatternType::Dynamic(re, names), segments)
     }
+}
+
+/// A pattern's compiled regex and the names of its capture groups.
+struct Compiled {
+    regex: Regex,
+    names: Vec<&'static str>,
+}
+
+/// Names of a dynamic pattern's capture groups. While any definition holds them, new definitions
+/// of the same pattern reuse its compiled regex.
+#[derive(Clone)]
+struct Names(Arc<Compiled>);
+
+impl Deref for Names {
+    type Target = [&'static str];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.names
+    }
+}
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0.names, f)
+    }
+}
+
+/// Compiles a pattern's regex once while any definition uses it and hands out clones, which share
+/// the compiled program, since every worker builds the same routing table.
+fn compile(re: &str, pattern: &str) -> (Regex, Names) {
+    static COMPILED: OnceLock<Mutex<HashMap<String, Weak<Compiled>>>> = OnceLock::new();
+
+    let mut compiled = COMPILED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let Some(found) = compiled.get(re).and_then(Weak::upgrade) {
+        return (found.regex.clone(), Names(found));
+    }
+
+    let regex = match Regex::new(re) {
+        Ok(regex) => regex,
+        Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
+    };
+
+    // `Box::leak(Box::new(name))` is an intentional memory leak, once per compiled pattern.
+    let names = regex
+        .capture_names()
+        .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
+        .collect();
+
+    // drop entries for patterns no definition uses, whenever the map's size reaches a power of two
+    if compiled.len().is_power_of_two() {
+        compiled.retain(|_, entry| entry.strong_count() > 0);
+    }
+
+    let found = Arc::new(Compiled {
+        regex: regex.clone(),
+        names,
+    });
+    compiled.insert(re.to_owned(), Arc::downgrade(&found));
+
+    (regex, Names(found))
 }
 
 impl Eq for ResourceDef {}
@@ -1121,6 +1176,20 @@ mod tests {
     use super::*;
     use crate::Path;
 
+    // The optional value after `=>` is the unprocessed part of the path.
+    macro_rules! assert_captures {
+        ($resource:expr, $input:expr $(=> $remaining:literal)? $(, $name:ident = $value:expr)*) => {{
+            let mut path = Path::new($input);
+            assert!($resource.capture_match_info(&mut path), "no match for {:?}", path.as_str());
+
+            $(
+                let name = stringify!($name);
+                assert_eq!(path.get(name), Some($value), "capture {name} in {:?}", path.as_str());
+            )*
+            $(assert_eq!(path.unprocessed(), $remaining);)?
+        }};
+    }
+
     #[test]
     fn equivalence() {
         assert_eq!(
@@ -1142,10 +1211,85 @@ mod tests {
 
         assert_eq!(ResourceDef::new("/"), ResourceDef::new(["/"]));
         assert_eq!(ResourceDef::new("/"), ResourceDef::new(vec!["/"]));
+        assert_eq!(
+            ResourceDef::from("/from-str"),
+            ResourceDef::new("/from-str")
+        );
+        assert_eq!(
+            ResourceDef::from("/from-string".to_owned()),
+            ResourceDef::new("/from-string")
+        );
 
         assert_ne!(ResourceDef::new(""), ResourceDef::prefix(""));
         assert_ne!(ResourceDef::new("/"), ResourceDef::prefix("/"));
         assert_ne!(ResourceDef::new("/{id}"), ResourceDef::prefix("/{id}"));
+    }
+
+    #[test]
+    fn metadata_accessors_update_resource_identity() {
+        let mut resource = ResourceDef::new("/root");
+        assert_eq!(resource.id(), 0);
+        resource.set_id(42);
+        assert_eq!(resource.id(), 42);
+        assert!(!resource.is_prefix());
+
+        assert!(resource.name().is_none());
+        resource.set_name("root");
+        assert_eq!(resource.name(), Some("root"));
+    }
+
+    #[test]
+    fn pattern_iterators_report_registered_patterns() {
+        let resource = ResourceDef::new("/root");
+        assert_eq!(resource.pattern(), Some("/root"));
+        let mut patterns = resource.pattern_iter();
+        assert_eq!(patterns.size_hint(), (1, Some(1)));
+        assert_eq!(patterns.next(), Some("/root"));
+        assert_eq!(patterns.next(), None);
+
+        let resource = ResourceDef::new(["/first", "/second"]);
+        assert_eq!(resource.pattern(), Some("/first"));
+        let mut patterns = resource.pattern_iter();
+        assert_eq!(patterns.size_hint(), (2, Some(2)));
+        assert_eq!(patterns.next(), Some("/first"));
+        assert_eq!(patterns.next(), Some("/second"));
+        assert_eq!(patterns.next(), None);
+        assert_eq!(patterns.next(), None);
+    }
+
+    #[test]
+    fn empty_pattern_sets_never_match() {
+        let empty = ResourceDef::new(Vec::<&str>::new());
+        assert_eq!(empty.pattern(), None);
+        assert_eq!(empty.pattern_iter().next(), None);
+        assert!(!empty.is_match("/root"));
+        assert_eq!(empty.find_match("/root"), None);
+    }
+
+    #[test]
+    fn equal_resources_have_equal_hashes() {
+        fn hash(resource: &ResourceDef) -> u64 {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            resource.hash(&mut hasher);
+            hasher.finish()
+        }
+
+        let mut first = ResourceDef::new("/root");
+        first.set_id(1);
+        first.set_name("first");
+
+        let mut second = ResourceDef::new("/root");
+        second.set_id(2);
+        second.set_name("second");
+
+        assert_eq!(first, second);
+        assert_eq!(hash(&first), hash(&second));
+    }
+
+    #[test]
+    #[should_panic(expected = "resource name should not be empty")]
+    fn empty_resource_names_are_rejected() {
+        ResourceDef::new("/root").set_name("");
     }
 
     #[test]
@@ -1170,9 +1314,7 @@ mod tests {
         assert!(!re.is_match("/name/"));
         assert!(!re.is_match("/name~"));
 
-        let mut path = Path::new("/name");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/name" => "");
 
         assert_eq!(re.find_match("/name"), Some(5));
         assert_eq!(re.find_match("/name1"), None);
@@ -1188,9 +1330,7 @@ mod tests {
         assert!(re.is_match("/user/profile"));
         assert!(!re.is_match("/user/profile/profile"));
 
-        let mut path = Path::new("/user/profile");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/user/profile" => "");
     }
 
     #[test]
@@ -1201,26 +1341,15 @@ mod tests {
         assert!(!re.is_match("/user/2345/"));
         assert!(!re.is_match("/user/2345/sdg"));
 
-        let mut path = Path::new("/user/profile");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "profile");
-        assert_eq!(path.unprocessed(), "");
-
-        let mut path = Path::new("/user/1245125");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "1245125");
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/user/profile" => "", id = "profile");
+        assert_captures!(re, "/user/1245125" => "", id = "1245125");
 
         let re = ResourceDef::new("/v{version}/resource/{id}");
         assert!(re.is_match("/v1/resource/320120"));
         assert!(!re.is_match("/v/resource/1"));
         assert!(!re.is_match("/resource"));
 
-        let mut path = Path::new("/v151/resource/adage32");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("version").unwrap(), "151");
-        assert_eq!(path.get("id").unwrap(), "adage32");
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/v151/resource/adage32" => "", version = "151", id = "adage32");
 
         let re = ResourceDef::new("/{id:[[:digit:]]{6}}");
         assert!(re.is_match("/012345"));
@@ -1228,10 +1357,50 @@ mod tests {
         assert!(!re.is_match("/01234567"));
         assert!(!re.is_match("/XXXXXX"));
 
-        let mut path = Path::new("/012345");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "012345");
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/012345" => "", id = "012345");
+    }
+
+    #[test]
+    fn capture_after_u16_boundary_returns_matched_value() {
+        let prefix = format!("notdigits!{}", "x".repeat(65_518));
+        let raw = format!("/{prefix}/orders/1234567890");
+        let resource = ResourceDef::new("/{prefix}/orders/{id:[0-9]+}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(resource.capture_match_info(&mut path));
+        assert_eq!(path.get("id"), Some("1234567890"));
+    }
+
+    #[test]
+    fn same_pattern_shares_compiled_regex() {
+        let first = ResourceDef::new("/shared/{id}/{name}");
+        let second = ResourceDef::new("/shared/{id}/{name}");
+
+        let (PatternType::Dynamic(_, first_names), PatternType::Dynamic(_, second_names)) =
+            (&first.pat_type, &second.pat_type)
+        else {
+            panic!("both definitions should be dynamic");
+        };
+
+        assert_eq!(first_names[..], ["id", "name"]);
+        assert!(Arc::ptr_eq(&first_names.0, &second_names.0));
+
+        assert_captures!(second, "/shared/7/ann", id = "7", name = "ann");
+    }
+
+    #[test]
+    fn unused_pattern_releases_compiled_regex() {
+        let def = ResourceDef::new("/released/{id}");
+        let PatternType::Dynamic(_, names) = &def.pat_type else {
+            panic!("definition should be dynamic");
+        };
+        let compiled = Arc::downgrade(&names.0);
+
+        drop(def);
+        assert!(compiled.upgrade().is_none());
+
+        let def = ResourceDef::new("/released/{id}");
+        assert_captures!(def, "/released/7", id = "7");
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -1248,24 +1417,19 @@ mod tests {
         assert!(!re.is_match("/user/2345/"));
         assert!(!re.is_match("/user/2345/sdg"));
 
-        let mut path = Path::new("/user/profile");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "profile");
-        assert_eq!(path.unprocessed(), "");
-
-        let mut path = Path::new("/user/1245125");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "1245125");
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/user/profile" => "", id = "profile");
+        assert_captures!(re, "/user/1245125" => "", id = "1245125");
 
         assert!(re.is_match("/v1/resource/320120"));
         assert!(!re.is_match("/v/resource/1"));
         assert!(!re.is_match("/resource"));
 
-        let mut path = Path::new("/v151/resource/adage32");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("version").unwrap(), "151");
-        assert_eq!(path.get("id").unwrap(), "adage32");
+        assert_captures!(
+            re,
+            "/v151/resource/adage32",
+            version = "151",
+            id = "adage32"
+        );
 
         assert!(re.is_match("/012345"));
         assert!(!re.is_match("/012"));
@@ -1276,9 +1440,7 @@ mod tests {
         assert!(!re.is_match("/a/static"));
         assert!(!re.is_match("/static/a"));
 
-        let mut path = Path::new("/012345");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "012345");
+        assert_captures!(re, "/012345", id = "012345");
 
         let re = ResourceDef::new([
             "/user/{id}",
@@ -1313,31 +1475,17 @@ mod tests {
         assert_eq!(re.find_match("/123/456"), Some(4));
         assert_eq!(re.find_match("/12345"), None);
 
-        let mut path = Path::new("/151/res");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "151");
-        assert_eq!(path.unprocessed(), "/res");
+        assert_captures!(re, "/151/res" => "/res", id = "151");
     }
 
     #[test]
     fn parse_tail() {
         let re = ResourceDef::new("/user/-{id}*");
 
-        let mut path = Path::new("/user/-profile");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "profile");
-
-        let mut path = Path::new("/user/-2345");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "2345");
-
-        let mut path = Path::new("/user/-2345/");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "2345/");
-
-        let mut path = Path::new("/user/-2345/sdg");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "2345/sdg");
+        assert_captures!(re, "/user/-profile", id = "profile");
+        assert_captures!(re, "/user/-2345", id = "2345");
+        assert_captures!(re, "/user/-2345/", id = "2345/");
+        assert_captures!(re, "/user/-2345/sdg", id = "2345/sdg");
     }
 
     #[test]
@@ -1363,11 +1511,27 @@ mod tests {
     fn dynamic_tail() {
         let re = ResourceDef::new("/user/{id}/{tail}*");
         assert!(!re.is_match("/user/2345"));
-        let mut path = Path::new("/user/2345/sdg");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "2345");
-        assert_eq!(path.get("tail").unwrap(), "sdg");
-        assert_eq!(path.unprocessed(), "");
+        assert_captures!(re, "/user/2345/sdg" => "", id = "2345", tail = "sdg");
+    }
+
+    #[test]
+    fn capture_check_can_reject_a_match_without_mutating_path() {
+        let resource = ResourceDef::prefix("/user/{id}");
+        let mut path = Path::new("/user/admin/stars");
+
+        assert!(
+            !resource.capture_match_info_fn(&mut path, |path| { !path.as_str().contains("admin") })
+        );
+        assert_eq!(path.unprocessed(), "/user/admin/stars");
+        assert!(path.is_empty());
+    }
+
+    #[test]
+    fn dynamic_set_capture_rejects_unmatched_paths() {
+        let resource = ResourceDef::new(["/user/{id}", r"/number/{id:\d+}"]);
+        let mut path = Path::new("/");
+        assert!(!resource.capture_match_info(&mut path));
+        assert_eq!(path.unprocessed(), "/");
     }
 
     #[allow(clippy::literal_string_with_formatting_args)]
@@ -1378,23 +1542,16 @@ mod tests {
         assert!(!re.is_match("/user/a\nb/profile"));
 
         let re = ResourceDef::new("/a{x}b/test/a{y}b");
-        let mut path = Path::new("/a\nb/test/a\nb");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("x").unwrap(), "\n");
-        assert_eq!(path.get("y").unwrap(), "\n");
+        assert_captures!(re, "/a\nb/test/a\nb", x = "\n", y = "\n");
 
         let re = ResourceDef::new("/user/{tail}*");
         assert!(re.is_match("/user/a\nb/"));
 
         let re = ResourceDef::new("/user/{id}*");
-        let mut path = Path::new("/user/a\nb/a\nb");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "a\nb/a\nb");
+        assert_captures!(re, "/user/a\nb/a\nb", id = "a\nb/a\nb");
 
         let re = ResourceDef::new("/user/{id:.*}");
-        let mut path = Path::new("/user/a\nb/a\nb");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "a\nb/a\nb");
+        assert_captures!(re, "/user/a\nb/a\nb", id = "a\nb/a\nb");
     }
 
     #[cfg(feature = "http")]
@@ -1402,18 +1559,11 @@ mod tests {
     fn parse_urlencoded_param() {
         let re = ResourceDef::new("/user/{id}/test");
 
-        let mut path = Path::new("/user/2345/test");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "2345");
-
-        let mut path = Path::new("/user/qwe%25/test");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "qwe%25");
+        assert_captures!(re, "/user/2345/test", id = "2345");
+        assert_captures!(re, "/user/qwe%25/test", id = "qwe%25");
 
         let uri = http::Uri::try_from("/user/qwe%25/test").unwrap();
-        let mut path = Path::new(uri);
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.get("id").unwrap(), "qwe%25");
+        assert_captures!(re, uri, id = "qwe%25");
     }
 
     #[test]
@@ -1428,13 +1578,8 @@ mod tests {
         assert!(!re.is_match("/name1"));
         assert!(!re.is_match("/name~"));
 
-        let mut path = Path::new("/name");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.unprocessed(), "");
-
-        let mut path = Path::new("/name/test");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.unprocessed(), "/test");
+        assert_captures!(re, "/name" => "");
+        assert_captures!(re, "/name/test" => "/test");
 
         assert_eq!(re.find_match("/name"), Some(5));
         assert_eq!(re.find_match("/name/"), Some(5));
@@ -1451,9 +1596,7 @@ mod tests {
         let mut path = Path::new("/name/gs");
         assert!(!re.capture_match_info(&mut path));
 
-        let mut path = Path::new("/name//gs");
-        assert!(re.capture_match_info(&mut path));
-        assert_eq!(path.unprocessed(), "/gs");
+        assert_captures!(re, "/name//gs" => "/gs");
 
         let re = ResourceDef::root_prefix("name/");
         assert!(re.is_match("/name/"));
@@ -1495,6 +1638,26 @@ mod tests {
         let resource = ResourceDef::prefix("/user");
         // input string shorter than prefix
         assert!(resource.find_match("/foo").is_none());
+    }
+
+    #[test]
+    fn nested_match_after_u16_boundary_keeps_capture_and_finishes_path() {
+        let raw = format!(
+            "/{}/{}/{}",
+            "a".repeat(40_000),
+            "b".repeat(20_000),
+            "c".repeat(10_000)
+        );
+        let outer = ResourceDef::prefix("/{first}");
+        let inner = ResourceDef::new("/{bb}/{cc}");
+        let mut path = Path::new(raw.as_str());
+
+        assert!(outer.capture_match_info(&mut path));
+        assert!(inner.capture_match_info(&mut path));
+
+        let expected = "c".repeat(10_000);
+        assert_eq!(path.get("cc"), Some(expected.as_str()));
+        assert_eq!(path.unprocessed(), "");
     }
 
     #[test]
@@ -1689,7 +1852,7 @@ mod tests {
         join_test!("",  "/user" => "", "/user", "foo", "/user11", "user", "user/123");
         join_test!("/user",  "/xx" => "", "",  "/", "/user", "/xx", "/userxx", "/user/xx");
 
-        join_test!(["/ver/{v}", "/v{v}"], ["/req/{req}", "/{req}"] => "/v1/abc", 
+        join_test!(["/ver/{v}", "/v{v}"], ["/req/{req}", "/{req}"] => "/v1/abc",
                    "/ver/1/abc", "/v1/req/abc", "/ver/1/req/abc", "/v1/abc/def",
                    "/ver1/req/abc/def", "", "/", "/v1/");
     }

@@ -1,12 +1,57 @@
 use std::{
+    fmt,
+    future::Future,
     net::SocketAddr,
+    pin::Pin,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use bytes::BytesMut;
 
-use crate::{date::DateService, KeepAlive};
+use crate::{
+    date::{DateService, DATE_VALUE_LENGTH},
+    KeepAlive,
+};
+
+pub(crate) type GracefulShutdownFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+#[derive(Clone)]
+pub(crate) struct GracefulShutdownSignal(Rc<dyn Fn() -> GracefulShutdownFuture>);
+
+impl GracefulShutdownSignal {
+    pub(crate) fn new<F, Fut>(signal: F) -> Self
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        Self(Rc::new(move || Box::pin(signal())))
+    }
+
+    fn notified(&self) -> GracefulShutdownFuture {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for GracefulShutdownSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GracefulShutdownSignal")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Default HTTP/2 initial connection-level flow control window size.
+///
+/// Matches awc's defaults to avoid poor throughput on high-BDP links.
+pub(crate) const DEFAULT_H2_CONN_WINDOW_SIZE: u32 = 1024 * 1024 * 2; // 2MiB
+
+/// Default HTTP/2 initial stream-level flow control window size.
+///
+/// Matches awc's defaults to avoid poor throughput on high-BDP links.
+pub(crate) const DEFAULT_H2_STREAM_WINDOW_SIZE: u32 = 1024 * 1024; // 1MiB
+
+/// Default HTTP/1 response write buffer size.
+pub(crate) const DEFAULT_H1_WRITE_BUFFER_SIZE: usize = 32_768;
 
 /// A builder for creating a [`ServiceConfig`]
 #[derive(Default, Debug)]
@@ -47,7 +92,7 @@ impl ServiceConfigBuilder {
         self
     }
 
-    /// Sets the timeout for the client to finish sending the head of its first request
+    /// Sets the timeout for the client to finish sending a request head.
     pub fn client_request_timeout(mut self, timeout: Duration) -> Self {
         self.inner.client_request_timeout = timeout;
         self
@@ -60,6 +105,14 @@ impl ServiceConfigBuilder {
         self
     }
 
+    /// Sets `TCP_NODELAY` preference for accepted TCP connections.
+    ///
+    /// Defaults to `Some(true)`. Use `None` to keep the socket setting unchanged.
+    pub fn tcp_nodelay(mut self, nodelay: Option<bool>) -> Self {
+        self.inner.tcp_nodelay = nodelay;
+        self
+    }
+
     /// Sets whether HTTP/1 connections should support half-closures.
     ///
     /// Clients can choose to shutdown their writer-side of the connection after completing their
@@ -67,6 +120,80 @@ impl ServiceConfigBuilder {
     /// server to abort the connection handling as soon as it detects an EOF from the client
     pub fn h1_allow_half_closed(mut self, allow: bool) -> Self {
         self.inner.h1_allow_half_closed = allow;
+        self
+    }
+
+    /// Sets the maximum response write buffer size for HTTP/1 connections.
+    ///
+    /// Once the response buffer reaches this size, the dispatcher flushes it to the I/O stream.
+    ///
+    /// The default value is 32 KiB.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `size` is 0.
+    pub fn h1_write_buffer_size(mut self, size: usize) -> Self {
+        assert!(
+            size > 0,
+            "HTTP/1 write buffer size must be greater than zero"
+        );
+
+        self.inner.h1_write_buffer_size = size;
+        self
+    }
+
+    pub(crate) fn graceful_shutdown_signal(
+        mut self,
+        signal: Option<GracefulShutdownSignal>,
+    ) -> Self {
+        self.inner.graceful_shutdown_signal = signal;
+        self
+    }
+
+    /// Sets initial stream-level flow control window size for HTTP/2 connections.
+    ///
+    /// Higher values can improve upload performance on high-latency links at the cost of higher
+    /// worst-case memory usage per connection.
+    ///
+    /// The default value is 1MiB.
+    pub fn h2_initial_window_size(mut self, size: u32) -> Self {
+        self.inner.h2_stream_window_size = size;
+        self
+    }
+
+    /// Sets initial connection-level flow control window size for HTTP/2 connections.
+    ///
+    /// Higher values can improve upload performance on high-latency links at the cost of higher
+    /// worst-case memory usage per connection.
+    ///
+    /// The default value is 2MiB.
+    pub fn h2_initial_connection_window_size(mut self, size: u32) -> Self {
+        self.inner.h2_conn_window_size = size;
+        self
+    }
+
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_HEADER_LIST_SIZE` and rejects larger
+    /// header lists. Each field counts as the uncompressed length of its name and value plus
+    /// 32 bytes of overhead. See [RFC 9113 §6.5.2].
+    ///
+    /// Defaults to `None`, which leaves the setting unset and uses the `h2` crate's limit.
+    ///
+    /// [RFC 9113 §6.5.2]: https://www.rfc-editor.org/info/rfc9113#section-6.5.2
+    pub fn h2_max_header_list_size(mut self, size: Option<u32>) -> Self {
+        self.inner.h2_max_header_list_size = size;
+        self
+    }
+
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_CONCURRENT_STREAMS` and rejects
+    /// new streams that would exceed it.
+    ///
+    /// Defaults to `None`, which leaves the setting unset and applies no limit.
+    pub fn h2_max_concurrent_streams(mut self, max: Option<u32>) -> Self {
+        self.inner.h2_max_concurrent_streams = max;
         self
     }
 
@@ -87,8 +214,15 @@ struct Inner {
     client_disconnect_timeout: Duration,
     secure: bool,
     local_addr: Option<SocketAddr>,
+    tcp_nodelay: Option<bool>,
     date_service: DateService,
     h1_allow_half_closed: bool,
+    h1_write_buffer_size: usize,
+    h2_conn_window_size: u32,
+    h2_stream_window_size: u32,
+    h2_max_header_list_size: Option<u32>,
+    h2_max_concurrent_streams: Option<u32>,
+    graceful_shutdown_signal: Option<GracefulShutdownSignal>,
 }
 
 impl Default for Inner {
@@ -99,8 +233,15 @@ impl Default for Inner {
             client_disconnect_timeout: Duration::ZERO,
             secure: false,
             local_addr: None,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
+            h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
+            h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
+            h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
+            graceful_shutdown_signal: None,
         }
     }
 }
@@ -120,8 +261,15 @@ impl ServiceConfig {
             client_disconnect_timeout,
             secure,
             local_addr,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
+            h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
+            h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
+            h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
+            graceful_shutdown_signal: None,
         }))
     }
 
@@ -157,8 +305,13 @@ impl ServiceConfig {
         }
     }
 
-    /// Creates a time object representing the deadline for the client to finish sending the head of
-    /// its first request.
+    #[cfg(feature = "http2")]
+    pub(crate) fn request_head_timeout(&self) -> Duration {
+        self.0.client_request_timeout
+    }
+
+    /// Creates a time object representing the deadline for the client to finish sending a request
+    /// head.
     ///
     /// Returns `None` if this `ServiceConfig was` constructed with `client_request_timeout: 0`.
     pub fn client_request_deadline(&self) -> Option<Instant> {
@@ -181,6 +334,43 @@ impl ServiceConfig {
         self.0.h1_allow_half_closed
     }
 
+    /// HTTP/1 response write buffer size (in bytes).
+    pub fn h1_write_buffer_size(&self) -> usize {
+        self.0.h1_write_buffer_size
+    }
+
+    pub(crate) fn graceful_shutdown(&self) -> Option<GracefulShutdownFuture> {
+        self.0
+            .graceful_shutdown_signal
+            .as_ref()
+            .map(GracefulShutdownSignal::notified)
+    }
+
+    /// Returns configured `TCP_NODELAY` setting for accepted TCP connections.
+    pub fn tcp_nodelay(&self) -> Option<bool> {
+        self.0.tcp_nodelay
+    }
+
+    /// HTTP/2 initial stream-level flow control window size (in bytes).
+    pub fn h2_initial_window_size(&self) -> u32 {
+        self.0.h2_stream_window_size
+    }
+
+    /// HTTP/2 initial connection-level flow control window size (in bytes).
+    pub fn h2_initial_connection_window_size(&self) -> u32 {
+        self.0.h2_conn_window_size
+    }
+
+    /// HTTP/2 maximum header list size (in bytes), if set.
+    pub fn h2_max_header_list_size(&self) -> Option<u32> {
+        self.0.h2_max_header_list_size
+    }
+
+    /// HTTP/2 maximum number of concurrent streams per connection, if set.
+    pub fn h2_max_concurrent_streams(&self) -> Option<u32> {
+        self.0.h2_max_concurrent_streams
+    }
+
     pub(crate) fn now(&self) -> Instant {
         self.0.date_service.now()
     }
@@ -191,15 +381,19 @@ impl ServiceConfig {
     /// than normal. Note that a CRLF (`\r\n`) is included in what is written.
     #[doc(hidden)]
     pub fn write_date_header(&self, dst: &mut BytesMut, camel_case: bool) {
-        let mut buf: [u8; 37] = [0; 37];
+        const PREFIX_LEN: usize = 6;
+        const CRLF_LEN: usize = 2;
+        const DATE_HEADER_LEN: usize = PREFIX_LEN + DATE_VALUE_LENGTH + CRLF_LEN;
 
-        buf[..6].copy_from_slice(if camel_case { b"Date: " } else { b"date: " });
+        let mut buf: [u8; DATE_HEADER_LEN] = [0; DATE_HEADER_LEN];
 
-        self.0
-            .date_service
-            .with_date(|date| buf[6..35].copy_from_slice(&date.bytes));
+        buf[..PREFIX_LEN].copy_from_slice(if camel_case { b"Date: " } else { b"date: " });
 
-        buf[35..].copy_from_slice(b"\r\n");
+        self.0.date_service.with_date(|date| {
+            buf[PREFIX_LEN..PREFIX_LEN + DATE_VALUE_LENGTH].copy_from_slice(&date.bytes)
+        });
+
+        buf[PREFIX_LEN + DATE_VALUE_LENGTH..].copy_from_slice(b"\r\n");
         dst.extend_from_slice(&buf);
     }
 
@@ -213,16 +407,70 @@ impl ServiceConfig {
 
 #[cfg(test)]
 mod tests {
-    use actix_rt::{
-        task::yield_now,
+    use memchr::memmem;
+    use tokio::{
+        task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
-    use memchr::memmem;
+    use tokio_test::assert_pending;
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
 
-    #[actix_rt::test]
+    #[tokio::test(start_paused = true)]
+    async fn idle_date_service_does_not_wake_worker() {
+        let local = LocalSet::new();
+        let settings = {
+            let _guard = local.enter();
+            ServiceConfig::default()
+        };
+
+        // Track wakeups from the worker separately from the test's own timer.
+        let mut worker = tokio_test::task::spawn(local);
+        assert_pending!(worker.poll());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+
+        settings.write_date_header(&mut BytesMut::new(), false);
+        assert!(worker.is_woken());
+        assert_pending!(worker.poll());
+
+        // Let the cache expire, then check that the timer stays off.
+        sleep(Duration::from_millis(600)).await;
+        assert!(worker.is_woken());
+        assert_pending!(worker.poll());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn keep_alive_deadline_refreshes_during_traffic_and_after_idle() {
+        let timeout = Duration::from_secs(5);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(timeout))
+            .build();
+
+        let first = settings.keep_alive_deadline().unwrap();
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(settings.keep_alive_deadline().unwrap(), first);
+
+        // During traffic the timer updates the cache before the next read.
+        sleep(Duration::from_millis(350)).await;
+        let second = settings.keep_alive_deadline().unwrap();
+        assert!(second > first);
+        assert!(second < tokio::time::Instant::now().into_std() + timeout);
+
+        // The first request after idle must get the full timeout.
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            settings.keep_alive_deadline().unwrap(),
+            tokio::time::Instant::now().into_std() + timeout
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_update() {
         let settings =
             ServiceConfig::new(KeepAlive::Os, Duration::ZERO, Duration::ZERO, false, None);
@@ -236,9 +484,10 @@ mod tests {
         sleep_until((Instant::now() + Duration::from_secs(2)).into()).await;
         yield_now().await;
 
-        let now2 = settings.now();
+        // Read the header first so a deadline lookup cannot refresh it for us.
         let mut buf2 = BytesMut::with_capacity(DATE_VALUE_LENGTH + 10);
         settings.write_date_header(&mut buf2, false);
+        let now2 = settings.now();
 
         assert_ne!(now1, now2);
 
@@ -255,7 +504,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_drop() {
         let service = Rc::new(DateService::new());
 
@@ -289,7 +538,7 @@ mod tests {
         assert_eq!(DATE_VALUE_LENGTH, "Sun, 06 Nov 1994 08:49:37 GMT".len());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date() {
         let settings = ServiceConfig::default();
 
@@ -302,7 +551,7 @@ mod tests {
         assert_eq!(buf1, buf2);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_camel_case() {
         let settings = ServiceConfig::default();
 

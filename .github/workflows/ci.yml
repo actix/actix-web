@@ -1,3 +1,5 @@
+# This workflow is managed by gh actions-lock.
+
 name: CI
 
 on:
@@ -18,58 +20,55 @@ concurrency:
 jobs:
   read_msrv:
     name: Read MSRV
-    uses: actions-rust-lang/msrv/.github/workflows/msrv.yml@8b553824444060021f2843d7b4d803f3624d15e5 # v0.1.0
+    uses: actions-rust-lang/msrv/.github/workflows/msrv.yml@v0.1.3
 
-  build_and_test:
-    needs: read_msrv
+  linux_stable:
+    name: Linux / stable
+    runs-on: &linux blacksmith-2vcpu-ubuntu-2404
+    env: &stable
+      TOOLCHAIN: stable
 
-    strategy:
-      fail-fast: false
-      matrix:
-        # prettier-ignore
-        target:
-          - { name: Linux, os: ubuntu-latest, triple: x86_64-unknown-linux-gnu }
-          - { name: macOS, os: macos-latest, triple: x86_64-apple-darwin }
-          - { name: Windows, os: windows-latest, triple: x86_64-pc-windows-msvc }
-        version:
-          - { name: msrv, version: "${{ needs.read_msrv.outputs.msrv }}" }
-          - { name: stable, version: stable }
-
-    name: ${{ matrix.target.name }} / ${{ matrix.version.name }}
-    runs-on: ${{ matrix.target.os }}
-
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+    steps: &build_and_test
+      - uses: useblacksmith/checkout@v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Install nasm
-        if: matrix.target.os == 'windows-latest'
-        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1.5.2
 
-      - name: Install OpenSSL
-        if: matrix.target.os == 'windows-latest'
+      - name: Configure Windows
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           set -e
-          choco install openssl --version=1.1.1.2100 -y --no-progress
-          echo 'OPENSSL_DIR=C:\Program Files\OpenSSL' >> $GITHUB_ENV
-          echo "RUSTFLAGS=-C target-feature=+crt-static" >> $GITHUB_ENV
+          echo 'OPENSSL_DIR=C:\Program Files\OpenSSL' >> "$GITHUB_ENV"
+          echo 'OPENSSL_LIB_DIR=C:\Program Files\OpenSSL\lib\VC\x64\MT' >> "$GITHUB_ENV"
+          echo 'OPENSSL_LIBS=libssl_static:libcrypto_static' >> "$GITHUB_ENV"
+          echo 'OPENSSL_STATIC=1' >> "$GITHUB_ENV"
+
+          # Use the static CRT to match the OpenSSL MT libraries.
+          echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
+
+          # Run other tests while network tests wait for I/O.
+          echo 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
 
       - name: Setup mold linker
-        if: matrix.target.os == 'ubuntu-latest'
-        uses: rui314/setup-mold@725a8794d15fc7563f59595bd9556495c0564878 # v1
+        if: runner.os == 'Linux'
+        uses: rui314/setup-mold@v1
 
-      - name: Install Rust (${{ matrix.version.name }})
-        uses: actions-rust-lang/setup-rust-toolchain@1780873c7b576612439a134613cc4cc74ce5538c # v1.15.2
+      - name: Install Rust (${{ env.TOOLCHAIN }})
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
-          toolchain: ${{ matrix.version.version }}
+          toolchain: ${{ env.TOOLCHAIN }}
 
       - name: Install just, cargo-hack, cargo-nextest, cargo-ci-cache-clean
-        uses: taiki-e/install-action@650c5ca14212efbbf3e580844b04bdccf68dac31 # v2.67.18
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: just,cargo-hack,cargo-nextest,cargo-ci-cache-clean
 
       - name: workaround MSRV issues
-        if: matrix.version.name == 'msrv'
+        if: env.TOOLCHAIN != 'stable'
         run: just downgrade-for-msrv
 
       - name: check minimal
@@ -79,45 +78,67 @@ jobs:
         run: just check-default
 
       - name: tests
-        timeout-minutes: 60
+        timeout-minutes: 30
         run: just test
 
       - name: CI cache clean
         run: cargo-ci-cache-clean
 
-      - name: deny check
-        if: matrix.version.name == 'stable' && matrix.target.os == 'ubuntu-latest'
-        uses: EmbarkStudios/cargo-deny-action@3fd3802e88374d3fe9159b834c7714ec57d6c979 # v2.0.15
+  # Keep required stable checks by name so GitHub reports them as skipped in the queue.
+  macos_stable:
+    name: macOS / stable
+    if: github.event_name != 'merge_group'
+    runs-on: &macos blacksmith-6vcpu-macos-latest
+    env: *stable
+    steps: *build_and_test
 
-  io-uring:
-    name: io-uring tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+  windows_stable:
+    name: Windows / stable
+    if: github.event_name != 'merge_group'
+    runs-on: &windows blacksmith-2vcpu-windows-2025
+    env: *stable
+    steps: *build_and_test
 
-      - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@1780873c7b576612439a134613cc4cc74ce5538c # v1.15.2
-        with:
-          toolchain: nightly
+  linux_msrv:
+    name: Linux / msrv
+    needs: read_msrv
+    runs-on: *linux
+    env: &msrv
+      TOOLCHAIN: ${{ needs.read_msrv.outputs.msrv }}
+    steps: *build_and_test
 
-      - name: tests (io-uring)
-        timeout-minutes: 60
-        run: >
-          sudo bash -c "ulimit -Sl 512 && ulimit -Hl 512 && PATH=$PATH:/usr/share/rust/.cargo/bin && RUSTUP_TOOLCHAIN=stable cargo test --lib --tests -p=actix-files --all-features"
+  macos_msrv:
+    name: macOS / msrv
+    if: github.event_name != 'merge_group'
+    needs: read_msrv
+    runs-on: *macos
+    env: *msrv
+    steps: *build_and_test
+
+  windows_msrv:
+    name: Windows / msrv
+    if: github.event_name != 'merge_group'
+    needs: read_msrv
+    runs-on: *windows
+    env: *msrv
+    steps: *build_and_test
 
   rustdoc:
     name: doc tests
-    runs-on: ubuntu-latest
+    if: github.event_name != 'merge_group'
+    runs-on: *linux
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Install Rust (nightly)
-        uses: actions-rust-lang/setup-rust-toolchain@1780873c7b576612439a134613cc4cc74ce5538c # v1.15.2
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: nightly
 
       - name: Install just
-        uses: taiki-e/install-action@650c5ca14212efbbf3e580844b04bdccf68dac31 # v2.67.18
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
 

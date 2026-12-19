@@ -1,8 +1,9 @@
+use std::cmp;
+
 use bitflags::bitflags;
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf as _, Bytes, BytesMut};
 use bytestring::ByteString;
 use tokio_util::codec::{Decoder, Encoder};
-use tracing::error;
 
 use super::{
     frame::Parser,
@@ -71,6 +72,8 @@ pub enum Item {
 pub struct Codec {
     flags: Flags,
     max_size: usize,
+    /// Payload bytes of a rejected oversized frame still to be skipped.
+    discard: usize,
 }
 
 bitflags! {
@@ -82,12 +85,16 @@ bitflags! {
     }
 }
 
+/// Default maximum frame size (64 KiB).
+pub const DEFAULT_MAX_FRAME_SIZE: usize = 64 * 1024;
+
 impl Codec {
     /// Create new WebSocket frames decoder.
     pub const fn new() -> Codec {
         Codec {
-            max_size: 65_536,
+            max_size: DEFAULT_MAX_FRAME_SIZE,
             flags: Flags::SERVER,
+            discard: 0,
         }
     }
 
@@ -220,83 +227,139 @@ impl Decoder for Codec {
     type Error = ProtocolError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        match Parser::parse(src, self.flags.contains(Flags::SERVER), self.max_size) {
-            Ok(Some((finished, opcode, payload))) => {
-                // continuation is not supported
-                if !finished {
-                    return match opcode {
-                        OpCode::Continue => {
-                            if self.flags.contains(Flags::CONTINUATION) {
-                                Ok(Some(Frame::Continuation(Item::Continue(
-                                    payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                                ))))
-                            } else {
-                                Err(ProtocolError::ContinuationNotStarted)
-                            }
-                        }
-                        OpCode::Binary => {
-                            if !self.flags.contains(Flags::CONTINUATION) {
-                                self.flags.insert(Flags::CONTINUATION);
-                                Ok(Some(Frame::Continuation(Item::FirstBinary(
-                                    payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                                ))))
-                            } else {
-                                Err(ProtocolError::ContinuationStarted)
-                            }
-                        }
-                        OpCode::Text => {
-                            if !self.flags.contains(Flags::CONTINUATION) {
-                                self.flags.insert(Flags::CONTINUATION);
-                                Ok(Some(Frame::Continuation(Item::FirstText(
-                                    payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                                ))))
-                            } else {
-                                Err(ProtocolError::ContinuationStarted)
-                            }
-                        }
-                        _ => {
-                            error!("Unfinished fragment {:?}", opcode);
-                            Err(ProtocolError::ContinuationFragment(opcode))
-                        }
-                    };
-                }
+        if self.discard > 0 {
+            let n = cmp::min(self.discard, src.len());
+            src.advance(n);
+            self.discard -= n;
+            if self.discard > 0 {
+                return Ok(None);
+            }
+        }
 
-                match opcode {
-                    OpCode::Continue => {
-                        if self.flags.contains(Flags::CONTINUATION) {
-                            self.flags.remove(Flags::CONTINUATION);
-                            Ok(Some(Frame::Continuation(Item::Last(
-                                payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                            ))))
-                        } else {
-                            Err(ProtocolError::ContinuationNotStarted)
-                        }
+        let Some((finished, opcode, payload)) = Parser::parse_inner(
+            src,
+            self.flags.contains(Flags::SERVER),
+            self.max_size,
+            Some(&mut self.discard),
+        )?
+        else {
+            return Ok(None);
+        };
+
+        if !finished {
+            return match opcode {
+                // Continuation frames are exposed individually; aggregation is handled downstream.
+                OpCode::Continue => {
+                    if self.flags.contains(Flags::CONTINUATION) {
+                        Ok(Some(Frame::Continuation(Item::Continue(
+                            payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+                        ))))
+                    } else {
+                        Err(ProtocolError::ContinuationNotStarted)
                     }
-                    OpCode::Bad => Err(ProtocolError::BadOpCode),
-                    OpCode::Close => {
-                        if let Some(ref pl) = payload {
-                            let close_reason = Parser::parse_close_payload(pl);
-                            Ok(Some(Frame::Close(close_reason)))
-                        } else {
-                            Ok(Some(Frame::Close(None)))
-                        }
+                }
+                OpCode::Binary => {
+                    if !self.flags.contains(Flags::CONTINUATION) {
+                        self.flags.insert(Flags::CONTINUATION);
+                        Ok(Some(Frame::Continuation(Item::FirstBinary(
+                            payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+                        ))))
+                    } else {
+                        Err(ProtocolError::ContinuationStarted)
                     }
-                    OpCode::Ping => Ok(Some(Frame::Ping(
+                }
+                OpCode::Text => {
+                    if !self.flags.contains(Flags::CONTINUATION) {
+                        self.flags.insert(Flags::CONTINUATION);
+                        Ok(Some(Frame::Continuation(Item::FirstText(
+                            payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+                        ))))
+                    } else {
+                        Err(ProtocolError::ContinuationStarted)
+                    }
+                }
+                _ => {
+                    tracing::error!("Unfinished fragment {opcode:?}");
+                    Err(ProtocolError::ContinuationFragment(opcode))
+                }
+            };
+        }
+
+        match opcode {
+            OpCode::Continue => {
+                if self.flags.contains(Flags::CONTINUATION) {
+                    self.flags.remove(Flags::CONTINUATION);
+                    Ok(Some(Frame::Continuation(Item::Last(
                         payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                    ))),
-                    OpCode::Pong => Ok(Some(Frame::Pong(
-                        payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                    ))),
-                    OpCode::Binary => Ok(Some(Frame::Binary(
-                        payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                    ))),
-                    OpCode::Text => Ok(Some(Frame::Text(
-                        payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
-                    ))),
+                    ))))
+                } else {
+                    Err(ProtocolError::ContinuationNotStarted)
                 }
             }
-            Ok(None) => Ok(None),
-            Err(err) => Err(err),
+            OpCode::Bad => Err(ProtocolError::BadOpCode),
+            OpCode::Close => {
+                if let Some(ref pl) = payload {
+                    let close_reason = Parser::try_parse_close_payload(pl)?;
+                    Ok(Some(Frame::Close(close_reason)))
+                } else {
+                    Ok(Some(Frame::Close(None)))
+                }
+            }
+            OpCode::Ping => Ok(Some(Frame::Ping(
+                payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+            ))),
+            OpCode::Pong => Ok(Some(Frame::Pong(
+                payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+            ))),
+            OpCode::Binary => {
+                if self.flags.contains(Flags::CONTINUATION) {
+                    Err(ProtocolError::ContinuationStarted)
+                } else {
+                    Ok(Some(Frame::Binary(
+                        payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+                    )))
+                }
+            }
+            OpCode::Text => {
+                if self.flags.contains(Flags::CONTINUATION) {
+                    Err(ProtocolError::ContinuationStarted)
+                } else {
+                    Ok(Some(Frame::Text(
+                        payload.map(|pl| pl.freeze()).unwrap_or_else(Bytes::new),
+                    )))
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_frame_rejected_on_header_and_stream_recovers() {
+        let mut codec = Codec::new().max_size(4).client_mode();
+        // header of a binary frame announcing 1000 bytes, then only 10 payload bytes
+        let mut buf = BytesMut::from(&[0x82u8, 126, 0x03, 0xE8][..]);
+        buf.extend_from_slice(&[0u8; 10]);
+        assert!(matches!(
+            codec.decode(&mut buf),
+            Err(ProtocolError::Overflow)
+        ));
+        assert!(buf.is_empty(), "buffered payload must be dropped");
+
+        // rest of the oversized payload arrives in pieces and is skipped, never buffered
+        for _ in 0..9 {
+            buf.extend_from_slice(&[0u8; 110]);
+            assert!(codec.decode(&mut buf).unwrap().is_none());
+            assert!(buf.is_empty());
+        }
+        // all 1000 payload bytes are skipped (10 + 9 * 110); the next frame parses normally
+        buf.extend_from_slice(&[0x82u8, 2, b'o', b'k']);
+        assert_eq!(
+            codec.decode(&mut buf).unwrap(),
+            Some(Frame::Binary("ok".into()))
+        );
     }
 }

@@ -44,7 +44,9 @@ impl FrozenClientRequest {
         &self.head.headers
     }
 
-    /// Send a body.
+    /// Prepares the request with the given body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_body<B>(&self, body: B) -> SendClientRequest
     where
         B: MessageBody + 'static,
@@ -58,7 +60,9 @@ impl FrozenClientRequest {
         )
     }
 
-    /// Send a json body.
+    /// Serializes `value` as the JSON request body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_json<T: Serialize>(&self, value: &T) -> SendClientRequest {
         RequestSender::Rc(Rc::clone(&self.head), None).send_json(
             self.addr,
@@ -69,7 +73,9 @@ impl FrozenClientRequest {
         )
     }
 
-    /// Send an urlencoded body.
+    /// Serializes `value` as URL-encoded form data.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_form<T: Serialize>(&self, value: &T) -> SendClientRequest {
         RequestSender::Rc(Rc::clone(&self.head), None).send_form(
             self.addr,
@@ -80,7 +86,9 @@ impl FrozenClientRequest {
         )
     }
 
-    /// Send a streaming body.
+    /// Prepares the request with a streaming body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_stream<S, E>(&self, stream: S) -> SendClientRequest
     where
         S: Stream<Item = Result<Bytes, E>> + 'static,
@@ -95,7 +103,9 @@ impl FrozenClientRequest {
         )
     }
 
-    /// Send an empty body.
+    /// Prepares the request without a body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send(&self) -> SendClientRequest {
         RequestSender::Rc(Rc::clone(&self.head), None).send(
             self.addr,
@@ -145,7 +155,9 @@ impl FrozenSendBuilder {
         self
     }
 
-    /// Complete request construction and send a body.
+    /// Prepares the request with the given body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_body(self, body: impl MessageBody + 'static) -> SendClientRequest {
         if let Some(err) = self.err {
             return err.into();
@@ -160,7 +172,9 @@ impl FrozenSendBuilder {
         )
     }
 
-    /// Complete request construction and send a json body.
+    /// Serializes `value` as the JSON request body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_json(self, value: impl Serialize) -> SendClientRequest {
         if let Some(err) = self.err {
             return err.into();
@@ -175,7 +189,9 @@ impl FrozenSendBuilder {
         )
     }
 
-    /// Complete request construction and send an urlencoded body.
+    /// Serializes `value` as URL-encoded form data.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_form(self, value: impl Serialize) -> SendClientRequest {
         if let Some(err) = self.err {
             return err.into();
@@ -190,7 +206,9 @@ impl FrozenSendBuilder {
         )
     }
 
-    /// Complete request construction and send a streaming body.
+    /// Prepares the request with a streaming body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_stream<S, E>(self, stream: S) -> SendClientRequest
     where
         S: Stream<Item = Result<Bytes, E>> + 'static,
@@ -209,7 +227,9 @@ impl FrozenSendBuilder {
         )
     }
 
-    /// Complete request construction and send an empty body.
+    /// Prepares the request without a body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send(self) -> SendClientRequest {
         if let Some(err) = self.err {
             return err.into();
