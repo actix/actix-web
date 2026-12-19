@@ -14,10 +14,7 @@ use actix_http::{
     header, Error, HttpService, KeepAlive, Request, Response, StatusCode, Version,
 };
 use actix_http_test::test_server;
-use actix_rt::{
-    net::TcpStream,
-    time::{sleep, timeout},
-};
+use actix_rt::{net::TcpStream, time::sleep};
 use actix_service::fn_service;
 use bytes::Bytes;
 use derive_more::{Display, Error};
@@ -282,7 +279,11 @@ async fn send_pipelined_chunked_requests(last_chunk: &[u8]) -> (Vec<String>, Vec
 
     // Responses must arrive while the client keeps the connection open.
     let mut raw = Vec::new();
-    let _ = timeout(Duration::from_secs(5), conn.read_to_end(&mut raw)).await;
+
+    let _ = conn
+        .read_to_end(&mut raw)
+        .timeout(Duration::from_secs(5))
+        .await;
 
     srv.stop().await;
 
@@ -868,7 +869,9 @@ async fn content_length() {
 
             let mut framed = Framed::new(stream, ClientCodec::default());
 
-            let head = timeout(Duration::from_secs(5), framed.next())
+            let head = framed
+                .next()
+                .timeout(Duration::from_secs(5))
                 .await
                 .expect("timed out waiting for response head")
                 .expect("connection closed before response head")
@@ -1462,7 +1465,7 @@ async fn h2_flow_control_window_sizes() {
     // we should get at least 1MiB assigned.
     send.reserve_capacity(2 * 1024 * 1024);
 
-    let cap = timeout(Duration::from_secs(2), async {
+    let cap = async {
         loop {
             let cap = std::future::poll_fn(|cx| send.poll_capacity(cx))
                 .await
@@ -1473,7 +1476,8 @@ async fn h2_flow_control_window_sizes() {
                 break cap;
             }
         }
-    })
+    }
+    .timeout(Duration::from_secs(2))
     .await
     .expect("Timed out waiting for flow control capacity");
 

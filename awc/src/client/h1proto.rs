@@ -12,11 +12,11 @@ use actix_http::{
     header::{HeaderMap, TryIntoHeaderValue, EXPECT, HOST},
     Payload, RequestHeadType, ResponseHead, StatusCode, Version,
 };
-use actix_rt::time::timeout;
 use actix_utils::future::poll_fn;
 use bytes::{buf::BufMut, Bytes, BytesMut};
 use futures_core::ready;
 use futures_util::SinkExt as _;
+use tokio_util::future::FutureExt as _;
 
 use super::{
     connection::{ConnectionIo, H1Connection},
@@ -118,10 +118,12 @@ where
 
     if expect {
         framed.send((head, length).into()).await?;
+
         // A server can send hints before 100 Continue or omit the 100 altogether.
         // https://www.rfc-editor.org/info/rfc9110#section-10.1.1
         let wait = poll_fn(|cx| poll_response(&mut framed, cx, true));
-        if let Ok(response) = timeout(Duration::from_secs(1), wait).await {
+
+        if let Ok(response) = wait.timeout(Duration::from_secs(1)).await {
             let head = response?;
 
             // If a final response arrives before 100 Continue, skip the request body.

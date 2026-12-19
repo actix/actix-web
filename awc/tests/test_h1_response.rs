@@ -3,10 +3,8 @@ use std::time::Duration;
 use actix_http::StatusCode;
 use actix_rt::net::{TcpListener, TcpStream};
 use awc::Client;
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    time::timeout,
-};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio_util::future::FutureExt as _;
 
 async fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -70,7 +68,9 @@ async fn early_hints_before_and_after_continue() {
             .await
             .unwrap();
 
-        assert!(timeout(Duration::from_millis(50), socket.read_u8())
+        assert!(socket
+            .read_u8()
+            .timeout(Duration::from_millis(50))
             .await
             .is_err());
 
@@ -129,7 +129,8 @@ async fn final_response_before_continue_stops_upload() {
     assert_eq!(res.status(), StatusCode::EXPECTATION_FAILED);
     assert_eq!(res.body().await.unwrap(), "no");
 
-    timeout(Duration::from_secs(2), server)
+    server
+        .timeout(Duration::from_secs(2))
         .await
         .unwrap()
         .unwrap();

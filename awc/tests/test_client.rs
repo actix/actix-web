@@ -235,10 +235,12 @@ async fn response_timeout() {
 #[tokio::test(flavor = "local")]
 async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
     use futures_util::StreamExt as _;
+    use tokio_util::future::FutureExt as _;
 
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|| async {
             let first = stream::iter([Ok::<_, Error>(Bytes::from_static(b"a"))]);
+
             HttpResponse::Ok().streaming(first.chain(stream::pending()))
         }))
     });
@@ -248,9 +250,12 @@ async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
         .finish();
 
     let mut res = client.get(srv.url("/")).send().await.unwrap();
+
     assert_eq!(res.next().await.unwrap().unwrap(), "a");
 
-    let chunk = actix_rt::time::timeout(Duration::from_secs(2), res.next())
+    let chunk = res
+        .next()
+        .timeout(Duration::from_secs(2))
         .await
         .expect("the body idle timeout should wake the reader");
 
@@ -258,6 +263,7 @@ async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
         chunk,
         Some(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
     ));
+
     assert!(res.next().await.is_none());
 }
 

@@ -622,6 +622,7 @@ dependencies = [
  "serde_urlencoded",
  "static_assertions",
  "tokio",
+ "tokio-util",
  "tracing-subscriber",
  "zstd",
 ]
