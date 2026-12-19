@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Treat `Connection: close` in `HttpResponseBuilder::insert_header()` and `append_header()` like `force_close()` for HTTP/1.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.

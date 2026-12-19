@@ -15,7 +15,7 @@ use crate::{
     dev::Extensions,
     error::{Error, JsonPayloadError},
     http::{
-        header::{self, HeaderName, HeaderValue, TryIntoHeaderPair, TryIntoHeaderValue},
+        header::{self, HeaderName, TryIntoHeaderPair, TryIntoHeaderValue},
         ConnectionType, StatusCode,
     },
     BoxError, HttpRequest, HttpResponse, Responder,
@@ -50,8 +50,9 @@ impl HttpResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
-    /// For HTTP/1, inserting a `Connection` header with the `close` option has the same effect as
-    /// calling [`Self::force_close()`]. Replacing or removing the header later does not undo this.
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
     ///
     /// ```
     /// use actix_web::{HttpResponse, http::header};
@@ -65,7 +66,6 @@ impl HttpResponseBuilder {
         if let Some(parts) = self.inner() {
             match header.try_into_pair() {
                 Ok((key, value)) => {
-                    apply_connection_header(parts, &key, &value);
                     parts.headers.insert(key, value);
                 }
                 Err(err) => self.set_error(err.into()),
@@ -77,8 +77,9 @@ impl HttpResponseBuilder {
 
     /// Append a header, keeping any that were set with an equivalent field name.
     ///
-    /// For HTTP/1, appending a `Connection` header with the `close` option has the same effect as
-    /// calling [`Self::force_close()`]. Replacing or removing the header later does not undo this.
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
     ///
     /// ```
     /// use actix_web::{HttpResponse, http::header};
@@ -92,10 +93,7 @@ impl HttpResponseBuilder {
     pub fn append_header(&mut self, header: impl TryIntoHeaderPair) -> &mut Self {
         if let Some(parts) = self.inner() {
             match header.try_into_pair() {
-                Ok((key, value)) => {
-                    apply_connection_header(parts, &key, &value);
-                    parts.headers.append(key, value);
-                }
+                Ok((key, value)) => parts.headers.append(key, value),
                 Err(err) => self.set_error(err.into()),
             };
         }
@@ -188,7 +186,9 @@ impl HttpResponseBuilder {
         self
     }
 
-    /// Force close connection, even if it is marked as keep-alive
+    /// Close the HTTP/1 connection after sending this response, even if keep-alive is enabled.
+    ///
+    /// Setting `Connection: close` in the response headers does not close the connection.
     #[inline]
     pub fn force_close(&mut self) -> &mut Self {
         if let Some(parts) = self.inner() {
@@ -417,17 +417,6 @@ impl HttpResponseBuilder {
     }
 }
 
-fn apply_connection_header(head: &mut ResponseHead, name: &HeaderName, value: &HeaderValue) {
-    if name == header::CONNECTION
-        && value
-            .as_bytes()
-            .split(|&byte| byte == b',')
-            .any(|option| option.trim_ascii().eq_ignore_ascii_case(b"close"))
-    {
-        head.set_connection_type(ConnectionType::Close);
-    }
-}
-
 #[cold]
 fn http_error_into_error(err: HttpError) -> Error {
     err.into()
@@ -465,7 +454,11 @@ impl Responder for HttpResponseBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{body, http::header::CONTENT_TYPE, test::assert_body_eq};
+    use crate::{
+        body,
+        http::header::{HeaderValue, CONTENT_TYPE},
+        test::assert_body_eq,
+    };
 
     #[test]
     fn test_basic_builder() {
@@ -493,28 +486,6 @@ mod tests {
             .force_close()
             .finish();
         assert!(!resp.keep_alive())
-    }
-
-    #[test]
-    fn connection_close_header_forces_close() {
-        let mut resp = HttpResponse::Ok()
-            .insert_header((header::CONNECTION, "close"))
-            .finish();
-
-        assert_eq!(resp.headers().get(header::CONNECTION).unwrap(), "close");
-        resp.headers_mut().remove(header::CONNECTION);
-        assert!(!resp.keep_alive());
-    }
-
-    #[test]
-    fn appended_connection_close_forces_close() {
-        let resp = HttpResponse::Ok()
-            .insert_header((header::CONNECTION, "keep-alive"))
-            .append_header((header::CONNECTION, "other, ClOsE"))
-            .finish();
-
-        assert!(!resp.keep_alive());
-        assert_eq!(resp.headers().get_all(header::CONNECTION).count(), 2);
     }
 
     #[test]

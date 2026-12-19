@@ -25,7 +25,6 @@ use crate::{
     body::{BoxBody, SizedStream},
     config::ServiceConfig,
     h1::{Codec, ExpectHandler, UpgradeHandler},
-    header::CONNECTION,
     service::HttpFlow,
     test::{
         pending_once_write_buf::PendingOnceWriteBuf,
@@ -528,41 +527,6 @@ async fn pipelining_ok_then_ok() {
             String::from_utf8_lossy(res),
             String::from_utf8_lossy(exp)
         );
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn connection_close_header_ends_keep_alive() {
-    let buf = TestSeqBuffer::new("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    let services = HttpFlow::new(
-        fn_service(|_: Request| {
-            ready(Ok::<_, Error>(
-                Response::build(StatusCode::OK)
-                    .insert_header((CONNECTION, "close"))
-                    .finish(),
-            ))
-        }),
-        ExpectHandler,
-        None::<UpgradeHandler>,
-    );
-
-    let h1 = Dispatcher::new(
-        buf.clone(),
-        services,
-        ServiceConfig::default(),
-        None,
-        OnConnectData::default(),
-    );
-    let mut h1 = pin!(h1);
-
-    lazy(|cx| {
-        assert_ready_ok!(h1.as_mut().poll(cx));
-
-        let output = buf.take_write_buf();
-        let response = str::from_utf8(&output).unwrap();
-        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert_eq!(response.matches("connection: close\r\n").count(), 1);
     })
     .await;
 }
