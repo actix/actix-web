@@ -9,13 +9,18 @@ use http::{
 use tracing::{debug, error, trace};
 
 use super::chunked::{ChunkedLimits, ChunkedState};
-use crate::{error::ParseError, header::HeaderMap, ConnectionType, Request, ResponseHead};
+use crate::{
+    config::DEFAULT_H1_MAX_HEADERS, error::ParseError, header::HeaderMap, ConnectionType, Request,
+    ResponseHead,
+};
 
 pub(crate) const MAX_BUFFER_SIZE: usize = 131_072;
-const MAX_HEADERS: usize = 96;
 
 /// Incoming message decoder
-pub(crate) struct MessageDecoder<T: MessageType>(PhantomData<T>);
+pub(crate) struct MessageDecoder<T: MessageType> {
+    max_headers: usize,
+    _phantom: PhantomData<T>,
+}
 
 #[derive(Debug)]
 /// Incoming request type
@@ -27,7 +32,16 @@ pub(crate) enum PayloadType {
 
 impl<T: MessageType> Default for MessageDecoder<T> {
     fn default() -> Self {
-        MessageDecoder(PhantomData)
+        Self::new(DEFAULT_H1_MAX_HEADERS)
+    }
+}
+
+impl<T: MessageType> MessageDecoder<T> {
+    pub(crate) fn new(max_headers: usize) -> Self {
+        Self {
+            max_headers,
+            _phantom: PhantomData,
+        }
     }
 }
 
@@ -36,7 +50,7 @@ impl<T: MessageType> Decoder for MessageDecoder<T> {
     type Error = ParseError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        T::decode(src)
+        T::decode(src, self.max_headers)
     }
 }
 
@@ -70,7 +84,10 @@ pub(crate) trait MessageType: Sized {
 
     fn headers_mut(&mut self) -> &mut HeaderMap;
 
-    fn decode(src: &mut BytesMut) -> Result<Option<(Self, PayloadType)>, ParseError>;
+    fn decode(
+        src: &mut BytesMut,
+        max_headers: usize,
+    ) -> Result<Option<(Self, PayloadType)>, ParseError>;
 
     fn set_headers(
         &mut self,
@@ -261,22 +278,30 @@ impl MessageType for Request {
         &mut self.head_mut().headers
     }
 
-    fn decode(src: &mut BytesMut) -> Result<Option<(Self, PayloadType)>, ParseError> {
-        let mut headers: [HeaderIndex; MAX_HEADERS] = EMPTY_HEADER_INDEX_ARRAY;
+    fn decode(
+        src: &mut BytesMut,
+        max_headers: usize,
+    ) -> Result<Option<(Self, PayloadType)>, ParseError> {
+        // A field needs at least three bytes ("x:\n"). Allow one more for a partial field.
+        let max_headers = max_headers.min(src.len() / 3 + 1);
 
-        let (len, method, uri, ver, h_len) = {
-            // SAFETY:
-            // Create an uninitialized array of `MaybeUninit`. The `assume_init` is safe because the
-            // type we are claiming to have initialized here is a bunch of `MaybeUninit`s, which
-            // do not require initialization.
-            let mut parsed = unsafe {
-                MaybeUninit::<[MaybeUninit<httparse::Header<'_>>; MAX_HEADERS]>::uninit()
-                    .assume_init()
+        let mut stack_headers = EMPTY_HEADER_INDEX_ARRAY;
+        let mut heap_headers;
+
+        let (len, method, uri, ver, headers) = {
+            let mut parsed = [MaybeUninit::uninit(); DEFAULT_H1_MAX_HEADERS];
+            let mut heap_parsed;
+
+            let parsed = if max_headers > DEFAULT_H1_MAX_HEADERS {
+                heap_parsed = vec![MaybeUninit::uninit(); max_headers];
+                &mut heap_parsed[..]
+            } else {
+                &mut parsed[..max_headers]
             };
 
             let mut req = httparse::Request::new(&mut []);
 
-            match req.parse_with_uninit_headers(src, &mut parsed)? {
+            match req.parse_with_uninit_headers(src, parsed)? {
                 httparse::Status::Complete(len) => {
                     let method = Method::from_bytes(req.method.unwrap().as_bytes())
                         .map_err(|_| ParseError::Method)?;
@@ -306,9 +331,18 @@ impl MessageType for Request {
                     } else {
                         Version::HTTP_10
                     };
-                    HeaderIndex::record(src, req.headers, &mut headers);
 
-                    (len, method, uri, version, req.headers.len())
+                    let count = req.headers.len();
+                    let headers = if count > DEFAULT_H1_MAX_HEADERS {
+                        heap_headers = vec![EMPTY_HEADER_INDEX; count];
+                        &mut heap_headers[..]
+                    } else {
+                        &mut stack_headers[..count]
+                    };
+
+                    HeaderIndex::record(src, req.headers, headers);
+
+                    (len, method, uri, version, headers)
                 }
 
                 httparse::Status::Partial => {
@@ -326,7 +360,7 @@ impl MessageType for Request {
         let mut msg = Request::new();
 
         // convert headers
-        let mut length = msg.set_headers(&src.split_to(len).freeze(), &headers[..h_len], ver)?;
+        let mut length = msg.set_headers(&src.split_to(len).freeze(), headers, ver)?;
 
         if let Some(host) = msg.head().headers.get(header::HOST) {
             // Host contains only the host and optional port, never other URI components.
@@ -421,18 +455,14 @@ impl MessageType for ResponseHead {
         &mut self.headers
     }
 
-    fn decode(src: &mut BytesMut) -> Result<Option<(Self, PayloadType)>, ParseError> {
-        let mut headers: [HeaderIndex; MAX_HEADERS] = EMPTY_HEADER_INDEX_ARRAY;
+    fn decode(
+        src: &mut BytesMut,
+        _max_headers: usize,
+    ) -> Result<Option<(Self, PayloadType)>, ParseError> {
+        let mut headers = EMPTY_HEADER_INDEX_ARRAY;
 
         let (len, ver, status, h_len) = {
-            // SAFETY:
-            // Create an uninitialized array of `MaybeUninit`. The `assume_init` is safe because the
-            // type we are claiming to have initialized here is a bunch of `MaybeUninit`s, which
-            // do not require initialization.
-            let mut parsed = unsafe {
-                MaybeUninit::<[MaybeUninit<httparse::Header<'_>>; MAX_HEADERS]>::uninit()
-                    .assume_init()
-            };
+            let mut parsed = [MaybeUninit::uninit(); DEFAULT_H1_MAX_HEADERS];
 
             let mut res = httparse::Response::new(&mut []);
 
@@ -516,8 +546,8 @@ pub(crate) const EMPTY_HEADER_INDEX: HeaderIndex = HeaderIndex {
     value: (0, 0),
 };
 
-pub(crate) const EMPTY_HEADER_INDEX_ARRAY: [HeaderIndex; MAX_HEADERS] =
-    [EMPTY_HEADER_INDEX; MAX_HEADERS];
+pub(crate) const EMPTY_HEADER_INDEX_ARRAY: [HeaderIndex; DEFAULT_H1_MAX_HEADERS] =
+    [EMPTY_HEADER_INDEX; DEFAULT_H1_MAX_HEADERS];
 
 impl HeaderIndex {
     pub(crate) fn record(

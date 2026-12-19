@@ -53,6 +53,9 @@ pub(crate) const DEFAULT_H2_STREAM_WINDOW_SIZE: u32 = 1024 * 1024; // 1MiB
 /// Default HTTP/1 response write buffer size.
 pub(crate) const DEFAULT_H1_WRITE_BUFFER_SIZE: usize = 32_768;
 
+/// Default maximum number of HTTP/1 request header fields.
+pub(crate) const DEFAULT_H1_MAX_HEADERS: usize = 96;
+
 /// A builder for creating a [`ServiceConfig`]
 #[derive(Default, Debug)]
 pub struct ServiceConfigBuilder {
@@ -70,6 +73,7 @@ impl ServiceConfigBuilder {
     /// - secure value of `false`
     /// - [`None`] for the local address setting
     /// - Allow for half closed HTTP/1 connections
+    /// - 96 header fields per HTTP/1 request
     pub fn new() -> Self {
         Self::default()
     }
@@ -120,6 +124,19 @@ impl ServiceConfigBuilder {
     /// server to abort the connection handling as soon as it detects an EOF from the client
     pub fn h1_allow_half_closed(mut self, allow: bool) -> Self {
         self.inner.h1_allow_half_closed = allow;
+        self
+    }
+
+    /// Sets the maximum number of header fields in an HTTP/1 request.
+    ///
+    /// Each field counts toward the limit, including `Host` and each occurrence of a repeated name.
+    /// The server responds with `431 Request Header Fields Too Large` if the request exceeds the limit.
+    ///
+    /// The default is 96 fields. A limit of 0 allows no header fields.
+    ///
+    /// For HTTP/2, use [`Self::h2_max_header_list_size()`] to limit the header list size in bytes.
+    pub fn h1_max_headers(mut self, max: usize) -> Self {
+        self.inner.h1_max_headers = max;
         self
     }
 
@@ -217,6 +234,7 @@ struct Inner {
     tcp_nodelay: Option<bool>,
     date_service: DateService,
     h1_allow_half_closed: bool,
+    h1_max_headers: usize,
     h1_write_buffer_size: usize,
     h2_conn_window_size: u32,
     h2_stream_window_size: u32,
@@ -236,6 +254,7 @@ impl Default for Inner {
             tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
+            h1_max_headers: DEFAULT_H1_MAX_HEADERS,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
@@ -264,6 +283,7 @@ impl ServiceConfig {
             tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
+            h1_max_headers: DEFAULT_H1_MAX_HEADERS,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
@@ -332,6 +352,11 @@ impl ServiceConfig {
     /// server will abort the connection handling as soon as it detects an EOF from the client
     pub fn h1_allow_half_closed(&self) -> bool {
         self.0.h1_allow_half_closed
+    }
+
+    /// Maximum number of header fields in an HTTP/1 request.
+    pub fn h1_max_headers(&self) -> usize {
+        self.0.h1_max_headers
     }
 
     /// HTTP/1 response write buffer size (in bytes).
