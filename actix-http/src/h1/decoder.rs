@@ -474,7 +474,8 @@ impl MessageType for ResponseHead {
         // Remove CL value if 0 now that all headers and HTTP/1.0 special cases are processed.
         // Protects against some request smuggling attacks.
         // See https://github.com/actix/actix-web/issues/2767.
-        if length.is_zero() {
+        let zero_length = length.is_zero();
+        if zero_length {
             length = PayloadLength::None;
         }
 
@@ -491,14 +492,16 @@ impl MessageType for ResponseHead {
         } else if status == StatusCode::SWITCHING_PROTOCOLS {
             // switching protocol or connect
             PayloadType::Stream(PayloadDecoder::eof())
+        } else if zero_length {
+            PayloadType::None
         } else {
-            // for HTTP/1.0 read to eof and close connection
+            // RFC 9112 §6.3: a response with neither Content-Length nor chunked
+            // Transfer-Encoding is delimited by the server closing the connection.
+            // The client codec closes the connection when it reads such a body.
             if msg.version == Version::HTTP_10 {
                 msg.set_connection_type(ConnectionType::Close);
-                PayloadType::Payload(PayloadDecoder::eof())
-            } else {
-                PayloadType::None
             }
+            PayloadType::Payload(PayloadDecoder::eof())
         };
 
         Ok(Some((msg, decoder)))
@@ -574,6 +577,11 @@ impl PayloadDecoder {
     /// Creates an decoder that yields chunks until the stream returns EOF.
     pub fn eof() -> PayloadDecoder {
         PayloadDecoder { kind: Kind::Eof }
+    }
+
+    /// Whether this body ends only when the connection closes.
+    pub(crate) fn is_close_delimited(&self) -> bool {
+        matches!(self.kind, Kind::Eof)
     }
 
     /// Whether a closed connection still owes this decoder body bytes.
@@ -1292,6 +1300,36 @@ mod tests {
 
         let chunk = pl.decode(&mut buf).unwrap().unwrap();
         assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"test data")));
+    }
+
+    #[test]
+    fn test_response_http11_without_length_reads_until_eof() {
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntest data");
+
+        let mut reader = MessageDecoder::<ResponseHead>::default();
+        let (_msg, pl) = reader.decode(&mut buf).unwrap().unwrap();
+        let mut pl = match pl {
+            PayloadType::Payload(pl) => pl,
+            other => panic!("expected close-delimited response payload, got {other:?}"),
+        };
+
+        let chunk = pl.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"test data")));
+    }
+
+    #[test]
+    fn test_response_zero_content_length_has_no_payload() {
+        for version in ["HTTP/1.0", "HTTP/1.1"] {
+            let next = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            let mut buf = BytesMut::from(
+                format!("{version} 200 OK\r\nContent-Length: 0\r\n\r\n{next}").as_str(),
+            );
+
+            let mut reader = MessageDecoder::<ResponseHead>::default();
+            let (_msg, pl) = reader.decode(&mut buf).unwrap().unwrap();
+            assert!(matches!(pl, PayloadType::None), "{version}: got {pl:?}");
+            assert_eq!(&buf[..], next.as_bytes());
+        }
     }
 
     #[test]

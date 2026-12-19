@@ -147,7 +147,13 @@ impl Decoder for ClientCodec {
             if !self.inner.flags.contains(Flags::HEAD) {
                 match payload {
                     PayloadType::None => self.inner.payload = None,
-                    PayloadType::Payload(pl) => self.inner.payload = Some(pl),
+                    PayloadType::Payload(pl) => {
+                        // a body that ends at connection close leaves nothing to reuse
+                        if pl.is_close_delimited() {
+                            self.inner.conn_type = ConnectionType::Close;
+                        }
+                        self.inner.payload = Some(pl);
+                    }
                     PayloadType::Stream(pl) => {
                         self.inner.payload = Some(pl);
                         self.inner.flags.insert(Flags::STREAM);
@@ -308,11 +314,58 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn response_head_eof_after_blank_line_is_complete() {
         let mut codec = ClientCodec::default();
-        let mut buf = BytesMut::from("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n\r\n");
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\nContent-Length: 0\r\n\r\n",
+        );
 
         let head = codec.decode_eof(&mut buf).unwrap().unwrap();
         assert_eq!(head.status, http::StatusCode::MOVED_PERMANENTLY);
         assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http11_response_without_length_reads_until_close() {
+        let mut codec = ClientCodec::default();
+        let mut dst = BytesMut::new();
+        codec
+            .encode(
+                Message::Item((
+                    RequestHeadType::Owned(crate::RequestHead::default()),
+                    BodySize::None,
+                )),
+                &mut dst,
+            )
+            .unwrap();
+        assert!(codec.keep_alive());
+
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\nhello");
+        codec.decode(&mut buf).unwrap().unwrap();
+        let mut codec = codec.into_payload_codec();
+        assert!(!codec.keep_alive());
+
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"hello");
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn head_response_without_length_keeps_connection() {
+        let mut codec = ClientCodec::default();
+        let mut head = crate::RequestHead::default();
+        head.method = Method::HEAD;
+        let mut dst = BytesMut::new();
+        codec
+            .encode(
+                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
+                &mut dst,
+            )
+            .unwrap();
+        assert!(codec.keep_alive());
+
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert!(codec.keep_alive());
     }
 
     #[tokio::test(flavor = "local")]

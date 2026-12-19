@@ -4,6 +4,7 @@
 
 - Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
 - Fix HTTP/1 connections closing after an empty response while a pipelined request is queued, which left the queued request unanswered.
+- Read an HTTP/1.1 response with neither `Content-Length` nor chunked `Transfer-Encoding` until the connection closes instead of as an empty body, and keep a `Content-Length: 0` HTTP/1.0 response empty.
 
 ## 3.23.3
 
