@@ -185,11 +185,13 @@ pin_project! {
 
         pub(super) io: Option<T>,
         read_buf: BytesMut,
+        // The peer can close its write half while buffered requests still await dispatch.
+        read_eof: bool,
 
         // Encoded response heads and buffered body chunks, in wire order.
         //
         // Includes small fixed-length chunks and chunks from chunked or close-delimited bodies.
-        // Encoding a chunk can grow this buffer beyond `h1_write_buffer_size`.
+        // Encoding one head or chunk can grow this buffer beyond `h1_write_buffer_size`.
         // These bytes are written before any pending bytes in `write_body`.
         write_buf: BytesMut,
 
@@ -347,6 +349,7 @@ where
 
                     io: Some(io),
                     read_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
+                    read_eof: false,
                     write_buf: BytesMut::with_capacity(HW_BUFFER_SIZE),
                     write_body: None,
                     h1_write_buffer_size: config.h1_write_buffer_size(),
@@ -706,6 +709,14 @@ where
                     return Ok(PollResponse::DoNothing);
                 }
 
+                // Empty responses skip the payload loop and its write buffer check.
+                StateProj::None
+                    if !this.messages.is_empty()
+                        && this.write_buf.len() >= *this.h1_write_buffer_size =>
+                {
+                    return Ok(PollResponse::DrainWriteBuf);
+                }
+
                 // no future is in InnerDispatcher state; pop next message
                 StateProj::None => match this.messages.pop_front() {
                     // handle request message
@@ -765,7 +776,7 @@ where
                         Poll::Pending => {
                             // no new message is decoded and no new payload is fed
                             // nothing to do except waiting for new incoming data from client
-                            if !self.as_mut().poll_request(cx)? {
+                            if !matches!(self.as_mut().poll_request(cx)?, Poll::Ready(true)) {
                                 return Ok(PollResponse::DoNothing);
                             }
                             // else loop
@@ -1076,12 +1087,15 @@ where
         }
     }
 
-    /// Process one incoming request.
+    /// Process buffered requests. Pause if a response fills the write buffer and writes block.
     ///
     /// Returns true if any meaningful work was done.
-    fn poll_request(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Result<bool, DispatchError> {
+    fn poll_request(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Result<Poll<bool>, DispatchError> {
         if self.flags.contains(Flags::DRAINING) && self.state.is_none() {
-            return Ok(false);
+            return Ok(Poll::Ready(false));
         }
 
         let pipeline_queue_full = self.messages.len() >= MAX_PIPELINED_MESSAGES;
@@ -1089,7 +1103,7 @@ where
 
         // limit amount of non-processed requests
         if pipeline_queue_full || can_not_read {
-            return Ok(false);
+            return Ok(Poll::Ready(false));
         }
 
         let mut this = self.as_mut().project();
@@ -1098,6 +1112,19 @@ where
 
         // decode from read buf as many full requests as possible
         loop {
+            // An eager service can finish an empty response before we decode the next request.
+            // Leave subsequent requests in the read buffer while the writer is blocked.
+            if this.state.is_none()
+                && this.write_buf.len() >= *this.h1_write_buffer_size
+                && !this.read_buf.is_empty()
+            {
+                if self.as_mut().poll_flush(cx)?.is_pending() {
+                    return Ok(Poll::Pending);
+                }
+
+                this = self.as_mut().project();
+            }
+
             match this.codec.decode(this.read_buf) {
                 Ok(Some(msg)) => {
                     updated = true;
@@ -1139,7 +1166,7 @@ where
                             }
 
                             // handle request early when no future in InnerDispatcher state.
-                            if this.state.is_none() {
+                            if this.state.is_none() && this.messages.is_empty() {
                                 self.as_mut().handle_request(req, cx)?;
                                 this = self.as_mut().project();
                             } else {
@@ -1197,7 +1224,7 @@ where
             }
         }
 
-        Ok(updated)
+        Ok(Poll::Ready(updated))
     }
 
     #[cold]
@@ -1554,8 +1581,19 @@ where
                             .map_err(DispatchError::from)
                     }
                 } else {
-                    // read from I/O stream and fill read buffer
-                    let should_disconnect = inner.as_mut().read_available(cx)?;
+                    // Resume a blocked pipeline before reading more requests.
+                    if inner.state.is_none() && inner.write_buf.len() >= inner.h1_write_buffer_size
+                    {
+                        ready!(inner.as_mut().poll_flush(cx))?;
+                    }
+
+                    if inner.state.is_none() && inner.messages.len() >= MAX_PIPELINED_MESSAGES {
+                        // poll_request cannot decode more input yet. Retry the read after
+                        // poll_response takes the next request off the queue.
+                        cx.waker().wake_by_ref();
+                    } else if !inner.read_eof && inner.as_mut().read_available(cx)? {
+                        *inner.as_mut().project().read_eof = true;
+                    }
 
                     // after reading something from stream, clear keep-alive timer
                     if !inner.read_buf.is_empty() && inner.flags.contains(Flags::KEEP_ALIVE) {
@@ -1576,9 +1614,9 @@ where
                         }
                     }
 
-                    inner.as_mut().poll_request(cx)?;
+                    ready!(inner.as_mut().poll_request(cx)?);
 
-                    if should_disconnect {
+                    if inner.read_eof {
                         // I/O stream should to be closed
                         let inner = inner.as_mut().project();
                         inner.flags.insert(Flags::READ_DISCONNECT);
@@ -1648,25 +1686,22 @@ where
                     }
 
                     let inner_p = inner.as_mut().project();
-                    let state_is_none = inner_p.state.is_none();
+                    let idle = inner_p.state.is_none() && inner_p.messages.is_empty();
 
                     // If the read-half is closed, we start the shutdown procedure if either is
                     // true:
                     //
-                    // - state is [`State::None`], which means that we're done with request
-                    //   processing, so if the client closed its writer-side it means that it won't
-                    //   send more requests.
+                    // - all active and queued requests have been processed
                     // - The user requested to not allow half-closures
                     if inner_p.flags.contains(Flags::READ_DISCONNECT)
-                        && (!inner_p.config.h1_allow_half_closed() || state_is_none)
+                        && (!inner_p.config.h1_allow_half_closed() || idle)
                     {
                         trace!("read half closed; start shutdown");
                         inner_p.flags.insert(Flags::SHUTDOWN);
                     }
 
                     // keep-alive and stream errors
-                    if state_is_none && inner_p.write_buf.is_empty() && inner_p.write_body.is_none()
-                    {
+                    if idle && inner_p.write_buf.is_empty() && inner_p.write_body.is_none() {
                         if let Some(err) = inner_p.error.take() {
                             error!("stream error: {}", &err);
                             return Poll::Ready(Err(err));

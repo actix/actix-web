@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Apply the HTTP/1 write buffer watermark to pipelined responses without a body.
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
 
 ## 3.23.2
