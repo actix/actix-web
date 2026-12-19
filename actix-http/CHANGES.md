@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
+
 ## 3.23.3
 
 - Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.

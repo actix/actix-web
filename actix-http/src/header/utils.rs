@@ -260,9 +260,9 @@ impl<T: fmt::Display> fmt::Display for DisplayCommaDelimited<'_, T> {
     }
 }
 
-/// Percent encode a sequence of bytes with a character set defined in [RFC 5987 §3.2].
+/// Percent-encodes an extended header parameter value, leaving only `attr-char` bytes unescaped.
 ///
-/// [RFC 5987 §3.2]: https://www.rfc-editor.org/info/rfc5987/#section-3.2
+/// See [RFC 8187 §3.2.1](https://www.rfc-editor.org/info/rfc8187#section-3.2.1).
 #[inline]
 pub fn http_percent_encode(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     let encoded = percent_encoding::percent_encode(bytes, HTTP_VALUE);
