@@ -95,9 +95,12 @@ mod tests {
         web::{self, Bytes},
         App, HttpResponse, Responder,
     };
+    use static_assertions::assert_impl_all;
 
     use super::*;
     use crate::named::File;
+
+    assert_impl_all!(Directory: Send, Sync, UnwindSafe, RefUnwindSafe, Unpin);
 
     #[tokio::test(flavor = "local")]
     async fn test_file_extension_to_mime() {
@@ -1960,9 +1963,6 @@ mod tests {
 
     #[test]
     fn directory_public_api() {
-        fn assert_traits<T: Send + Sync + UnwindSafe + RefUnwindSafe + Unpin>() {}
-        assert_traits::<Directory>();
-
         let dir = Directory {
             base: "root".into(),
             path: "root/sub".into(),

@@ -40,6 +40,7 @@ dependencies = [
  "mime_guess",
  "percent-encoding",
  "pin-project-lite",
+ "static_assertions",
  "tempfile",
  "tokio",
  "tracing",
