@@ -669,6 +669,10 @@ async fn buffered_upload_ignored_by_handler_should_not_shutdown_immediately() {
     .await;
 }
 
+/// Creates a dispatcher that responds before the client finishes sending the request body.
+///
+/// The first poll sends the response and enters linger. The next poll starts the disconnect timer
+/// using the cached clock, which lets tests control whether the deadline has already passed.
 fn lingering_dispatcher() -> (
     TestSeqBuffer,
     impl Future<Output = Result<(), DispatchError>>,
