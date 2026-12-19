@@ -1149,13 +1149,11 @@ where
                                 }
                             }
 
-                            // Suppose request B is queued while we handle A. If encoding the
-                            // response to A fills the write buffer, poll_response can pause
-                            // in State::NoActiveRequest before it takes B from the queue.
+                            // If no request is active and the queue is empty, we can handle
+                            // this request immediately without adding it to the queue.
                             //
-                            // When the write resumes, poll_request can decode C before
-                            // poll_response runs again. Queue C behind B so that we send
-                            // their responses in the order the client sent the requests.
+                            // A blocked write can leave earlier requests in the queue after
+                            // the active request finishes. We must handle those requests first.
                             if this.state.has_no_active_request() && this.messages.is_empty() {
                                 self.as_mut().handle_request(req, cx)?;
 
