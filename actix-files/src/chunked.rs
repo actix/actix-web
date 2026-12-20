@@ -36,7 +36,7 @@ pin_project! {
     #[project = ChunkedReadFileStateProj]
     #[project_replace = ChunkedReadFileStateProjReplace]
     enum ChunkedReadFileState<Fut> {
-        File { file: Option<File>, },
+        File { file: File },
         Future { #[pin] fut: Fut },
         Done,
     }
@@ -57,7 +57,7 @@ pub(crate) fn new_chunked_read(
     ChunkedReadFile {
         size,
         offset,
-        state: ChunkedReadFileState::File { file: Some(file) },
+        state: ChunkedReadFileState::File { file },
         counter: 0,
         callback: chunked_read_file_callback,
         read_mode: if size < read_mode_threshold {
@@ -116,33 +116,36 @@ where
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.as_mut().project();
         match this.state.as_mut().project() {
-            ChunkedReadFileStateProj::File { file } => {
+            ChunkedReadFileStateProj::File { .. } => {
+                // Use Done to move the file out. At EOF, leave the state as Done.
+                let ChunkedReadFileStateProjReplace::File { file } = this
+                    .state
+                    .as_mut()
+                    .project_replace(ChunkedReadFileState::Done)
+                else {
+                    unreachable!()
+                };
+
                 let size = *this.size;
                 let offset = *this.offset;
                 let counter = *this.counter;
 
                 if size == counter {
-                    this.state.project_replace(ChunkedReadFileState::Done);
-                    Poll::Ready(None)
-                } else {
-                    let max_bytes = cmp::min(size.saturating_sub(counter), 65_536) as usize;
-
-                    let file = file
-                        .take()
-                        .expect("ChunkedReadFile polled after completion");
-
-                    let fut = (this.callback)(file, offset, max_bytes, *this.read_mode);
-
-                    this.state
-                        .project_replace(ChunkedReadFileState::Future { fut });
-
-                    self.poll_next(cx)
+                    return Poll::Ready(None);
                 }
+
+                let max_bytes = cmp::min(size.saturating_sub(counter), 65_536) as usize;
+                let fut = (this.callback)(file, offset, max_bytes, *this.read_mode);
+
+                this.state
+                    .project_replace(ChunkedReadFileState::Future { fut });
+
+                self.poll_next(cx)
             }
             ChunkedReadFileStateProj::Future { fut } => match ready!(fut.poll(cx)) {
                 Ok((file, bytes)) => {
                     this.state
-                        .project_replace(ChunkedReadFileState::File { file: Some(file) });
+                        .project_replace(ChunkedReadFileState::File { file });
 
                     *this.offset += bytes.len() as u64;
                     *this.counter += bytes.len() as u64;
