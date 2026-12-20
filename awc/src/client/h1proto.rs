@@ -1,19 +1,19 @@
 use std::{
     io::Write,
-    pin::{pin, Pin},
+    pin::Pin,
     task::{Context, Poll},
     time::Duration,
 };
 
 use actix_codec::Framed;
 use actix_http::{
-    body::{BodySize, MessageBody},
+    body::{BodySize, BoxBody, MessageBody},
     h1,
     header::{HeaderMap, TryIntoHeaderValue, EXPECT, HOST},
     Payload, RequestHeadType, ResponseHead, StatusCode, Version,
 };
 use actix_utils::future::poll_fn;
-use bytes::{buf::BufMut, Bytes, BytesMut};
+use bytes::{buf::BufMut, BytesMut};
 use futures_core::ready;
 use futures_util::SinkExt as _;
 use tokio_util::future::FutureExt as _;
@@ -31,35 +31,21 @@ pub(crate) async fn send_request<Io, B>(
 ) -> Result<(ResponseHead, Payload), SendRequestError>
 where
     Io: ConnectionIo,
-    B: MessageBody,
+    B: MessageBody + 'static,
     B::Error: Into<BoxError>,
 {
-    let mut body = pin!(body);
-
-    let orig_length = body.size();
-    let mut length = orig_length;
+    let mut body = body.boxed();
+    let mut length = body.size();
     let mut first_chunk = None;
 
     // This avoids sending `Transfer-Encoding: chunked` for requests with an empty body stream.
     // https://github.com/actix/actix-web/issues/2320
-    if matches!(orig_length, BodySize::Stream) {
-        enum Peek<E> {
-            Pending,
-            Item(Result<Bytes, E>),
-            Eof,
-        }
-
-        match poll_fn(|cx| match body.as_mut().poll_next(cx) {
-            Poll::Pending => Poll::Ready(Peek::Pending),
-            Poll::Ready(Some(res)) => Poll::Ready(Peek::Item(res)),
-            Poll::Ready(None) => Poll::Ready(Peek::Eof),
-        })
-        .await
-        {
-            Peek::Pending => {}
-            Peek::Eof => length = BodySize::Sized(0),
-            Peek::Item(Ok(chunk)) => first_chunk = Some(chunk),
-            Peek::Item(Err(err)) => return Err(SendRequestError::Body(err.into())),
+    if matches!(length, BodySize::Stream) {
+        match poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_next(cx))).await {
+            Poll::Pending => {}
+            Poll::Ready(None) => length = BodySize::Sized(0),
+            Poll::Ready(Some(Ok(chunk))) => first_chunk = Some(chunk),
+            Poll::Ready(Some(Err(err))) => return Err(SendRequestError::Body(err)),
         }
     }
 
@@ -135,9 +121,15 @@ where
         framed.feed((head, length).into()).await?;
     }
 
-    send_body(body.as_mut(), Pin::new(&mut framed), first_chunk).await?;
+    if let Some(chunk) = first_chunk {
+        Pin::new(&mut framed).write(h1::Message::Chunk(Some(chunk)))?;
+    }
+
+    let mut upload = Upload::Sending(body);
+    poll_fn(|cx| upload.poll(&mut framed, cx)).await?;
+
     let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
-    Ok(response_payload(framed, head, Upload::Complete))
+    Ok(response_payload(framed, head, upload))
 }
 
 fn poll_response<Io: ConnectionIo>(
@@ -157,6 +149,7 @@ fn poll_response<Io: ConnectionIo>(
             return Poll::Ready(Ok(head));
         }
     }
+
     cx.waker().wake_by_ref();
     Poll::Pending
 }
@@ -175,59 +168,58 @@ where
     Ok((head, framed))
 }
 
-/// send request body to the peer
-pub(crate) async fn send_body<Io, B>(
-    mut body: Pin<&mut B>,
-    mut framed: Pin<&mut Framed<Io, h1::ClientCodec>>,
-    first_chunk: Option<Bytes>,
-) -> Result<(), SendRequestError>
-where
-    Io: ConnectionIo,
-    B: MessageBody,
-    B::Error: Into<BoxError>,
-{
-    if let Some(chunk) = first_chunk {
-        framed.as_mut().write(h1::Message::Chunk(Some(chunk)))?;
-    }
+enum Upload {
+    Sending(BoxBody),
+    Flushing,
+    Complete,
+    Stopped,
+}
 
-    let mut eof = false;
-    while !eof {
-        while !eof && !framed.as_ref().is_write_buf_full() {
-            match poll_fn(|cx| body.as_mut().poll_next(cx)).await {
-                Some(Ok(chunk)) => {
+impl Upload {
+    fn poll<Io: ConnectionIo>(
+        &mut self,
+        framed: &mut Framed<Io, h1::ClientCodec>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), SendRequestError>> {
+        if matches!(self, Self::Complete | Self::Stopped) {
+            return Poll::Ready(Ok(()));
+        }
+
+        let mut framed = Pin::new(framed);
+        while let Self::Sending(body) = self {
+            if framed.is_write_buf_full() {
+                break;
+            }
+
+            match Pin::new(body).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
                     framed.as_mut().write(h1::Message::Chunk(Some(chunk)))?;
                 }
-                Some(Err(err)) => return Err(SendRequestError::Body(err.into())),
-                None => {
-                    eof = true;
+                Poll::Ready(Some(Err(err))) => {
+                    return Poll::Ready(Err(SendRequestError::Body(err)))
+                }
+                Poll::Ready(None) => {
                     framed.as_mut().write(h1::Message::Chunk(None))?;
+                    *self = Self::Flushing;
+                }
+                Poll::Pending => {
+                    // Flush buffered data while the producer waits for its next chunk.
+                    ready!(framed.flush(cx))?;
+                    return Poll::Pending;
                 }
             }
         }
 
-        if !framed.as_ref().is_write_buf_empty() {
-            poll_fn(|cx| match framed.as_mut().flush(cx) {
-                Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
-                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-                Poll::Pending => {
-                    if !framed.as_ref().is_write_buf_full() {
-                        Poll::Ready(Ok(()))
-                    } else {
-                        Poll::Pending
-                    }
-                }
-            })
-            .await?;
+        ready!(framed.flush(cx))?;
+        if matches!(self, Self::Flushing) {
+            *self = Self::Complete;
+            return Poll::Ready(Ok(()));
         }
+
+        // Yield after flushing a full buffer so other tasks can run.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
-
-    framed.get_mut().flush().await?;
-    Ok(())
-}
-
-enum Upload {
-    Complete,
-    Stopped,
 }
 
 fn response_payload<Io: ConnectionIo>(
