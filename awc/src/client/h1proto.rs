@@ -5,6 +5,7 @@
 //! into the response stream. Only polling that stream advances the upload from then on.
 
 use std::{
+    future::poll_fn,
     io::Write,
     pin::Pin,
     task::{Context, Poll},
@@ -18,10 +19,9 @@ use actix_http::{
     header::{HeaderMap, TryIntoHeaderValue, EXPECT, HOST},
     Payload, RequestHeadType, ResponseHead, StatusCode, Version,
 };
-use actix_utils::future::poll_fn;
 use bytes::{buf::BufMut, BytesMut};
 use futures_core::ready;
-use futures_util::SinkExt as _;
+use futures_util::{stream, SinkExt as _};
 use tokio_util::future::FutureExt as _;
 
 use super::{
@@ -36,8 +36,8 @@ use crate::BoxError;
 /// `100 Continue` ends the wait early. A final response during the wait cancels the upload.
 ///
 /// During the upload, the client calls [`poll_response()`] before each call to [`Upload::poll()`].
-/// If the upload fails, the client checks once more for a response that arrived during the write.
-/// This lets the caller see a rejection even if the server closed the connection after sending it.
+/// If a write fails after part of the response head arrives, the client allows up to one second
+/// for the rest of the head. If the client cannot read a final response, it returns the write error.
 pub(crate) async fn send_request<Io, B>(
     io: H1Connection<Io>,
     mut head: RequestHeadType,
@@ -140,27 +140,47 @@ where
     }
 
     let mut upload = Upload::Sending(body);
+
     let head = poll_fn(|cx| {
         if let Poll::Ready(head) = poll_response(&mut framed, cx, false) {
             return Poll::Ready(head);
         }
 
         if let Poll::Ready(Err(err)) = upload.poll(&mut framed, cx) {
-            // A response can arrive between the read and a failed write.
             upload = Upload::Stopped;
-            if let Poll::Ready(Ok(head)) = poll_response(&mut framed, cx, false) {
-                return Poll::Ready(Ok(head));
-            }
+
             return Poll::Ready(Err(err));
         }
 
         Poll::Pending
     })
-    .await?;
+    .await;
 
-    // A persistent server can still be consuming the upload while producing its response.
+    let head = match head {
+        // A response can arrive between the read and a failed write.
+        Err(err) if matches!(upload, Upload::Stopped) => {
+            let write_failed = matches!(err, SendRequestError::Send(_));
+
+            let wait = poll_fn(|cx| match poll_response(&mut framed, cx, false) {
+                Poll::Ready(Ok(head)) => Poll::Ready(Some(head)),
+                Poll::Pending if write_failed && !framed.is_read_buf_empty() => Poll::Pending,
+                _ => Poll::Ready(None),
+            });
+
+            match wait.timeout(Duration::from_secs(1)).await {
+                Ok(Some(head)) => head,
+                _ => return Err(err),
+            }
+        }
+        head => head?,
+    };
+
+    // A server can still need the request body even if it will close after the response.
     // https://www.rfc-editor.org/info/rfc9110#section-7.5
-    if !head.keep_alive() {
+    // https://www.rfc-editor.org/info/rfc9112#section-9.5
+    let rejected = head.status.is_client_error() || head.status.is_server_error();
+
+    if head.status == StatusCode::SWITCHING_PROTOCOLS || (rejected && !head.keep_alive()) {
         upload = Upload::Stopped;
     }
 
@@ -250,6 +270,7 @@ impl Upload {
         }
 
         let mut framed = Pin::new(framed);
+
         while let Self::Sending(body) = self {
             if framed.is_write_buf_full() {
                 break;
@@ -275,6 +296,7 @@ impl Upload {
         }
 
         ready!(framed.flush(cx))?;
+
         if matches!(self, Self::Flushing) {
             *self = Self::Complete;
             return Poll::Ready(Ok(()));
@@ -299,14 +321,19 @@ fn response_payload<Io: ConnectionIo>(
     head: ResponseHead,
     mut upload: Upload,
 ) -> (ResponseHead, Payload) {
+    let keep_alive = head.keep_alive() && framed.codec_ref().keep_alive();
+
     if matches!(framed.codec_ref().message_type(), h1::MessageType::None) {
-        let keep_alive = matches!(upload, Upload::Complete) && framed.codec_ref().keep_alive();
-        framed.io_mut().on_release(keep_alive);
+        framed
+            .io_mut()
+            .on_release(keep_alive && matches!(upload, Upload::Complete));
+
         return (head, Payload::None);
     }
 
     let mut framed = Some(framed.into_map_codec(h1::ClientCodec::into_payload_codec));
-    let payload = futures_util::stream::poll_fn(move |cx| {
+
+    let payload = stream::poll_fn(move |cx| {
         let Some(io) = framed.as_mut() else {
             return Poll::Ready(None);
         };
@@ -314,9 +341,10 @@ fn response_payload<Io: ConnectionIo>(
         let item = match Pin::new(&mut *io).next_item(cx) {
             Poll::Ready(Some(Ok(Some(bytes)))) => Poll::Ready(Some(Ok(bytes))),
             Poll::Ready(Some(Ok(None))) => {
-                let keep_alive = matches!(upload, Upload::Complete) && io.codec_ref().keep_alive();
-                io.io_mut().on_release(keep_alive);
+                io.io_mut()
+                    .on_release(keep_alive && matches!(upload, Upload::Complete));
                 framed = None;
+
                 return Poll::Ready(None);
             }
             Poll::Ready(None) => return Poll::Ready(None),
@@ -346,4 +374,117 @@ fn response_payload<Io: ConnectionIo>(
             payload: Box::pin(payload),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, future::ready, io::ErrorKind, rc::Rc, task::Poll, time::Duration};
+
+    use actix_http::{Method, Payload, Protocol, RequestHead, ResponseHead, StatusCode, Uri};
+    use actix_service::{fn_service, Service as _};
+    use futures_core::future::LocalBoxFuture;
+    use futures_util::{poll, FutureExt as _, StreamExt as _};
+    use tokio::io::{duplex, join, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+    use tokio_util::future::FutureExt as _;
+
+    use super::{send_request, SendRequestError};
+    use crate::client::{connection::ConnectionType, pool::ConnectionPool, Connect};
+
+    type SendFuture = LocalBoxFuture<'static, Result<(ResponseHead, Payload), SendRequestError>>;
+
+    /// Starts an upload and breaks the next write without closing the response stream.
+    async fn interrupted_upload() -> (SendFuture, DuplexStream) {
+        // Close the request side independently of the response side.
+        let (writer, mut request) = duplex(512);
+        let (reader, response) = duplex(512);
+        let io = Rc::new(Cell::new(Some(join(reader, writer))));
+
+        let connector = fn_service(move |_| ready(Ok((io.take().unwrap(), Protocol::Http1))));
+        let pool = ConnectionPool::new(connector, Default::default());
+
+        let mut head = RequestHead::default();
+        head.method = Method::POST;
+        head.uri = Uri::from_static("http://localhost/");
+
+        let conn = pool
+            .call(Connect {
+                uri: head.uri.clone(),
+                addr: None,
+            })
+            .await
+            .unwrap();
+
+        let ConnectionType::H1(conn) = conn else {
+            unreachable!()
+        };
+
+        // Fill the request buffer so that the next poll must write more body bytes.
+        let mut send = send_request(conn, head.into(), vec![b'x'; 1024]).boxed_local();
+
+        assert!(poll!(&mut send).is_pending());
+
+        let mut buf = [0; 512];
+        let read = request.read_exact(&mut buf);
+        read.now_or_never().unwrap().unwrap();
+
+        assert!(buf.ends_with(b"x"));
+
+        drop(request);
+
+        (send, response)
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn partial_response_survives_upload_write_error() {
+        let (mut send, mut response) = interrupted_upload().await;
+
+        response
+            .write_all(b"HTTP/1.1 413 Content Too Large\r\n")
+            .await
+            .unwrap();
+
+        // The write fails while the client still needs the rest of the response head.
+        if let Poll::Ready(result) = poll!(&mut send) {
+            panic!(
+                "request finished before the response head: {:?}",
+                result.map(|(head, _)| head.status)
+            );
+        }
+
+        response
+            .write_all(b"Content-Length: 2\r\n\r\nno")
+            .await
+            .unwrap();
+
+        let (head, mut payload) = send.await.unwrap();
+
+        assert_eq!(head.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(payload.next().await.unwrap().unwrap(), "no");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn upload_write_error_without_response_is_immediate() {
+        let (mut send, _response) = interrupted_upload().await;
+
+        assert!(matches!(
+            poll!(&mut send),
+            Poll::Ready(Err(SendRequestError::Send(err))) if err.kind() == ErrorKind::BrokenPipe
+        ));
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn stalled_response_preserves_upload_write_error() {
+        let (mut send, mut response) = interrupted_upload().await;
+
+        response.write_all(b"HTTP/1.1 413").await.unwrap();
+
+        assert!(poll!(&mut send).is_pending());
+
+        let result = send.timeout(Duration::from_secs(2)).await.unwrap();
+
+        assert!(matches!(
+            result,
+            Err(SendRequestError::Send(err)) if err.kind() == ErrorKind::BrokenPipe
+        ));
+    }
 }

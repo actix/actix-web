@@ -131,10 +131,6 @@ where
         }
     }
 
-    /// Converts the inner body to a [`BoxBody`] without boxing the [`AnyBody`] wrapper.
-    ///
-    /// Delegating to [`MessageBody::boxed()`] keeps byte bodies inline and lets an existing
-    /// [`BoxBody`] pass through without a second allocation.
     fn boxed(self) -> BoxBody
     where
         Self: 'static,
