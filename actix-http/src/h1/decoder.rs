@@ -471,10 +471,19 @@ impl MessageType for ResponseHead {
         // convert headers
         let mut length = msg.set_headers(&src.split_to(len).freeze(), &headers[..h_len], ver)?;
 
+        // RFC 9112 §9.3: an HTTP/1.0 connection persists only if the server opts in.
+        if ver == Version::HTTP_10 && msg.conn_type().is_none() {
+            msg.set_connection_type(ConnectionType::Close);
+        }
+
         // Remove CL value if 0 now that all headers and HTTP/1.0 special cases are processed.
         // Protects against some request smuggling attacks.
         // See https://github.com/actix/actix-web/issues/2767.
-        let zero_length = length.is_zero();
+        // A WebSocket upgrade advertisement hides an explicit zero length, but only 101 switches
+        // protocols, so other statuses keep it.
+        let zero_length = length.is_zero()
+            || (matches!(length, PayloadLength::UpgradeWebSocket)
+                && msg.headers.contains_key(header::CONTENT_LENGTH));
         if zero_length {
             length = PayloadLength::None;
         }
@@ -498,9 +507,6 @@ impl MessageType for ResponseHead {
             // RFC 9112 §6.3: a response with neither Content-Length nor chunked
             // Transfer-Encoding is delimited by the server closing the connection.
             // The client codec closes the connection when it reads such a body.
-            if msg.version == Version::HTTP_10 {
-                msg.set_connection_type(ConnectionType::Close);
-            }
             PayloadType::Payload(PayloadDecoder::eof())
         };
 
@@ -1330,6 +1336,28 @@ mod tests {
             assert!(matches!(pl, PayloadType::None), "{version}: got {pl:?}");
             assert_eq!(&buf[..], next.as_bytes());
         }
+    }
+
+    #[test]
+    fn upgrade_websocket_does_not_hide_zero_response_content_length() {
+        let next = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let mut buf = BytesMut::from(
+            format!(
+                "HTTP/1.1 426 Upgrade Required\r\n\
+                 Connection: Upgrade\r\n\
+                 Upgrade: websocket\r\n\
+                 Content-Length: 0\r\n\
+                 \r\n\
+                 {next}"
+            )
+            .as_str(),
+        );
+
+        let mut reader = MessageDecoder::<ResponseHead>::default();
+        let (res, pl) = reader.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(res.status, StatusCode::UPGRADE_REQUIRED);
+        assert!(matches!(pl, PayloadType::None), "got {pl:?}");
+        assert_eq!(&buf[..], next.as_bytes());
     }
 
     #[test]

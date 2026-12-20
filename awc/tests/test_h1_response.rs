@@ -332,3 +332,45 @@ async fn rejection_with_connection_close_stops_upload() {
 
     server.await.unwrap();
 }
+
+#[tokio::test(flavor = "local")]
+async fn drained_close_delimited_body_frees_the_connection_limit() {
+    let (listener, url) = listen().await;
+
+    let server = actix_rt::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_until(&mut socket, b"\r\n\r\n").await;
+
+            // no length: closing the socket ends the body
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\nhello")
+                .await
+                .unwrap();
+        }
+    });
+
+    let client = Client::builder()
+        .connector(awc::Connector::new().limit(1))
+        .finish();
+
+    let mut res = client.get(url.as_str()).send().await.unwrap();
+    let mut body = Vec::new();
+    while let Some(chunk) = res.next().await {
+        body.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(body, b"hello");
+
+    // `res` is still alive, and the second request needs the only connection slot
+    let res2 = client
+        .get(url.as_str())
+        .send()
+        .timeout(Duration::from_secs(2))
+        .await
+        .expect("second request waited for the drained response to be dropped")
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+
+    drop(res);
+    server.await.unwrap();
+}

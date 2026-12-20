@@ -6,6 +6,9 @@
 - Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
 - Fix HTTP/1 connections closing after an empty response while a pipelined request is queued, which left the queued request unanswered.
 - Read an HTTP/1.1 response with neither `Content-Length` nor chunked `Transfer-Encoding` until the connection closes instead of as an empty body, and keep a `Content-Length: 0` HTTP/1.0 response empty.
+- `ClientCodec::keep_alive()` reports `false` for an HTTP/1.0 response unless it sends `Connection: keep-alive`.
+- Keep a non-101 HTTP/1 client response empty when it has `Content-Length: 0` and a WebSocket upgrade advertisement.
+- Start no HTTP/1 response body after a 2xx reply to a `CONNECT` request, and do not reuse that connection.
 
 ## 3.23.3
 
