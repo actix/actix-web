@@ -7,6 +7,9 @@
 - Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods which limit how long response body data socket reads can wait.
 - Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
 - Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
+- Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
+- Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
+- Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
 
 ## 3.11.3
 

@@ -1,22 +1,22 @@
 use std::{
     io::Write,
-    pin::{pin, Pin},
+    pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use actix_codec::Framed;
 use actix_http::{
-    body::{BodySize, MessageBody},
-    error::PayloadError,
+    body::{BodySize, BoxBody, MessageBody},
     h1,
     header::{HeaderMap, TryIntoHeaderValue, EXPECT, HOST},
-    Payload, RequestHeadType, ResponseHead, StatusCode,
+    Payload, RequestHeadType, ResponseHead, StatusCode, Version,
 };
 use actix_utils::future::poll_fn;
-use bytes::{buf::BufMut, Bytes, BytesMut};
-use futures_core::{ready, Stream};
+use bytes::{buf::BufMut, BytesMut};
+use futures_core::ready;
 use futures_util::SinkExt as _;
-use pin_project_lite::pin_project;
+use tokio_util::future::FutureExt as _;
 
 use super::{
     connection::{ConnectionIo, H1Connection},
@@ -31,35 +31,21 @@ pub(crate) async fn send_request<Io, B>(
 ) -> Result<(ResponseHead, Payload), SendRequestError>
 where
     Io: ConnectionIo,
-    B: MessageBody,
+    B: MessageBody + 'static,
     B::Error: Into<BoxError>,
 {
-    let mut body = pin!(body);
-
-    let orig_length = body.size();
-    let mut length = orig_length;
+    let mut body = body.boxed();
+    let mut length = body.size();
     let mut first_chunk = None;
 
     // This avoids sending `Transfer-Encoding: chunked` for requests with an empty body stream.
     // https://github.com/actix/actix-web/issues/2320
-    if matches!(orig_length, BodySize::Stream) {
-        enum Peek<E> {
-            Pending,
-            Item(Result<Bytes, E>),
-            Eof,
-        }
-
-        match poll_fn(|cx| match body.as_mut().poll_next(cx) {
-            Poll::Pending => Poll::Ready(Peek::Pending),
-            Poll::Ready(Some(res)) => Poll::Ready(Peek::Item(res)),
-            Poll::Ready(None) => Poll::Ready(Peek::Eof),
-        })
-        .await
-        {
-            Peek::Pending => {}
-            Peek::Eof => length = BodySize::Sized(0),
-            Peek::Item(Ok(chunk)) => first_chunk = Some(chunk),
-            Peek::Item(Err(err)) => return Err(SendRequestError::Body(err.into())),
+    if matches!(length, BodySize::Stream) {
+        match poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_next(cx))).await {
+            Poll::Pending => {}
+            Poll::Ready(None) => length = BodySize::Sized(0),
+            Poll::Ready(Some(Ok(chunk))) => first_chunk = Some(chunk),
+            Poll::Ready(Some(Err(err))) => return Err(SendRequestError::Body(err)),
         }
     }
 
@@ -93,76 +79,100 @@ where
     // create Framed and prepare sending request
     let mut framed = Framed::new(io, h1::ClientCodec::default());
 
-    // Check EXPECT header and enable expect handle flag accordingly.
-    // See https://www.rfc-editor.org/info/rfc7231/#section-5.1.1
-    let is_expect = if head.as_ref().headers.contains_key(EXPECT) {
-        match orig_length {
-            BodySize::None | BodySize::Sized(0) => {
-                let keep_alive = framed.codec_ref().keep_alive();
-                framed.io_mut().on_release(keep_alive);
+    let headers = head
+        .extra_headers()
+        .filter(|headers| headers.contains_key(EXPECT))
+        .unwrap_or(&head.as_ref().headers);
+    let expect = head.as_ref().version == Version::HTTP_11
+        && headers.get_all(EXPECT).any(|value| {
+            value
+                .as_bytes()
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"100-continue")
+        });
 
-                // TODO: use a new variant or a new type better describing error violate
-                // `Requirements for clients` session of above RFC
-                return Err(SendRequestError::Connect(ConnectError::Disconnected));
-            }
-            _ => true,
+    if length.is_eof() {
+        if expect {
+            // TODO: Use a dedicated error for Expect: 100-continue without a request body.
+            return Err(SendRequestError::Connect(ConnectError::Disconnected));
         }
-    } else {
-        false
-    };
 
-    let mut pin_framed = Pin::new(&mut framed);
-
-    // special handle for EXPECT request.
-    let (do_send, mut res_head) = if is_expect {
-        pin_framed.send((head, length).into()).await?;
-
-        let head = poll_fn(|cx| pin_framed.as_mut().poll_next(cx))
-            .await
-            .ok_or(ConnectError::Disconnected)??;
-
-        // return response head in case status code is not continue
-        // and current head would be used as final response head.
-        (head.status == StatusCode::CONTINUE, Some(head))
-    } else {
-        pin_framed.feed((head, length).into()).await?;
-
-        (true, None)
-    };
-
-    if do_send {
-        // send request body
-        match length {
-            BodySize::None | BodySize::Sized(0) => {
-                poll_fn(|cx| pin_framed.as_mut().flush(cx)).await?;
-            }
-            _ => send_body(body.as_mut(), pin_framed.as_mut(), first_chunk).await?,
-        };
-
-        // read response and init read body
-        let head = poll_fn(|cx| pin_framed.as_mut().poll_next(cx))
-            .await
-            .ok_or(ConnectError::Disconnected)??;
-
-        res_head = Some(head);
+        framed.send((head, length).into()).await?;
+        let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
+        return Ok(response_payload(framed, head, Upload::Complete));
     }
 
-    let head = res_head.unwrap();
+    if expect {
+        framed.send((head, length).into()).await?;
 
-    match pin_framed.codec_ref().message_type() {
-        h1::MessageType::None => {
-            let keep_alive = pin_framed.codec_ref().keep_alive();
-            pin_framed.io_mut().on_release(keep_alive);
+        // A server can send hints before 100 Continue or omit the 100 altogether.
+        // https://www.rfc-editor.org/info/rfc9110#section-10.1.1
+        let wait = poll_fn(|cx| poll_response(&mut framed, cx, true));
 
-            Ok((head, Payload::None))
+        if let Ok(response) = wait.timeout(Duration::from_secs(1)).await {
+            let head = response?;
+
+            // If a final response arrives before 100 Continue, skip the request body.
+            if head.status != StatusCode::CONTINUE {
+                return Ok(response_payload(framed, head, Upload::Stopped));
+            }
         }
-        _ => Ok((
-            head,
-            Payload::Stream {
-                payload: Box::pin(PlStream::new(framed)),
-            },
-        )),
+    } else {
+        framed.feed((head, length).into()).await?;
     }
+
+    if let Some(chunk) = first_chunk {
+        Pin::new(&mut framed).write(h1::Message::Chunk(Some(chunk)))?;
+    }
+
+    let mut upload = Upload::Sending(body);
+    let head = poll_fn(|cx| {
+        if let Poll::Ready(head) = poll_response(&mut framed, cx, false) {
+            return Poll::Ready(head);
+        }
+
+        if let Poll::Ready(Err(err)) = upload.poll(&mut framed, cx) {
+            // A response can arrive between the read and a failed write.
+            upload = Upload::Stopped;
+            if let Poll::Ready(Ok(head)) = poll_response(&mut framed, cx, false) {
+                return Poll::Ready(Ok(head));
+            }
+            return Poll::Ready(Err(err));
+        }
+
+        Poll::Pending
+    })
+    .await?;
+
+    // A persistent server can still be consuming the upload while producing its response.
+    // https://www.rfc-editor.org/info/rfc9110#section-7.5
+    if !head.keep_alive() {
+        upload = Upload::Stopped;
+    }
+
+    Ok(response_payload(framed, head, upload))
+}
+
+fn poll_response<Io: ConnectionIo>(
+    framed: &mut Framed<Io, h1::ClientCodec>,
+    cx: &mut Context<'_>,
+    waiting_for_continue: bool,
+) -> Poll<Result<ResponseHead, SendRequestError>> {
+    // Bound work per poll even if the peer keeps sending informational responses.
+    for _ in 0..16 {
+        let head =
+            ready!(Pin::new(&mut *framed).next_item(cx)).ok_or(ConnectError::Disconnected)??;
+
+        if !head.status.is_informational()
+            || head.status == StatusCode::SWITCHING_PROTOCOLS
+            || (waiting_for_continue && head.status == StatusCode::CONTINUE)
+        {
+            return Poll::Ready(Ok(head));
+        }
+    }
+
+    cx.waker().wake_by_ref();
+    Poll::Pending
 }
 
 pub(crate) async fn open_tunnel<Io>(
@@ -172,97 +182,117 @@ pub(crate) async fn open_tunnel<Io>(
 where
     Io: ConnectionIo,
 {
-    // create Framed and send request.
     let mut framed = Framed::new(io, h1::ClientCodec::default());
     framed.send((head, BodySize::None).into()).await?;
 
-    // read response head.
-    let head = poll_fn(|cx| Pin::new(&mut framed).poll_next(cx))
-        .await
-        .ok_or(ConnectError::Disconnected)??;
-
+    let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
     Ok((head, framed))
 }
 
-/// send request body to the peer
-pub(crate) async fn send_body<Io, B>(
-    mut body: Pin<&mut B>,
-    mut framed: Pin<&mut Framed<Io, h1::ClientCodec>>,
-    first_chunk: Option<Bytes>,
-) -> Result<(), SendRequestError>
-where
-    Io: ConnectionIo,
-    B: MessageBody,
-    B::Error: Into<BoxError>,
-{
-    if let Some(chunk) = first_chunk {
-        framed.as_mut().write(h1::Message::Chunk(Some(chunk)))?;
-    }
+enum Upload {
+    Sending(BoxBody),
+    Flushing,
+    Complete,
+    Stopped,
+}
 
-    let mut eof = false;
-    while !eof {
-        while !eof && !framed.as_ref().is_write_buf_full() {
-            match poll_fn(|cx| body.as_mut().poll_next(cx)).await {
-                Some(Ok(chunk)) => {
+impl Upload {
+    fn poll<Io: ConnectionIo>(
+        &mut self,
+        framed: &mut Framed<Io, h1::ClientCodec>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), SendRequestError>> {
+        if matches!(self, Self::Complete | Self::Stopped) {
+            return Poll::Ready(Ok(()));
+        }
+
+        let mut framed = Pin::new(framed);
+        while let Self::Sending(body) = self {
+            if framed.is_write_buf_full() {
+                break;
+            }
+
+            match Pin::new(body).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
                     framed.as_mut().write(h1::Message::Chunk(Some(chunk)))?;
                 }
-                Some(Err(err)) => return Err(SendRequestError::Body(err.into())),
-                None => {
-                    eof = true;
+                Poll::Ready(Some(Err(err))) => {
+                    return Poll::Ready(Err(SendRequestError::Body(err)))
+                }
+                Poll::Ready(None) => {
                     framed.as_mut().write(h1::Message::Chunk(None))?;
+                    *self = Self::Flushing;
                 }
-            }
-        }
-
-        if !framed.as_ref().is_write_buf_empty() {
-            poll_fn(|cx| match framed.as_mut().flush(cx) {
-                Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
-                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
                 Poll::Pending => {
-                    if !framed.as_ref().is_write_buf_full() {
-                        Poll::Ready(Ok(()))
-                    } else {
-                        Poll::Pending
-                    }
+                    // The producer may need a response before it supplies the next chunk.
+                    ready!(framed.flush(cx))?;
+                    return Poll::Pending;
                 }
-            })
-            .await?;
-        }
-    }
-
-    framed.get_mut().flush().await?;
-    Ok(())
-}
-
-pin_project! {
-    pub(crate) struct PlStream<Io: ConnectionIo> {
-        #[pin]
-        framed: Framed<H1Connection<Io>, h1::ClientPayloadCodec>,
-    }
-}
-
-impl<Io: ConnectionIo> PlStream<Io> {
-    fn new(framed: Framed<H1Connection<Io>, h1::ClientCodec>) -> Self {
-        let framed = framed.into_map_codec(|codec| codec.into_payload_codec());
-
-        PlStream { framed }
-    }
-}
-
-impl<Io: ConnectionIo> Stream for PlStream<Io> {
-    type Item = Result<Bytes, PayloadError>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut this = self.project();
-
-        match ready!(this.framed.as_mut().next_item(cx)?) {
-            Some(Some(chunk)) => Poll::Ready(Some(Ok(chunk))),
-            Some(None) => {
-                let keep_alive = this.framed.codec_ref().keep_alive();
-                this.framed.io_mut().on_release(keep_alive);
-                Poll::Ready(None)
             }
-            None => Poll::Ready(None),
         }
+
+        ready!(framed.flush(cx))?;
+        if matches!(self, Self::Flushing) {
+            *self = Self::Complete;
+            return Poll::Ready(Ok(()));
+        }
+
+        // Check for an early response before filling the next buffer.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
+}
+
+fn response_payload<Io: ConnectionIo>(
+    mut framed: Framed<H1Connection<Io>, h1::ClientCodec>,
+    head: ResponseHead,
+    mut upload: Upload,
+) -> (ResponseHead, Payload) {
+    if matches!(framed.codec_ref().message_type(), h1::MessageType::None) {
+        let keep_alive = matches!(upload, Upload::Complete) && framed.codec_ref().keep_alive();
+        framed.io_mut().on_release(keep_alive);
+        return (head, Payload::None);
+    }
+
+    let mut framed = Some(framed.into_map_codec(h1::ClientCodec::into_payload_codec));
+    let payload = futures_util::stream::poll_fn(move |cx| {
+        let Some(io) = framed.as_mut() else {
+            return Poll::Ready(None);
+        };
+
+        let item = match Pin::new(&mut *io).next_item(cx) {
+            Poll::Ready(Some(Ok(Some(bytes)))) => Poll::Ready(Some(Ok(bytes))),
+            Poll::Ready(Some(Ok(None))) => {
+                let keep_alive = matches!(upload, Upload::Complete) && io.codec_ref().keep_alive();
+                io.io_mut().on_release(keep_alive);
+                framed = None;
+                return Poll::Ready(None);
+            }
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
+            Poll::Pending => Poll::Pending,
+        };
+
+        if matches!(upload, Upload::Sending(_) | Upload::Flushing) {
+            // Both codec views retain the same encoder, decoder and buffered bytes.
+            let io = framed.take().unwrap();
+            let mut writer = io.into_map_codec(h1::ClientPayloadCodec::into_message_codec);
+
+            if let Poll::Ready(Err(_)) = upload.poll(&mut writer, cx) {
+                // Preserve the response but never reuse a partially written request.
+                upload = Upload::Stopped;
+            }
+
+            framed = Some(writer.into_map_codec(h1::ClientCodec::into_payload_codec));
+        }
+
+        item
+    });
+
+    (
+        head,
+        Payload::Stream {
+            payload: Box::pin(payload),
+        },
+    )
 }

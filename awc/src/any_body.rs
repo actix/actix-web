@@ -130,6 +130,18 @@ where
             AnyBodyProj::Body { body } => body.poll_next(cx).map_err(|err| err.into()),
         }
     }
+
+    fn boxed(self) -> BoxBody
+    where
+        Self: 'static,
+    {
+        // Keep byte bodies inline and avoid boxing an already boxed stream again.
+        match self {
+            Self::None => BoxBody::new(actix_http::body::None::new()),
+            Self::Bytes { body } => body.boxed(),
+            Self::Body { body } => body.boxed(),
+        }
+    }
 }
 
 impl PartialEq for AnyBody {
