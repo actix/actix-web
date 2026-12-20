@@ -1,3 +1,9 @@
+//! HTTP/1 client requests and protocol upgrades.
+//!
+//! [`send_request()`] polls the response head and the [`Upload`] on one connection. If the server
+//! starts a response while it still accepts request data, [`response_payload()`] moves the upload
+//! into the response stream. Only polling that stream advances the upload from then on.
+
 use std::{
     io::Write,
     pin::Pin,
@@ -24,6 +30,14 @@ use super::{
 };
 use crate::BoxError;
 
+/// Sends a request and returns the response head and payload as soon as the head is available.
+///
+/// With `Expect: 100-continue`, the client waits up to one second before sending the body. A
+/// `100 Continue` ends the wait early. A final response during the wait cancels the upload.
+///
+/// During the upload, the client calls [`poll_response()`] before each call to [`Upload::poll()`].
+/// If the upload fails, the client checks once more for a response that arrived during the write.
+/// This lets the caller see a rejection even if the server closed the connection after sending it.
 pub(crate) async fn send_request<Io, B>(
     io: H1Connection<Io>,
     mut head: RequestHeadType,
@@ -153,6 +167,13 @@ where
     Ok(response_payload(framed, head, upload))
 }
 
+/// Reads response heads until the caller can act on one.
+///
+/// Returns a final response or `101 Switching Protocols`. When `waiting_for_continue` is set, also
+/// returns `100 Continue`. Skips all other informational responses, including `103 Early Hints`.
+///
+/// After 16 skipped heads, wake the task and yield so the upload can make progress even when more
+/// heads are already buffered.
 fn poll_response<Io: ConnectionIo>(
     framed: &mut Framed<Io, h1::ClientCodec>,
     cx: &mut Context<'_>,
@@ -175,6 +196,10 @@ fn poll_response<Io: ConnectionIo>(
     Poll::Pending
 }
 
+/// Sends a request without a body and returns the response head and framed connection.
+///
+/// The caller checks whether the server accepted the upgrade. The frame buffer retains any bytes
+/// read past the response head, which can include the first data from the new protocol.
 pub(crate) async fn open_tunnel<Io>(
     io: Io,
     head: RequestHeadType,
@@ -189,14 +214,32 @@ where
     Ok((head, framed))
 }
 
+/// Tracks the request body and any writes that still need to reach the transport.
+///
+/// Both [`Self::Complete`] and [`Self::Stopped`] end polling. Only a complete upload leaves the
+/// connection eligible for reuse after the caller consumes the response.
 enum Upload {
+    /// The producer can still supply body chunks. The write buffer may also contain unsent data.
     Sending(BoxBody),
+
+    /// The encoder has received the end of the body. The final flush is still pending.
     Flushing,
+
+    /// The client has flushed the entire request, including any end-of-body framing.
     Complete,
+
+    /// An early response or an upload error stopped the client from sending more request data.
     Stopped,
 }
 
 impl Upload {
+    /// Writes available body chunks and flushes when the buffer fills or the producer stalls.
+    ///
+    /// The producer may wait for the server to receive a chunk before supplying the next one. If
+    /// the producer stalls, flush even a partially filled buffer. If the buffer fills first, yield
+    /// after the flush so the caller can poll the response.
+    ///
+    /// On error, the caller must stop polling the upload. The caller can still read the response.
     fn poll<Io: ConnectionIo>(
         &mut self,
         framed: &mut Framed<Io, h1::ClientCodec>,
@@ -243,6 +286,14 @@ impl Upload {
     }
 }
 
+/// Pairs the response head with a payload and manages the connection until the response ends.
+///
+/// For a response without a body, decide immediately whether to reuse the connection. Otherwise,
+/// each payload poll reads first and then drives any remaining upload. A write failure stops the
+/// upload but leaves the response readable.
+///
+/// Return a persistent connection to the pool only when both messages are complete. If the response
+/// ends first, close the connection so the server cannot read a later request as more body data.
 fn response_payload<Io: ConnectionIo>(
     mut framed: Framed<H1Connection<Io>, h1::ClientCodec>,
     head: ResponseHead,
