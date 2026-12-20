@@ -10,6 +10,8 @@
 - Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
 - Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
 - Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
+- Finish reading partial HTTP/1 response headers after an upload write fails.
+- Continue an HTTP/1 upload when a successful streaming response includes `Connection: close`.
 
 ## 3.11.3
 

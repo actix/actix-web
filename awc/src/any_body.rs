@@ -135,7 +135,6 @@ where
     where
         Self: 'static,
     {
-        // Keep byte bodies inline and avoid boxing an already boxed stream again.
         match self {
             Self::None => BoxBody::new(actix_http::body::None::new()),
             Self::Bytes { body } => body.boxed(),

@@ -11,6 +11,7 @@ use tokio::{
 };
 use tokio_util::future::FutureExt as _;
 
+/// Binds a loopback listener and returns the URL for its assigned port.
 async fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -18,6 +19,10 @@ async fn listen() -> (TcpListener, String) {
     (listener, url)
 }
 
+/// Reads one stage of a test exchange, including the bytes in `end`.
+///
+/// The sender must pause after `end`. This helper checks the suffix of each accumulated read, so
+/// bytes from the next stage in the same read would hide the expected boundary.
 async fn read_until(socket: &mut TcpStream, end: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
 
@@ -197,7 +202,6 @@ async fn headers_are_sent_before_the_first_chunk_is_ready() {
         .send_stream(stream::pending::<Result<Bytes, Infallible>>())
         .await
         .unwrap();
-
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 
     server
@@ -238,11 +242,9 @@ async fn no_reuse_after_early_response() {
         stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"x"))]).chain(stream::pending());
 
     let mut res = client.post(&url).send_stream(body).await.unwrap();
-
     assert_eq!(res.body().await.unwrap(), "foo");
 
     let mut res = client.get(&url).send().await.unwrap();
-
     assert_eq!(res.body().await.unwrap(), "bar");
 
     server.await.unwrap();
@@ -250,6 +252,17 @@ async fn no_reuse_after_early_response() {
 
 #[tokio::test(flavor = "local")]
 async fn upload_can_continue_while_reading_the_response() {
+    check_concurrent_upload(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na").await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn upload_can_continue_with_connection_close() {
+    check_concurrent_upload(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\na")
+        .await;
+}
+
+/// Sends the second request chunk only after the client reads the first response byte.
+async fn check_concurrent_upload(response: &'static [u8]) {
     let (listener, url) = listen().await;
     let (tx, rx) = oneshot::channel();
 
@@ -258,10 +271,7 @@ async fn upload_can_continue_while_reading_the_response() {
 
         read_until(&mut socket, b"\r\nx\r\n").await;
 
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na")
-            .await
-            .unwrap();
+        socket.write_all(response).await.unwrap();
 
         assert_eq!(
             read_until(&mut socket, b"0\r\n\r\n").await,
@@ -280,7 +290,6 @@ async fn upload_can_continue_while_reading_the_response() {
         .send_stream(body)
         .await
         .unwrap();
-
     assert_eq!(res.next().await.unwrap().unwrap(), "a");
 
     tx.send(Bytes::from_static(b"y")).unwrap();
@@ -291,8 +300,35 @@ async fn upload_can_continue_while_reading_the_response() {
         .await
         .unwrap()
         .unwrap();
-
     assert_eq!(rest, "b");
+
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn rejection_with_connection_close_stops_upload() {
+    let (listener, url) = listen().await;
+    let (tx, rx) = oneshot::channel();
+
+    let server = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        read_until(&mut socket, b"\r\nx\r\n").await;
+
+        socket
+            .write_all(b"HTTP/1.1 413 Content Too Large\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno")
+            .await
+            .unwrap();
+    });
+
+    let body = stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"x"))])
+        .chain(stream::once(async move { Ok(rx.await.unwrap()) }));
+
+    let mut res = Client::default().post(url).send_stream(body).await.unwrap();
+
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(tx.is_closed());
+    assert_eq!(res.body().await.unwrap(), "no");
 
     server.await.unwrap();
 }
