@@ -85,8 +85,8 @@ bitflags! {
     }
 }
 
-/// Default maximum frame size (64 KiB).
-pub const DEFAULT_MAX_FRAME_SIZE: usize = 64 * 1024;
+/// Default maximum frame payload size (1 MiB).
+pub const DEFAULT_MAX_FRAME_SIZE: usize = 1024 * 1024;
 
 impl Codec {
     /// Create new WebSocket frames decoder.
@@ -98,9 +98,9 @@ impl Codec {
         }
     }
 
-    /// Set max frame size.
+    /// Sets the maximum payload size of an incoming WebSocket frame, in bytes.
     ///
-    /// By default max size is set to 64KiB.
+    /// The default limit is 1 MiB.
     #[must_use = "This returns the a new Codec, without modifying the original."]
     pub fn max_size(mut self, size: usize) -> Self {
         self.max_size = size;
