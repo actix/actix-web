@@ -11,6 +11,7 @@ use tokio::{
 };
 use tokio_util::future::FutureExt as _;
 
+/// Binds a loopback listener and returns the URL for its assigned port.
 async fn listen() -> (TcpListener, String) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -18,6 +19,10 @@ async fn listen() -> (TcpListener, String) {
     (listener, url)
 }
 
+/// Reads one stage of a test exchange, including the bytes in `end`.
+///
+/// The sender must pause after `end`. This helper checks the suffix of each accumulated read, so
+/// bytes from the next stage in the same read would hide the expected boundary.
 async fn read_until(socket: &mut TcpStream, end: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
 
