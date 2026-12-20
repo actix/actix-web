@@ -126,9 +126,30 @@ where
     }
 
     let mut upload = Upload::Sending(body);
-    poll_fn(|cx| upload.poll(&mut framed, cx)).await?;
+    let head = poll_fn(|cx| {
+        if let Poll::Ready(head) = poll_response(&mut framed, cx, false) {
+            return Poll::Ready(head);
+        }
 
-    let head = poll_fn(|cx| poll_response(&mut framed, cx, false)).await?;
+        if let Poll::Ready(Err(err)) = upload.poll(&mut framed, cx) {
+            // A response can arrive between the read and a failed write.
+            upload = Upload::Stopped;
+            if let Poll::Ready(Ok(head)) = poll_response(&mut framed, cx, false) {
+                return Poll::Ready(Ok(head));
+            }
+            return Poll::Ready(Err(err));
+        }
+
+        Poll::Pending
+    })
+    .await?;
+
+    // A persistent server can still be consuming the upload while producing its response.
+    // https://www.rfc-editor.org/info/rfc9110#section-7.5
+    if !head.keep_alive() {
+        upload = Upload::Stopped;
+    }
+
     Ok(response_payload(framed, head, upload))
 }
 
@@ -203,7 +224,7 @@ impl Upload {
                     *self = Self::Flushing;
                 }
                 Poll::Pending => {
-                    // Flush buffered data while the producer waits for its next chunk.
+                    // The producer may need a response before it supplies the next chunk.
                     ready!(framed.flush(cx))?;
                     return Poll::Pending;
                 }
@@ -216,7 +237,7 @@ impl Upload {
             return Poll::Ready(Ok(()));
         }
 
-        // Yield after flushing a full buffer so other tasks can run.
+        // Check for an early response before filling the next buffer.
         cx.waker().wake_by_ref();
         Poll::Pending
     }
@@ -225,7 +246,7 @@ impl Upload {
 fn response_payload<Io: ConnectionIo>(
     mut framed: Framed<H1Connection<Io>, h1::ClientCodec>,
     head: ResponseHead,
-    upload: Upload,
+    mut upload: Upload,
 ) -> (ResponseHead, Payload) {
     if matches!(framed.codec_ref().message_type(), h1::MessageType::None) {
         let keep_alive = matches!(upload, Upload::Complete) && framed.codec_ref().keep_alive();
@@ -239,18 +260,33 @@ fn response_payload<Io: ConnectionIo>(
             return Poll::Ready(None);
         };
 
-        match Pin::new(&mut *io).next_item(cx) {
+        let item = match Pin::new(&mut *io).next_item(cx) {
             Poll::Ready(Some(Ok(Some(bytes)))) => Poll::Ready(Some(Ok(bytes))),
             Poll::Ready(Some(Ok(None))) => {
                 let keep_alive = matches!(upload, Upload::Complete) && io.codec_ref().keep_alive();
                 io.io_mut().on_release(keep_alive);
                 framed = None;
-                Poll::Ready(None)
+                return Poll::Ready(None);
             }
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
             Poll::Pending => Poll::Pending,
+        };
+
+        if matches!(upload, Upload::Sending(_) | Upload::Flushing) {
+            // Both codec views retain the same encoder, decoder and buffered bytes.
+            let io = framed.take().unwrap();
+            let mut writer = io.into_map_codec(h1::ClientPayloadCodec::into_message_codec);
+
+            if let Poll::Ready(Err(_)) = upload.poll(&mut writer, cx) {
+                // Preserve the response but never reuse a partially written request.
+                upload = Upload::Stopped;
+            }
+
+            framed = Some(writer.into_map_codec(h1::ClientCodec::into_payload_codec));
         }
+
+        item
     });
 
     (
