@@ -5,7 +5,50 @@ name: Benchmark
 on:
   push:
     branches: [main]
+    paths:
+      - .github/workflows/bench.yml
+      - Cargo.toml
+      - Cargo.lock
+      - actix-http/Cargo.toml
+      - actix-http/src/**
+      - actix-http/benches/**
+      - actix-router/Cargo.toml
+      - actix-router/src/**
+      - actix-router/benches/**
+      - actix-web/Cargo.toml
+      - actix-web/src/**
+      - actix-web/benches/**
+      # Local dependencies of actix-web and its server benchmark.
+      - actix-web-codegen/Cargo.toml
+      - actix-web-codegen/src/**
+      - actix-test/Cargo.toml
+      - actix-test/src/**
+      - actix-http-test/Cargo.toml
+      - actix-http-test/src/**
+      - awc/Cargo.toml
+      - awc/src/**
   pull_request:
+    # Match the push paths except Cargo.lock.
+    paths:
+      - .github/workflows/bench.yml
+      - Cargo.toml
+      - actix-http/Cargo.toml
+      - actix-http/src/**
+      - actix-http/benches/**
+      - actix-router/Cargo.toml
+      - actix-router/src/**
+      - actix-router/benches/**
+      - actix-web/Cargo.toml
+      - actix-web/src/**
+      - actix-web/benches/**
+      - actix-web-codegen/Cargo.toml
+      - actix-web-codegen/src/**
+      - actix-test/Cargo.toml
+      - actix-test/src/**
+      - actix-http-test/Cargo.toml
+      - actix-http-test/src/**
+      - awc/Cargo.toml
+      - awc/src/**
 
 permissions:
   contents: read
