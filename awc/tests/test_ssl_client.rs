@@ -9,9 +9,10 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
-use actix_http::{HttpService, Request, Response};
+use actix_http::{body::BodyStream, HttpService, Request, Response, StatusCode};
 use actix_http_test::test_server;
 use actix_service::{fn_service, map_config, ServiceFactoryExt};
 use actix_web::{
@@ -19,12 +20,15 @@ use actix_web::{
     http::{header, Version},
     web, App, HttpResponse,
 };
-use futures_util::stream;
+use bytes::Bytes;
+use futures_util::{stream, StreamExt as _};
 use openssl::{
     pkey::PKey,
     ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode},
     x509::X509,
 };
+use tokio::sync::oneshot;
+use tokio_util::future::FutureExt as _;
 
 fn tls_config() -> SslAcceptor {
     let rcgen::CertifiedKey { cert, signing_key } =
@@ -151,4 +155,111 @@ async fn h2_streaming_body_does_not_send_transfer_encoding() {
     assert!(response.status().is_success());
     assert_eq!(response.version(), Version::HTTP_2);
     assert!(!has_transfer_encoding.load(Ordering::Relaxed));
+}
+
+/// Returns a client that negotiates HTTP/2 and accepts the self-signed test certificate.
+fn h2_client() -> awc::Client {
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    builder.set_verify(SslVerifyMode::NONE);
+    builder.set_alpn_protos(b"\x02h2").unwrap();
+
+    awc::Client::builder()
+        .connector(awc::Connector::new().openssl(builder.build()))
+        // the tests set their own, shorter deadlines
+        .timeout(Duration::from_secs(60))
+        .finish()
+}
+
+/// Starts an HTTP/2 server that streams each request body back to the client.
+async fn h2_echo_server() -> actix_http_test::TestServer {
+    test_server(|| {
+        HttpService::build()
+            .h2(|mut req: Request| async move {
+                Ok::<_, Infallible>(Response::ok().set_body(BodyStream::new(req.take_payload())))
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_rejection_during_upload_is_returned() {
+    let srv = test_server(|| {
+        HttpService::build()
+            .h2(|_req: Request| async {
+                Ok::<_, Infallible>(Response::new(StatusCode::PAYLOAD_TOO_LARGE))
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    // larger than the server's stream window, so the upload cannot finish before the response
+    let res = h2_client()
+        .post(srv.surl("/"))
+        .send_body(vec![0; 4 * 1024 * 1024])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client did not return")
+        .unwrap();
+
+    assert_eq!(res.version(), Version::HTTP_2);
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_upload_can_wait_for_the_response() {
+    let srv = h2_echo_server().await;
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let body = stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b"one")) }).chain(
+        stream::once(async move {
+            rx.await.unwrap();
+            Ok(Bytes::from_static(b"two"))
+        }),
+    );
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_stream(Box::pin(body))
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response head was not read during the upload")
+        .unwrap();
+    assert_eq!(res.version(), Version::HTTP_2);
+
+    tx.send(()).unwrap();
+
+    let body = res
+        .body()
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("upload stopped after the response head")
+        .unwrap();
+    assert_eq!(body, "onetwo");
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_large_body_can_be_echoed() {
+    const LEN: usize = 4 * 1024 * 1024;
+
+    let srv = h2_echo_server().await;
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_body(vec![b'a'; LEN])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client and server blocked on flow control")
+        .unwrap();
+
+    let body = res
+        .body()
+        .limit(LEN)
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response body stalled")
+        .unwrap();
+    assert_eq!(body.len(), LEN);
 }
