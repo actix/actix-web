@@ -483,6 +483,10 @@ impl MessageType for ResponseHead {
             msg.set_connection_type(ConnectionType::Close);
         }
 
+        // Remove CL value if 0 now that all headers and HTTP/1.0 special cases are processed.
+        // Protects against some request smuggling attacks.
+        // See https://github.com/actix/actix-web/issues/2767.
+        //
         // A zero-length body needs no decoder, but a 101 can still start a stream.
         let zero_length = length.is_zero();
         if zero_length {
