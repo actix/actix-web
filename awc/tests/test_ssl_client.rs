@@ -263,3 +263,138 @@ async fn h2_large_body_can_be_echoed() {
         .unwrap();
     assert_eq!(body.len(), LEN);
 }
+
+#[tokio::test(flavor = "local")]
+async fn h2_rejection_body_during_upload_is_returned() {
+    let srv = test_server(|| {
+        HttpService::build()
+            .h2(|_req: Request| async {
+                Ok::<_, Infallible>(
+                    Response::new(StatusCode::PAYLOAD_TOO_LARGE).set_body("too large"),
+                )
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_body(vec![0; 4 * 1024 * 1024])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client did not return")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let body = res
+        .body()
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response body stalled")
+        .unwrap();
+    assert_eq!(body, "too large");
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_complete_response_does_not_cut_the_upload_short() {
+    const LEN: usize = 4 * 1024 * 1024;
+
+    let received = Arc::new(AtomicUsize::new(0));
+    let received2 = Arc::clone(&received);
+
+    let srv = test_server(move || {
+        let received = Arc::clone(&received2);
+
+        HttpService::build()
+            .h2(move |mut req: Request| {
+                let received = Arc::clone(&received);
+                let mut payload = req.take_payload();
+
+                // answer first and read the body afterwards
+                actix_rt::spawn(async move {
+                    while let Some(Ok(chunk)) = payload.next().await {
+                        received.fetch_add(chunk.len(), Ordering::Relaxed);
+                    }
+                });
+
+                async { Ok::<_, Infallible>(Response::new(StatusCode::ACCEPTED)) }
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let res = h2_client()
+        .post(srv.surl("/"))
+        .send_body(vec![0; LEN])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client did not return")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    drop(res);
+
+    async {
+        while received.load(Ordering::Relaxed) < LEN {
+            actix_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    .timeout(Duration::from_secs(15))
+    .await
+    .expect("server did not receive the whole body");
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_failed_request_body_ends_the_exchange() {
+    let srv = h2_echo_server().await;
+
+    // fails after the response head
+    let (tx, rx) = oneshot::channel::<()>();
+    let body =
+        stream::once(async { Ok(Bytes::from_static(b"one")) }).chain(stream::once(async move {
+            rx.await.unwrap();
+            Err(std::io::Error::other("body failed"))
+        }));
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_stream(Box::pin(body))
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response head was not read during the upload")
+        .unwrap();
+
+    tx.send(()).unwrap();
+
+    res.body()
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("server was not told that the upload failed")
+        .unwrap_err();
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_idle_upload_ends_when_the_server_resets_the_stream() {
+    // responds without reading the body, which resets the stream
+    let srv = test_server(|| {
+        HttpService::build()
+            .h2(|_req: Request| async { Ok::<_, Infallible>(Response::ok()) })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let body = stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b"one")) })
+        .chain(stream::pending());
+
+    let res = h2_client()
+        .post(srv.surl("/"))
+        .send_stream(Box::pin(body))
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client kept waiting for the request body")
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::OK);
+}
