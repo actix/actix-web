@@ -74,10 +74,10 @@ jobs:
           toolchain: nightly
           cache: true
 
-      - name: Install cargo-codspeed and cargo-ci-cache-clean
+      - name: Install cargo-codspeed
         uses: taiki-e/install-action@v2.91.1
         with:
-          tool: cargo-codspeed,cargo-ci-cache-clean
+          tool: cargo-codspeed
 
       - name: Build benchmarks
         run: >-
@@ -95,9 +95,6 @@ jobs:
           archive: false
           path: benchmarks.tar.zst
           if-no-files-found: error
-
-      - name: CI cache clean
-        run: cargo-ci-cache-clean
 
   benchmarks:
     name: Run benchmarks
