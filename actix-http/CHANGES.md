@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prevent a panic when a writer calls the sender while formatting `h1::Payload` with `Debug`.
 - Raise the default incoming WebSocket frame payload limit in `ws::Codec` from 64 KiB to 1 MiB.
 - Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
 - Fix HTTP/1 connections closing after an empty response while a pipelined request is queued, which left the queued request unanswered.
