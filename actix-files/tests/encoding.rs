@@ -163,3 +163,148 @@ async fn partial_range_response_encoding() {
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
     assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
 }
+
+#[tokio::test(flavor = "local")]
+async fn test_compression_vary_and_identity_negotiation() {
+    let srv =
+        test::init_service(App::new().service(Files::new("/", "./tests").try_compressed())).await;
+    let vary_ae = HeaderValue::from_static("accept-encoding");
+
+    // (uri, accept_encoding, expected_status, expected_content_encoding)
+    let cases = [
+        // Identity fallback must still emit Vary: accept-encoding.
+        ("/utf8.txt", Some("zstd"), StatusCode::OK, None),
+        (
+            "/utf8.txt",
+            Some("zstd;q=1, gzip;q=0"),
+            StatusCode::OK,
+            None,
+        ),
+        ("/utf8.txt", None, StatusCode::OK, None),
+        // Excluded identity without a matching compressed file returns 406.
+        (
+            "/utf8.txt",
+            Some("identity;q=0"),
+            StatusCode::NOT_ACCEPTABLE,
+            None,
+        ),
+        ("/utf8.txt", Some("*;q=0"), StatusCode::NOT_ACCEPTABLE, None),
+        (
+            "/utf8.txt",
+            Some("zstd, *;q=0"),
+            StatusCode::NOT_ACCEPTABLE,
+            None,
+        ),
+        (
+            "/utf8.txt",
+            Some("zstd, identity;q=0"),
+            StatusCode::NOT_ACCEPTABLE,
+            None,
+        ),
+        // Acceptable compressed file or explicit non-zero identity still succeeds.
+        (
+            "/utf8.txt",
+            Some("gzip, identity;q=0"),
+            StatusCode::OK,
+            Some("gzip"),
+        ),
+        (
+            "/utf8.txt",
+            Some("*;q=0, identity;q=0.5"),
+            StatusCode::OK,
+            None,
+        ),
+    ];
+
+    for (uri, accept, status, encoding) in cases {
+        let mut req = TestRequest::with_uri(uri);
+        if let Some(accept) = accept {
+            req = req.insert_header((header::ACCEPT_ENCODING, accept));
+        }
+        let res = test::call_service(&srv, req.to_request()).await;
+
+        assert_eq!(res.status(), status, "accept-encoding={accept:?}");
+        assert_eq!(
+            res.headers().get(header::CONTENT_ENCODING),
+            encoding.map(HeaderValue::from_static).as_ref(),
+            "accept-encoding={accept:?}",
+        );
+        assert_eq!(
+            res.headers().get(header::VARY),
+            Some(&vary_ae),
+            "accept-encoding={accept:?}",
+        );
+    }
+
+    // Nonexistent file must stay 404, not 406.
+    let req = TestRequest::with_uri("/does-not-exist.txt")
+        .insert_header((header::ACCEPT_ENCODING, "identity;q=0"))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Without try_compressed(), never emit Vary: accept-encoding or reject identity;q=0.
+    let plain_srv = test::init_service(App::new().service(Files::new("/", "./tests"))).await;
+    for accept in [None, Some("gzip"), Some("identity;q=0")] {
+        let mut req = TestRequest::with_uri("/utf8.txt");
+        if let Some(accept) = accept {
+            req = req.insert_header((header::ACCEPT_ENCODING, accept));
+        }
+        let res = test::call_service(&plain_srv, req.to_request()).await;
+
+        assert_eq!(res.status(), StatusCode::OK, "accept-encoding={accept:?}");
+        assert_eq!(res.headers().get(header::CONTENT_ENCODING), None);
+        assert_eq!(res.headers().get(header::VARY), None);
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn test_compression_not_acceptable_multidir_and_index() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let vary_ae = HeaderValue::from_static("accept-encoding");
+
+    std::fs::write(dir1.path().join("foo.txt"), b"plain").unwrap();
+    std::fs::write(dir2.path().join("foo.txt.gz"), b"compressed-from-dir2").unwrap();
+    std::fs::write(dir1.path().join("index.html"), b"<h1>plain</h1>").unwrap();
+
+    let srv = test::init_service(
+        App::new().service(
+            Files::new("/", [dir1.path(), dir2.path()])
+                .index_file("index.html")
+                .try_compressed(),
+        ),
+    )
+    .await;
+
+    // dir1 has only uncompressed foo.txt (rejected); fall through to dir2's foo.txt.gz.
+    let req = TestRequest::with_uri("/foo.txt")
+        .insert_header((header::ACCEPT_ENCODING, "gzip, identity;q=0"))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_ENCODING),
+        Some(&HeaderValue::from_static("gzip")),
+    );
+    assert_eq!(res.headers().get(header::VARY), Some(&vary_ae));
+    assert_eq!(test::read_body(res).await, "compressed-from-dir2");
+
+    // When no directory has an acceptable encoding for foo.txt, return 406.
+    let req = TestRequest::with_uri("/foo.txt")
+        .insert_header((header::ACCEPT_ENCODING, "zstd, identity;q=0"))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(res.headers().get(header::CONTENT_ENCODING), None);
+    assert_eq!(res.headers().get(header::VARY), Some(&vary_ae));
+
+    // Directory index file with uncompressed version only and identity excluded returns 406.
+    let req = TestRequest::with_uri("/")
+        .insert_header((header::ACCEPT_ENCODING, "identity;q=0"))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(res.headers().get(header::CONTENT_ENCODING), None);
+    assert_eq!(res.headers().get(header::VARY), Some(&vary_ae));
+}
