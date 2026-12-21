@@ -11,6 +11,8 @@
 - Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
 - Finish reading partial HTTP/1 response headers after an upload write fails.
 - Continue an HTTP/1 upload when a successful streaming response includes `Connection: close`.
+- Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
+- Release the HTTP/1 connection slot as soon as a close-delimited response body ends, not when the response is dropped.
 
 ## 3.11.3
 

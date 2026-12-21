@@ -347,7 +347,14 @@ fn response_payload<Io: ConnectionIo>(
 
                 return Poll::Ready(None);
             }
-            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(None) => {
+                // A close-delimited body ended with the connection; drop it so the pool
+                // permit is freed while the response is still held.
+                io.io_mut().on_release(false);
+                framed = None;
+
+                return Poll::Ready(None);
+            }
             Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
             Poll::Pending => Poll::Pending,
         };

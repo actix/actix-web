@@ -853,9 +853,9 @@ async fn client_unread_response() {
     let mut res = req.send().await.unwrap();
     assert!(res.status().is_success());
 
-    // awc does not read all bytes unless content-length is specified
+    // with no content-length or chunked encoding, the body runs until the server closes
     let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(b""));
+    assert_eq!(bytes, Bytes::from_static(b"welcome!"));
 }
 
 #[tokio::test(flavor = "local")]
