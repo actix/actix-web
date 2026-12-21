@@ -398,3 +398,55 @@ async fn h2_idle_upload_ends_when_the_server_resets_the_stream() {
 
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test(flavor = "local")]
+async fn h2_request_body_error_after_the_response_body_is_returned() {
+    let srv = test_server(|| {
+        HttpService::build()
+            .h2(|mut req: Request| {
+                let mut payload = req.take_payload();
+
+                // keep reading the request after the response is complete
+                actix_rt::spawn(async move { while let Some(Ok(_)) = payload.next().await {} });
+
+                async { Ok::<_, Infallible>(Response::ok().set_body("done")) }
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let body =
+        stream::once(async { Ok(Bytes::from_static(b"one")) }).chain(stream::once(async move {
+            rx.await.unwrap();
+            Err(std::io::Error::other("body failed"))
+        }));
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_stream(Box::pin(body))
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response head was not read during the upload")
+        .unwrap();
+
+    assert_eq!(res.next().await.unwrap().unwrap(), "done");
+    tx.send(()).unwrap();
+
+    // the response can end with an empty chunk
+    let err = async {
+        loop {
+            match res.next().await.expect("request body error was lost") {
+                Ok(chunk) => assert!(chunk.is_empty()),
+                Err(err) => break err,
+            }
+        }
+    }
+    .timeout(Duration::from_secs(15))
+    .await
+    .expect("response body stalled");
+
+    assert!(err.to_string().contains("body failed"), "{err}");
+    assert!(res.next().await.is_none());
+}

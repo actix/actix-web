@@ -5,6 +5,7 @@
 
 use std::{
     future::Future,
+    io,
     pin::{pin, Pin},
     task::{Context, Poll},
 };
@@ -248,14 +249,15 @@ fn response_payload(
             }
         }
 
-        // If the request body fails, the stream is reset and the response body reports it.
-        let upload = poll_upload(&mut upload, cx);
-
-        if body.is_some() {
-            return Poll::Pending;
+        match poll_upload(&mut upload, cx) {
+            // `send_body` has reset the stream, so the response cannot complete either
+            Poll::Ready(Err(err)) => {
+                body = None;
+                Poll::Ready(Some(Err(io::Error::other(err.to_string()).into())))
+            }
+            Poll::Ready(Ok(())) if body.is_none() => Poll::Ready(None),
+            _ => Poll::Pending,
         }
-
-        upload.map(|_| None)
     });
 
     Payload::Stream {
