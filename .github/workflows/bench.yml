@@ -60,7 +60,7 @@ concurrency:
 jobs:
   build:
     name: Build benchmarks
-    runs-on: blacksmith-2vcpu-ubuntu-2204-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -99,7 +99,7 @@ jobs:
   benchmarks:
     name: Run benchmarks
     needs: build
-    runs-on: codspeed-macro-arm64-graviton-ubuntu-22-04
+    runs-on: codspeed-macro-x64-ryzen-9950x-ubuntu-24-04
     timeout-minutes: 10
     permissions:
       contents: read
