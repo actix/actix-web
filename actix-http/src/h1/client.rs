@@ -292,6 +292,22 @@ mod tests {
 
     use super::*;
 
+    fn codec_after_request(method: Method) -> ClientCodec {
+        let mut codec = ClientCodec::default();
+        let mut head = crate::RequestHead::default();
+        head.method = method;
+
+        codec
+            .encode(
+                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
+                &mut BytesMut::new(),
+            )
+            .unwrap();
+        assert!(codec.keep_alive());
+
+        codec
+    }
+
     fn payload_after(response: &[u8]) -> (ClientPayloadCodec, BytesMut) {
         let mut codec = ClientCodec::default();
         let mut buf = BytesMut::from(response);
@@ -334,41 +350,25 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn http11_response_without_length_reads_until_close() {
-        let mut codec = ClientCodec::default();
-        let mut dst = BytesMut::new();
-        codec
-            .encode(
-                Message::Item((
-                    RequestHeadType::Owned(crate::RequestHead::default()),
-                    BodySize::None,
-                )),
-                &mut dst,
-            )
-            .unwrap();
-        assert!(codec.keep_alive());
+        let mut codec = codec_after_request(Method::GET);
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
 
-        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\nhello");
         codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Payload);
+
         let mut codec = codec.into_payload_codec();
         assert!(!codec.keep_alive());
 
-        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
-        assert_eq!(&chunk[..], b"hello");
-        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
-    }
+        for part in [b"hel".as_slice(), b"lo"] {
+            assert!(codec.decode(&mut buf).unwrap().is_none());
+            buf.extend_from_slice(part);
 
-    fn codec_after_request(method: Method) -> ClientCodec {
-        let mut codec = ClientCodec::default();
-        let mut head = crate::RequestHead::default();
-        head.method = method;
-        codec
-            .encode(
-                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
-                &mut BytesMut::new(),
-            )
-            .unwrap();
-        assert!(codec.keep_alive());
-        codec
+            let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+            assert_eq!(&chunk[..], part);
+        }
+
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
     }
 
     #[tokio::test(flavor = "local")]
@@ -415,19 +415,9 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn head_response_without_length_keeps_connection() {
-        let mut codec = ClientCodec::default();
-        let mut head = crate::RequestHead::default();
-        head.method = Method::HEAD;
-        let mut dst = BytesMut::new();
-        codec
-            .encode(
-                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
-                &mut dst,
-            )
-            .unwrap();
-        assert!(codec.keep_alive());
-
+        let mut codec = codec_after_request(Method::HEAD);
         let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+
         codec.decode(&mut buf).unwrap().unwrap();
         assert_eq!(codec.message_type(), MessageType::None);
         assert!(codec.keep_alive());

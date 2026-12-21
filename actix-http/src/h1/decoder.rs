@@ -1321,21 +1321,6 @@ mod tests {
     }
 
     #[test]
-    fn test_response_http11_without_length_reads_until_eof() {
-        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntest data");
-
-        let mut reader = MessageDecoder::<ResponseHead>::default();
-        let (_msg, pl) = reader.decode(&mut buf).unwrap().unwrap();
-        let mut pl = match pl {
-            PayloadType::Payload(pl) => pl,
-            other => panic!("expected close-delimited response payload, got {other:?}"),
-        };
-
-        let chunk = pl.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(chunk, PayloadItem::Chunk(Bytes::from_static(b"test data")));
-    }
-
-    #[test]
     fn test_response_zero_content_length_has_no_payload() {
         for version in ["HTTP/1.0", "HTTP/1.1"] {
             let next = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
@@ -1352,58 +1337,41 @@ mod tests {
 
     #[test]
     fn websocket_response_framing_depends_on_status_and_length() {
-        for length in ["", "Content-Length: 0\r\n"] {
-            let mut buf = BytesMut::from(
-                format!(
-                    "HTTP/1.1 101 Switching Protocols\r\n\
-                     Connection: Upgrade\r\n\
-                     Upgrade: websocket\r\n\
-                     {length}\r\n\
-                     data"
-                )
-                .as_str(),
+        fn decode(status: StatusCode, length: &str, tail: &str) -> (PayloadType, BytesMut) {
+            let response = format!(
+                "HTTP/1.1 {status}\r\n\
+                 Connection: Upgrade\r\n\
+                 Upgrade: websocket\r\n\
+                 {length}\r\n\
+                 {tail}"
             );
 
+            let mut buf = BytesMut::from(response.as_str());
             let mut reader = MessageDecoder::<ResponseHead>::default();
-            let (_, pl) = reader.decode(&mut buf).unwrap().unwrap();
-            assert!(matches!(pl, PayloadType::Stream(_)));
-            assert_eq!(&buf[..], b"data");
+            let (res, pl) = reader.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(res.status, status);
+            assert_eq!(&buf[..], tail.as_bytes());
+
+            (pl, buf)
         }
 
-        let mut buf = BytesMut::from(
-            "HTTP/1.1 426 Upgrade Required\r\n\
-             Connection: Upgrade\r\n\
-             Upgrade: websocket\r\n\r\n\
-             data",
-        );
+        let zero = "Content-Length: 0\r\n";
+        for length in ["", zero] {
+            let (pl, _) = decode(StatusCode::SWITCHING_PROTOCOLS, length, "data");
+            assert!(
+                matches!(pl, PayloadType::Stream(_)),
+                "{length:?}: got {pl:?}"
+            );
+        }
 
-        let mut reader = MessageDecoder::<ResponseHead>::default();
-        let (_, pl) = reader.decode(&mut buf).unwrap().unwrap();
+        let (pl, mut buf) = decode(StatusCode::UPGRADE_REQUIRED, "", "data");
         let mut pl = pl.unwrap();
         assert!(pl.is_close_delimited());
         assert_eq!(pl.decode(&mut buf).unwrap().unwrap().chunk(), b"data"[..]);
-    }
 
-    #[test]
-    fn upgrade_websocket_does_not_hide_zero_response_content_length() {
         let next = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        let mut buf = BytesMut::from(
-            format!(
-                "HTTP/1.1 426 Upgrade Required\r\n\
-                 Connection: Upgrade\r\n\
-                 Upgrade: websocket\r\n\
-                 Content-Length: 0\r\n\
-                 \r\n\
-                 {next}"
-            )
-            .as_str(),
-        );
-
-        let mut reader = MessageDecoder::<ResponseHead>::default();
-        let (res, pl) = reader.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(res.status, StatusCode::UPGRADE_REQUIRED);
+        let (pl, _) = decode(StatusCode::UPGRADE_REQUIRED, zero, next);
         assert!(matches!(pl, PayloadType::None), "got {pl:?}");
-        assert_eq!(&buf[..], next.as_bytes());
     }
 
     #[test]
