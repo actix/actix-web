@@ -159,11 +159,13 @@ impl ResponseBuilder {
         V: TryIntoHeaderValue,
     {
         if let Some(parts) = self.inner() {
-            parts.set_connection_type(ConnectionType::Upgrade);
-        }
-
-        if let Ok(value) = value.try_into_value() {
-            self.insert_header((header::UPGRADE, value));
+            match value.try_into_value() {
+                Ok(value) => {
+                    parts.set_connection_type(ConnectionType::Upgrade);
+                    parts.headers.insert(header::UPGRADE, value);
+                }
+                Err(err) => self.set_error(err.into()),
+            }
         }
 
         self
@@ -386,6 +388,16 @@ mod tests {
 
         assert_eq!(resp.head().connection_type(), ConnectionType::Upgrade);
         assert!(resp.upgrade());
+    }
+
+    #[test]
+    fn test_upgrade_invalid_header_value() {
+        let resp = Response::build(StatusCode::SWITCHING_PROTOCOLS)
+            .upgrade("web\nsocket")
+            .finish();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!resp.upgrade());
     }
 
     #[test]
