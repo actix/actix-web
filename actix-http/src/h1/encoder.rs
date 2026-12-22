@@ -73,15 +73,10 @@ pub(crate) trait MessageType: Sized {
         // Content length
         if let Some(status) = self.status() {
             match status {
-                StatusCode::CONTINUE
-                | StatusCode::SWITCHING_PROTOCOLS
-                | StatusCode::PROCESSING
-                | StatusCode::NO_CONTENT => {
-                    // skip content-length and transfer-encoding headers
-                    // see https://www.rfc-editor.org/info/rfc7230/#section-3.3.1
-                    // and https://www.rfc-editor.org/info/rfc7230/#section-3.3.2
+                status if status.is_informational() || status == StatusCode::NO_CONTENT => {
+                    // Omit Content-Length (RFC 9110 §8.6) and Transfer-Encoding (RFC 9112 §6.1).
                     skip_len = true;
-                    length = BodySize::None
+                    length = BodySize::None;
                 }
 
                 StatusCode::NOT_MODIFIED => {

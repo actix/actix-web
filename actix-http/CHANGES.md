@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Omit `Content-Length` and `Transfer-Encoding` from all HTTP/1 informational (1xx) responses, including `103 Early Hints`.
 - Preserve the explicit connection type when creating a `ResponseBuilder` from a borrowed `ResponseHead`.
 - Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
 - Pause HTTP/1 payload decoding when `h1::Payload::unread_data()` brings the buffer to 32 KiB or more.
