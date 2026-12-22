@@ -11,6 +11,7 @@
 - Add `ContentDisposition::inline()`.
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
+- `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 
 ## 4.24.2
 
