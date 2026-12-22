@@ -88,7 +88,7 @@ impl ServiceConfigBuilder {
 
     /// Sets connection keep-alive setting
     pub fn keep_alive(mut self, keep_alive: KeepAlive) -> Self {
-        self.inner.keep_alive = keep_alive;
+        self.inner.keep_alive = keep_alive.normalize();
         self
     }
 
@@ -443,6 +443,24 @@ mod tests {
 
         sleep(Duration::from_secs(5)).await;
         assert!(!worker.is_woken());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn builder_zero_timeout_disables_keep_alive() {
+        use tokio_util::codec::Decoder as _;
+
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(Duration::ZERO))
+            .build();
+
+        assert_eq!(settings.keep_alive(), KeepAlive::Disabled);
+
+        let mut codec = crate::h1::Codec::new(settings);
+        assert!(!codec.keep_alive_enabled());
+
+        let mut request = BytesMut::from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        codec.decode(&mut request).unwrap().unwrap();
+        assert!(!codec.keep_alive());
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
