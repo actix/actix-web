@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
