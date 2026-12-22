@@ -79,7 +79,7 @@ impl TestResponse {
         for cookie in self.cookies.delta() {
             use actix_http::header::{self, HeaderValue};
 
-            head.headers.insert(
+            head.headers.append(
                 header::SET_COOKIE,
                 HeaderValue::from_str(&cookie.encoded().to_string()).unwrap(),
             );
@@ -113,5 +113,31 @@ mod tests {
         assert!(res.headers().contains_key(header::SET_COOKIE));
         assert!(res.headers().contains_key(header::DATE));
         assert_eq!(res.version(), Version::HTTP_2);
+    }
+
+    #[cfg(feature = "cookies")]
+    #[test]
+    fn finish_preserves_multiple_cookies() {
+        let res = TestResponse::default()
+            .cookie(Cookie::new("a", "1"))
+            .cookie(Cookie::new("b", "2"))
+            .finish();
+
+        assert_eq!(res.headers().get_all(header::SET_COOKIE).count(), 2);
+        assert_eq!(res.cookie("a").unwrap().value(), "1");
+        assert_eq!(res.cookie("b").unwrap().value(), "2");
+    }
+
+    #[cfg(feature = "cookies")]
+    #[test]
+    fn finish_preserves_appended_set_cookie() {
+        let res = TestResponse::default()
+            .append_header((header::SET_COOKIE, "x=1"))
+            .cookie(Cookie::new("y", "2"))
+            .finish();
+
+        assert_eq!(res.headers().get_all(header::SET_COOKIE).count(), 2);
+        assert_eq!(res.cookie("x").unwrap().value(), "1");
+        assert_eq!(res.cookie("y").unwrap().value(), "2");
     }
 }

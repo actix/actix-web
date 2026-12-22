@@ -236,7 +236,7 @@ impl FromStr for Range {
         let (unit, val) = s.split_once('=').ok_or(ParseError::Header)?;
 
         match (unit, val) {
-            ("bytes", ranges) => {
+            (unit, ranges) if unit.eq_ignore_ascii_case("bytes") => {
                 let ranges = from_comma_delimited(ranges);
 
                 if ranges.is_empty() {
@@ -346,6 +346,13 @@ mod tests {
         let r: Range = Header::parse(&req("custom=1-100,-100")).unwrap();
         let r2 = Range::Unregistered("custom".to_owned(), "1-100,-100".to_owned());
         assert_eq!(r, r2);
+    }
+
+    #[test]
+    fn test_parse_bytes_unit_case_insensitive() {
+        for raw in ["bytes=0-99", "Bytes=0-99", "BYTES=0-99"] {
+            assert_eq!(raw.parse::<Range>().unwrap(), Range::bytes(0, 99), "{raw}");
+        }
     }
 
     #[test]
