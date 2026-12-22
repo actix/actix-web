@@ -8,6 +8,7 @@
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
 - Mark `dev::AppConfig` and its getters as `#[must_use]`.
 - Fix `guard::Host(...).scheme(...)` ignoring the request target's scheme and the listener configuration for path-only requests.
+- Add `guard::Host(...).trust_forwarded(true)` to match the host and scheme supplied by a trusted reverse proxy.
 - Add `ContentDisposition::inline()`.
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.

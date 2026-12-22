@@ -82,8 +82,16 @@ pub struct ConnectionInfo {
     realip_remote_addr: Option<String>,
 }
 
-impl ConnectionInfo {
-    pub(crate) fn new(req: &RequestHead, cfg: &AppConfig) -> ConnectionInfo {
+/// Values supplied by forwarding headers, before any request or server defaults.
+#[derive(Default)]
+pub(crate) struct ForwardedInfo<'a> {
+    pub(crate) host: Option<&'a str>,
+    pub(crate) scheme: Option<&'a str>,
+    realip_remote_addr: Option<&'a str>,
+}
+
+impl<'a> ForwardedInfo<'a> {
+    pub(crate) fn new(req: &'a RequestHead) -> Self {
         let mut host = None;
         let mut scheme = None;
         let mut realip_remote_addr = None;
@@ -127,23 +135,34 @@ impl ConnectionInfo {
             };
         }
 
-        let scheme = scheme
-            .or_else(|| first_header_value(req, &X_FORWARDED_PROTO))
+        Self {
+            host: host.or_else(|| first_header_value(req, &X_FORWARDED_HOST)),
+            scheme: scheme.or_else(|| first_header_value(req, &X_FORWARDED_PROTO)),
+            realip_remote_addr: realip_remote_addr
+                .or_else(|| first_header_value(req, &X_FORWARDED_FOR)),
+        }
+    }
+}
+
+impl ConnectionInfo {
+    pub(crate) fn new(req: &RequestHead, cfg: &AppConfig) -> ConnectionInfo {
+        let forwarded = ForwardedInfo::new(req);
+
+        let scheme = forwarded
+            .scheme
             .or_else(|| req.uri.scheme().map(Scheme::as_str))
             .or_else(|| cfg.secure().then_some("https"))
             .unwrap_or("http")
             .to_owned();
 
-        let host = host
-            .or_else(|| first_header_value(req, &X_FORWARDED_HOST))
+        let host = forwarded
+            .host
             .or_else(|| req.headers.get(&header::HOST)?.to_str().ok())
             .or_else(|| req.uri.authority().map(Authority::as_str))
             .unwrap_or_else(|| cfg.host())
             .to_owned();
 
-        let realip_remote_addr = realip_remote_addr
-            .or_else(|| first_header_value(req, &X_FORWARDED_FOR))
-            .map(str::to_owned);
+        let realip_remote_addr = forwarded.realip_remote_addr.map(str::to_owned);
 
         let peer_addr = req.peer_addr.map(|addr| addr.ip().to_string());
 
