@@ -67,12 +67,16 @@ where
     if !head.as_ref().headers.contains_key(HOST)
         && !head.extra_headers().iter().any(|h| h.contains_key(HOST))
     {
-        if let Some(host) = head.as_ref().uri.host() {
+        let uri = &head.as_ref().uri;
+
+        if let Some(host) = uri.host() {
             let mut wrt = BytesMut::with_capacity(host.len() + 5).writer();
 
-            match head.as_ref().uri.port_u16() {
-                None | Some(80) | Some(443) => write!(wrt, "{}", host)?,
-                Some(port) => write!(wrt, "{}:{}", host, port)?,
+            match (uri.scheme_str(), uri.port_u16()) {
+                (_, None)
+                | (Some("http" | "ws"), Some(80))
+                | (Some("https" | "wss"), Some(443)) => write!(wrt, "{host}")?,
+                (_, Some(port)) => write!(wrt, "{host}:{port}")?,
             };
 
             match wrt.get_mut().split().freeze().try_into_value() {

@@ -54,6 +54,28 @@ async fn simple() {
     assert!(response.status().is_success());
 }
 
+#[tokio::test(flavor = "local")]
+async fn host_header_omits_only_the_default_http_port() {
+    let srv = actix_test::start(|| {
+        App::new().default_service(web::to(|req: HttpRequest| async move {
+            req.headers().get(header::HOST).unwrap().as_bytes().to_vec()
+        }))
+    });
+
+    let client = awc::Client::default();
+
+    for (url, expected) in [
+        ("http://localhost/", "localhost"),
+        ("http://localhost:80/", "localhost"),
+        ("http://localhost:8443/", "localhost:8443"),
+        ("http://localhost:443/", "localhost:443"),
+    ] {
+        let mut res = client.get(url).address(srv.addr()).send().await.unwrap();
+
+        assert_eq!(res.body().await.unwrap(), expected, "{url}");
+    }
+}
+
 // this test should be altered/removed if spawn_local is no longer used in awc
 #[should_panic(expected = "called from outside of a `task::LocalSet`")]
 #[tokio::test(flavor = "current_thread")]

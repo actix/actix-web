@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep non-default ports in the generated HTTP/1 `Host` header, including port 443 for HTTP and port 80 for HTTPS.
 - Preserve existing `Set-Cookie` headers when `TestResponse::finish()` adds cookies.
 - Add `ConnectRequest::append_header()` so middleware can append headers to HTTP and WebSocket requests.
 - Fix `WebsocketsRequest::basic_auth()` and `WebsocketsRequest::bearer_auth()` to replace existing `Authorization` values.

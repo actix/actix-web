@@ -10,11 +10,11 @@ use std::{
     },
 };
 
-use actix_http::HttpService;
+use actix_http::{header, HttpService, Method};
 use actix_http_test::test_server;
 use actix_service::{fn_service, map_config, ServiceFactoryExt};
 use actix_tls::connect::rustls_0_23::webpki_roots_cert_store;
-use actix_web::{dev::AppConfig, http::Version, web, App, HttpResponse};
+use actix_web::{dev::AppConfig, http::Version, web, App, HttpRequest, HttpResponse};
 use rustls::{pki_types::ServerName, ClientConfig, ServerConfig};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
@@ -76,6 +76,30 @@ mod danger {
                 .signature_verification_algorithms
                 .supported_schemes()
         }
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn host_header_omits_only_the_default_https_port() {
+    let cfg = actix_test::config().h1().rustls_0_23(tls_config());
+    let srv = actix_test::start_with(cfg, || {
+        App::new().default_service(web::to(|req: HttpRequest| async move {
+            req.headers().get(header::HOST).unwrap().as_bytes().to_vec()
+        }))
+    });
+
+    for (url, expected) in [
+        ("https://localhost:443/", "localhost"),
+        ("https://localhost:80/", "localhost:80"),
+    ] {
+        let mut res = srv
+            .request(Method::GET, url)
+            .address(srv.addr())
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(res.body().await.unwrap(), expected, "{url}");
     }
 }
 
