@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix `guard::Acceptable` treating `Accept: application/*+xml` as `application/*`.
 - Skip empty parameters in `ContentDisposition::from_raw()` so an extra semicolon does not hide the next parameter.
 - Preserve existing `Cookie` headers when using `TestRequest::cookie()` or `TestRequest::cookie_0_18()`.
 - `guard::Acceptable` now compares structured syntax suffixes such as `+json` and `+xml` when it checks for an exact media type match.
