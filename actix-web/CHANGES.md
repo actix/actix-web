@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve all values configured with `DefaultHeaders::add()` when the response lacks that header.
 - Fix `guard::Acceptable` treating `Accept: application/*+xml` as `application/*`.
 - Skip empty parameters in `ContentDisposition::from_raw()` so an extra semicolon does not hide the next parameter.
 - Preserve existing `Cookie` headers when using `TestRequest::cookie()` or `TestRequest::cookie_0_18()`.

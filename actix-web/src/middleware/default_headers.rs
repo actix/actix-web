@@ -23,7 +23,8 @@ use crate::{
 
 /// Middleware for setting default response headers.
 ///
-/// Headers with the same key that are already set in a response will *not* be overwritten.
+/// If a header is missing from the response, the middleware adds all default values for that header
+/// in the order they were configured. Existing response headers are left unchanged.
 ///
 /// # Examples
 /// ```
@@ -174,10 +175,16 @@ where
         let this = self.project();
         let mut res = ready!(this.fut.poll(cx))?;
 
-        // set response headers
-        for (key, value) in this.inner.headers.iter() {
-            if !res.headers().contains_key(key) {
-                res.headers_mut().insert(key.clone(), value.clone());
+        let defaults = &this.inner.headers;
+        let headers = res.headers_mut();
+
+        for key in defaults.keys() {
+            if headers.contains_key(key) {
+                continue;
+            }
+
+            for value in defaults.get_all(key) {
+                headers.append(key.clone(), value.clone());
             }
         }
 
@@ -193,6 +200,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        http::header::VARY,
         test::{self, TestRequest},
         HttpResponse,
     };
@@ -213,22 +221,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn repeated_default_headers() {
+        let mw = DefaultHeaders::new()
+            .add((VARY, "Origin"))
+            .add((VARY, "Accept-Encoding"))
+            .new_transform(test::ok_service())
+            .await
+            .unwrap();
+
+        let req = TestRequest::default().to_srv_request();
+        let res = mw.call(req).await.unwrap();
+
+        assert_eq!(
+            res.headers().get_all(VARY).collect::<Vec<_>>(),
+            ["Origin", "Accept-Encoding"]
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn no_override_existing() {
         let req = TestRequest::default().to_srv_request();
         let srv = |req: ServiceRequest| {
             ready(Ok(req.into_response(
-                HttpResponse::Ok()
-                    .insert_header((CONTENT_TYPE, "0002"))
-                    .finish(),
+                HttpResponse::Ok().insert_header((VARY, "Accept")).finish(),
             )))
         };
         let mw = DefaultHeaders::new()
-            .add((CONTENT_TYPE, "0001"))
+            .add((VARY, "Origin"))
+            .add((VARY, "Accept-Encoding"))
             .new_transform(srv.into_service())
             .await
             .unwrap();
         let resp = mw.call(req).await.unwrap();
-        assert_eq!(resp.headers().get(CONTENT_TYPE).unwrap(), "0002");
+
+        assert_eq!(resp.headers().get_all(VARY).collect::<Vec<_>>(), ["Accept"]);
     }
 
     #[tokio::test(flavor = "local")]
