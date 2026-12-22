@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accept WebSocket handshakes when `websocket` appears on a later `Upgrade` header line.
 - Return `ProtocolError::InvalidLength` when `ws::Codec` encodes a Close, Ping, or Pong frame with a payload over 125 bytes.
 - Reject new text and binary messages in `ws::Codec::encode()` until the current fragmented message is complete.
 - Return a 500 response from `ResponseBuilder::finish()` when `ResponseBuilder::upgrade()` receives an invalid header value.
