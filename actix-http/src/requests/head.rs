@@ -83,9 +83,12 @@ impl RequestHead {
         }
     }
 
+    /// Sets the connection type of the request, replacing any previous setting.
     #[inline]
-    /// Set connection type of the message
     pub fn set_connection_type(&mut self, ctype: ConnectionType) {
+        self.flags
+            .remove(Flags::CLOSE | Flags::KEEP_ALIVE | Flags::UPGRADE);
+
         match ctype {
             ConnectionType::Close => self.flags.insert(Flags::CLOSE),
             ConnectionType::KeepAlive => self.flags.insert(Flags::KEEP_ALIVE),
@@ -178,6 +181,28 @@ impl AsRef<RequestHead> for RequestHeadType {
         match self {
             RequestHeadType::Owned(head) => head,
             RequestHeadType::Rc(head, _) => head.as_ref(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_connection_type_replaces_previous() {
+        use ConnectionType::{Close, KeepAlive, Upgrade};
+
+        for (first, second) in [(Upgrade, Close), (KeepAlive, Upgrade), (Close, KeepAlive)] {
+            let mut head = RequestHead::default();
+            head.set_camel_case_headers(true);
+
+            head.set_connection_type(first);
+            assert_eq!(head.connection_type(), first);
+
+            head.set_connection_type(second);
+            assert_eq!(head.connection_type(), second, "after {first:?}");
+            assert!(head.camel_case_headers());
         }
     }
 }
