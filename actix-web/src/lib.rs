@@ -66,6 +66,7 @@
 //! - `compress-gzip` - gzip and deflate content encoding compression support (enabled by default)
 //! - `compress-zstd` - zstd content encoding compression support (enabled by default)
 //! - `http2` - HTTP/2 support (enabled by default)
+//! - `experimental-http3` - HTTP/3 support via `quinn` and `h3` crates (exempt from semver guarantees)
 //! - `openssl` - HTTPS support via `openssl` crate
 //! - `rustls` - HTTPS support via `rustls` 0.20 crate
 //! - `rustls-0_21` - HTTPS support via `rustls` 0.21 crate

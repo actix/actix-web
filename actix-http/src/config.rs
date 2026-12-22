@@ -325,6 +325,11 @@ impl ServiceConfig {
         (timeout != Duration::ZERO).then(|| self.now() + timeout)
     }
 
+    #[cfg(feature = "experimental-http3")]
+    pub(crate) fn disconnect_timeout(&self) -> Duration {
+        self.0.client_disconnect_timeout
+    }
+
     /// Whether HTTP/1 connections should support half-closures.
     ///
     /// Clients can choose to shutdown their writer-side of the connection after completing their

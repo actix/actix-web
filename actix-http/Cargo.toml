@@ -19,6 +19,7 @@ rust-version.workspace = true
 [package.metadata.docs.rs]
 features = [
   "http2",
+  "experimental-http3",
   "ws",
   "openssl",
   "rustls-0_20",
@@ -46,6 +47,8 @@ allowed_external_types = [
   "language_tags::*",
   "mime::*",
   "openssl::*",
+  "quinn::*",
+  "quinn_proto::*",
   "rustls::*",
   "tokio_util::*",
   "tokio::*",
@@ -56,6 +59,17 @@ default = []
 
 # HTTP/2 protocol support
 http2 = ["dep:h2", "tokio-util/time"]
+
+# HTTP/3 protocol support (exempt from semver guarantees)
+experimental-http3 = [
+  "http2",
+  "rustls-0_23",
+  "tokio/macros",
+  "dep:h3",
+  "dep:h3-quinn",
+  "dep:http_1",
+  "dep:quinn",
+]
 
 # WebSocket protocol implementation
 ws = ["dep:local-channel", "dep:base64", "dep:rand", "dep:sha1"]
@@ -121,6 +135,12 @@ tracing = { version = "0.1.30", default-features = false, features = ["log"] }
 # http2
 h2 = { version = "0.3.27", optional = true }
 
+# experimental-http3
+h3 = { version = "0.0.9", optional = true }
+h3-quinn = { version = "0.0.12", optional = true }
+http_1 = { package = "http", version = "1", optional = true }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"], optional = true }
+
 # websockets
 base64 = { version = "0.23", optional = true }
 local-channel = { version = "0.1", optional = true }
@@ -167,6 +187,10 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "test_h3"
+required-features = ["experimental-http3"]
 
 [[example]]
 name = "ws"

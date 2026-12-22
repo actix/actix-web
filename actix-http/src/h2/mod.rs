@@ -23,6 +23,8 @@ use crate::{
 mod dispatcher;
 mod service;
 
+#[cfg(feature = "experimental-http3")]
+pub(crate) use self::dispatcher::prepare_response;
 pub use self::{dispatcher::Dispatcher, service::H2Service};
 
 /// HTTP/2 peer stream.

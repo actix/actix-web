@@ -2,20 +2,23 @@
 //!
 //! ## Crate Features
 //!
-//! | Feature             | Functionality                               |
-//! | ------------------- | ------------------------------------------- |
-//! | `http2`             | HTTP/2 support via [h2].                    |
-//! | `openssl`           | TLS support via [OpenSSL].                  |
-//! | `rustls-0_20`       | TLS support via rustls 0.20.                |
-//! | `rustls-0_21`       | TLS support via rustls 0.21.                |
-//! | `rustls-0_22`       | TLS support via rustls 0.22.                |
-//! | `rustls-0_23`       | TLS support via [rustls] 0.23.              |
-//! | `compress-brotli`   | Payload compression support: Brotli.        |
-//! | `compress-gzip`     | Payload compression support: Deflate, Gzip. |
-//! | `compress-zstd`     | Payload compression support: Zstd.          |
-//! | `trust-dns`         | Use [trust-dns] as the client DNS resolver. |
+//! | Feature              | Functionality                               |
+//! | -------------------- | ------------------------------------------- |
+//! | `http2`              | HTTP/2 support via [h2].                    |
+//! | `experimental-http3` | HTTP/3 support via [h3] and [quinn].        |
+//! | `openssl`            | TLS support via [OpenSSL].                  |
+//! | `rustls-0_20`        | TLS support via rustls 0.20.                |
+//! | `rustls-0_21`        | TLS support via rustls 0.21.                |
+//! | `rustls-0_22`        | TLS support via rustls 0.22.                |
+//! | `rustls-0_23`        | TLS support via [rustls] 0.23.              |
+//! | `compress-brotli`    | Payload compression support: Brotli.        |
+//! | `compress-gzip`      | Payload compression support: Deflate, Gzip. |
+//! | `compress-zstd`      | Payload compression support: Zstd.          |
+//! | `trust-dns`          | Use [trust-dns] as the client DNS resolver. |
 //!
 //! [h2]: https://crates.io/crates/h2
+//! [h3]: https://crates.io/crates/h3
+//! [quinn]: https://crates.io/crates/quinn
 //! [OpenSSL]: https://crates.io/crates/openssl
 //! [rustls]: https://crates.io/crates/rustls
 //! [trust-dns]: https://crates.io/crates/trust-dns
@@ -42,6 +45,8 @@ mod extensions;
 pub mod h1;
 #[cfg(feature = "http2")]
 pub mod h2;
+#[cfg(feature = "experimental-http3")]
+pub mod h3;
 pub mod header;
 mod helpers;
 mod http_message;

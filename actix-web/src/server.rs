@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "experimental-http3")]
+use actix_http::header::{HeaderValue, ALT_SVC};
 #[cfg(feature = "__tls")]
 use actix_http::TlsAcceptorConfig;
 use actix_http::{
@@ -425,6 +427,7 @@ where
     ///   Rustls v0.22.
     /// - `actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>` when using
     ///   Rustls v0.23.
+    /// - `actix_http::h3::quinn::Connection` for HTTP/3 connections.
     /// - `actix_web::rt::net::TcpStream` when no encryption is used.
     ///
     /// See the `on_connect` example for additional details.
@@ -693,6 +696,47 @@ where
         let sockets = bind_addrs(addrs, self.backlog)?;
         for lst in sockets {
             self = self.listen_rustls_0_23_inner(lst, config.clone())?;
+        }
+        Ok(self)
+    }
+
+    /// Resolves socket address(es) and binds server to created sockets for HTTP/1.x and HTTP/2
+    /// connections over TCP, and HTTP/3 connections over UDP on the same port.
+    ///
+    /// Browsers only use HTTP/3 after an HTTP/1.x or HTTP/2 response tells them that it is available,
+    /// so an `Alt-Svc` header is added to those responses. Set the header in your app to override it,
+    /// for example when clients connect to a different port than the server is bound to.
+    ///
+    /// See [`bind()`](Self::bind()) for more details on `addrs` argument.
+    ///
+    /// The "http/1.1" and "h2" ALPN protocols are added to any configured ones for TCP. UDP uses "h3".
+    ///
+    /// The application factory is instantiated twice per worker for each address, once for each
+    /// transport.
+    ///
+    /// # Limitations
+    ///
+    /// - [`max_connections()`](Self::max_connections()) and
+    ///   [`max_connection_rate()`](Self::max_connection_rate()) do not apply to HTTP/3 connections.
+    /// - During a graceful shutdown, a worker only waits for its TCP connections. HTTP/3 requests that
+    ///   are still in progress when the last of those has closed are dropped without notifying the
+    ///   client, which then waits until its own timeout.
+    /// - WebSockets are not supported over HTTP/3. Browsers use HTTP/1.1 for them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it is called outside of a Tokio runtime, or if a UDP port is in use. The
+    /// runtime must keep running for as long as the server does.
+    #[cfg(feature = "experimental-http3")]
+    pub fn bind_rustls_0_23_with_http3<A: net::ToSocketAddrs>(
+        mut self,
+        addrs: A,
+        config: actix_tls::accept::rustls_0_23::reexports::ServerConfig,
+    ) -> io::Result<Self> {
+        let sockets = bind_addrs(addrs, self.backlog)?;
+        for lst in sockets {
+            let socket = create_udp_socket(lst.local_addr()?)?;
+            self = self.listen_rustls_0_23_with_http3(lst, socket, config.clone())?;
         }
         Ok(self)
     }
@@ -1192,6 +1236,142 @@ where
         Ok(self)
     }
 
+    /// Binds to existing sockets for accepting HTTP/1.x and HTTP/2 connections over TCP, and HTTP/3
+    /// connections over UDP.
+    ///
+    /// Clients are told about the port of `socket`, but not its IP address, so both sockets should be
+    /// bound to the same one. See [`bind_rustls_0_23_with_http3()`] for more details, and
+    /// [`listen()`](Self::listen()) for more details on the `lst` argument.
+    ///
+    /// [`bind_rustls_0_23_with_http3()`]: Self::bind_rustls_0_23_with_http3()
+    #[cfg(feature = "experimental-http3")]
+    pub fn listen_rustls_0_23_with_http3(
+        mut self,
+        lst: net::TcpListener,
+        socket: net::UdpSocket,
+        config: actix_tls::accept::rustls_0_23::reexports::ServerConfig,
+    ) -> io::Result<Self> {
+        use actix_http::h3::{self, quinn};
+
+        let factory = self.factory.clone();
+        let cfg = Arc::clone(&self.config);
+        let addr = lst.local_addr()?;
+        let h3_addr = socket.local_addr()?;
+
+        let runtime = quinn::default_runtime()
+            .ok_or_else(|| io::Error::other("HTTP/3 sockets must be bound in a Tokio runtime"))?;
+
+        // The endpoint is shared by all workers, and each connection stays on the worker that
+        // accepted it. One socket per worker with `SO_REUSEPORT` would not work as well because the
+        // kernel sends packets to another worker when the client's address changes.
+        let endpoint = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(h3::server_config(config.clone())?),
+            socket,
+            runtime,
+        )?;
+
+        let alt_svc = HeaderValue::try_from(format!("h3=\":{}\"; ma=86400", h3_addr.port()))
+            .map_err(io::Error::other)?;
+
+        self.sockets.push(Socket {
+            addr,
+            scheme: "https",
+        });
+
+        let on_connect_fn = self.on_connect_fn.clone();
+        let graceful_shutdown_signal = self.graceful_shutdown_signal.clone();
+
+        self.builder =
+            self.builder
+                .listen(format!("actix-web-service-{}", addr), lst, move || {
+                    let c = cfg.lock().unwrap();
+                    let host = c.host.clone().unwrap_or_else(|| format!("{}", addr));
+                    let alt_svc = alt_svc.clone();
+
+                    let shutdown_signal = graceful_shutdown_signal.clone();
+                    let mut svc = HttpService::build()
+                        .graceful_shutdown_signal(move || {
+                            let signal = shutdown_signal.clone();
+                            async move { signal.notified().await }
+                        })
+                        .keep_alive(c.keep_alive)
+                        .client_request_timeout(c.client_request_timeout)
+                        .h1_allow_half_closed(c.h1_allow_half_closed)
+                        .client_disconnect_timeout(c.client_disconnect_timeout);
+
+                    if let Some(enabled) = c.tcp_nodelay {
+                        svc = svc.tcp_nodelay(enabled);
+                    }
+
+                    if let Some(size) = c.h1_write_buffer_size {
+                        svc = svc.h1_write_buffer_size(size);
+                    }
+
+                    svc = c.apply_h2_settings(svc);
+
+                    let shutdown_signal = graceful_shutdown_signal.clone();
+                    let mut h3_svc = HttpService::build()
+                        .graceful_shutdown_signal(move || {
+                            let signal = shutdown_signal.clone();
+                            async move { signal.notified().await }
+                        })
+                        .keep_alive(c.keep_alive)
+                        .client_request_timeout(c.client_request_timeout)
+                        .client_disconnect_timeout(c.client_disconnect_timeout)
+                        .local_addr(h3_addr);
+
+                    if let Some(handler) = on_connect_fn.clone() {
+                        let h3_handler = Arc::clone(&handler);
+
+                        svc = svc
+                            .on_connect_ext(move |io: &_, ext: _| (handler)(io as &dyn Any, ext));
+                        h3_svc = h3_svc.on_connect_ext(move |io: &quinn::Connection, ext: _| {
+                            (h3_handler)(io as &dyn Any, ext)
+                        });
+                    };
+
+                    let fac = factory()
+                        .into_factory()
+                        .map(move |res: S::Response| {
+                            let mut res: Response<B> = res.into();
+                            let headers = res.headers_mut();
+
+                            if !headers.contains_key(ALT_SVC) {
+                                headers.insert(ALT_SVC, alt_svc.clone());
+                            }
+
+                            res
+                        })
+                        .map_err(|err| err.into().error_response());
+
+                    let h3_fac = factory()
+                        .into_factory()
+                        .map_err(|err| err.into().error_response());
+
+                    let acceptor_config = match c.tls_handshake_timeout {
+                        Some(dur) => TlsAcceptorConfig::default().handshake_timeout(dur),
+                        None => TlsAcceptorConfig::default(),
+                    };
+
+                    let h3_host = host.clone();
+
+                    http3::WithHttp3 {
+                        tcp: svc
+                            .finish(map_config(fac, move |_| {
+                                AppConfig::from_parts(true, host.clone(), addr)
+                            }))
+                            .rustls_0_23_with_config(config.clone(), acceptor_config),
+                        h3: h3_svc.h3(map_config(h3_fac, move |_| {
+                            AppConfig::from_parts(true, h3_host.clone(), h3_addr)
+                        })),
+                        endpoint: endpoint.clone(),
+                    }
+                })?;
+
+        Ok(self)
+    }
+
     /// Binds to existing listener for accepting incoming TLS connection requests using OpenSSL.
     ///
     /// See [`listen()`](Self::listen) for more details on the `lst` argument.
@@ -1476,6 +1656,132 @@ fn create_tcp_listener(addr: net::SocketAddr, backlog: u32) -> io::Result<net::T
     let backlog = cmp::min(backlog, i32::MAX as u32) as i32;
     socket.listen(backlog)?;
     Ok(net::TcpListener::from(socket))
+}
+
+/// Creates a UDP socket from socket address.
+#[cfg(feature = "experimental-http3")]
+fn create_udp_socket(addr: net::SocketAddr) -> io::Result<net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    // Accept IPv4 traffic on [::] like the TCP listener does. See `create_tcp_listener`.
+    #[cfg(windows)]
+    if addr.is_ipv6() {
+        if let Err(err) = socket.set_only_v6(false) {
+            log::warn!("failed to set IPV6_V6ONLY=false: {err}");
+        }
+    }
+    socket.bind(&addr.into())?;
+    Ok(net::UdpSocket::from(socket))
+}
+
+/// Integration of HTTP/3 into `actix-server`, which can only run services for TCP listeners.
+#[cfg(feature = "experimental-http3")]
+mod http3 {
+    use std::{
+        fmt,
+        future::poll_fn,
+        task::{Context, Poll},
+    };
+
+    use actix_http::h3::quinn;
+    use actix_rt::{net::TcpStream, task::JoinHandle};
+    use actix_service::{Service, ServiceFactory};
+    use futures_core::future::LocalBoxFuture;
+
+    /// Service factory for a TCP listener that also accepts HTTP/3 connections on each worker.
+    pub(super) struct WithHttp3<T, H> {
+        pub(super) tcp: T,
+        pub(super) h3: H,
+        pub(super) endpoint: quinn::Endpoint,
+    }
+
+    impl<T, H> ServiceFactory<TcpStream> for WithHttp3<T, H>
+    where
+        T: ServiceFactory<TcpStream, Config = ()>,
+        T::Future: 'static,
+        T::InitError: fmt::Debug,
+
+        H: ServiceFactory<quinn::Incoming, Config = ()>,
+        H::Service: 'static,
+        H::Future: 'static,
+        H::Error: fmt::Display,
+        H::InitError: fmt::Debug,
+        <H::Service as Service<quinn::Incoming>>::Future: 'static,
+    {
+        type Response = T::Response;
+        type Error = T::Error;
+        type Config = ();
+        type Service = WithHttp3Service<T::Service>;
+        type InitError = ();
+        type Future = LocalBoxFuture<'static, Result<Self::Service, Self::InitError>>;
+
+        fn new_service(&self, _: ()) -> Self::Future {
+            let tcp = self.tcp.new_service(());
+            let h3 = self.h3.new_service(());
+            let endpoint = self.endpoint.clone();
+
+            Box::pin(async move {
+                let tcp = tcp
+                    .await
+                    .map_err(|err| log::error!("Cannot create TCP service: {err:?}"))?;
+                let h3 = h3
+                    .await
+                    .map_err(|err| log::error!("Cannot create HTTP/3 service: {err:?}"))?;
+
+                Ok(WithHttp3Service {
+                    tcp,
+                    accept_task: actix_rt::spawn(accept(endpoint, h3)),
+                })
+            })
+        }
+    }
+
+    pub(super) struct WithHttp3Service<T> {
+        tcp: T,
+        accept_task: JoinHandle<()>,
+    }
+
+    impl<T: Service<TcpStream>> Service<TcpStream> for WithHttp3Service<T> {
+        type Response = T::Response;
+        type Error = T::Error;
+        type Future = T::Future;
+
+        fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.tcp.poll_ready(cx)
+        }
+
+        fn call(&self, io: TcpStream) -> Self::Future {
+            self.tcp.call(io)
+        }
+    }
+
+    impl<T> Drop for WithHttp3Service<T> {
+        fn drop(&mut self) {
+            self.accept_task.abort();
+        }
+    }
+
+    async fn accept<H>(endpoint: quinn::Endpoint, service: H)
+    where
+        H: Service<quinn::Incoming>,
+        H::Error: fmt::Display,
+        H::Future: 'static,
+    {
+        while let Some(conn) = endpoint.accept().await {
+            if poll_fn(|cx| service.poll_ready(cx)).await.is_err() {
+                conn.refuse();
+                continue;
+            }
+
+            let fut = service.call(conn);
+
+            actix_rt::spawn(async move {
+                if let Err(err) = fut.await {
+                    log::trace!("HTTP/3 connection error: {err}");
+                }
+            });
+        }
+    }
 }
 
 /// Configures OpenSSL acceptor `builder` with ALPN protocols.

@@ -402,3 +402,39 @@ where
             .on_connect_ext(self.on_connect_ext)
     }
 }
+
+#[cfg(feature = "experimental-http3")]
+impl<S, X, U> HttpServiceBuilder<crate::h3::quinn::Connection, S, X, U>
+where
+    S: ServiceFactory<Request, Config = ()>,
+    S::Error: Into<Response<BoxBody>> + 'static,
+    <S::Service as Service<Request>>::Future: 'static,
+{
+    /// Finish service configuration and create a service for the HTTP/3 protocol.
+    ///
+    /// Of the timeouts, [`keep_alive()`](Self::keep_alive()) closes connections that have no
+    /// requests in flight, [`client_request_timeout()`](Self::client_request_timeout()) limits the
+    /// QUIC handshake and the time to receive each request head, and
+    /// [`client_disconnect_timeout()`](Self::client_disconnect_timeout()) is how long the client has
+    /// to close the connection after the server asks it to. HTTP/1 and HTTP/2 settings are ignored.
+    ///
+    /// See the [`h3`](crate::h3) module for details.
+    pub fn h3<F, B>(self, service: F) -> crate::h3::H3Service<S, B>
+    where
+        F: IntoServiceFactory<S, Request>,
+        S::Response: Into<Response<B>> + 'static,
+
+        B: MessageBody + 'static,
+    {
+        let cfg = ServiceConfigBuilder::new()
+            .keep_alive(self.keep_alive)
+            .client_request_timeout(self.client_request_timeout)
+            .client_disconnect_timeout(self.client_disconnect_timeout)
+            .secure(true)
+            .local_addr(self.local_addr)
+            .graceful_shutdown_signal(self.graceful_shutdown_signal)
+            .build();
+
+        crate::h3::H3Service::with_config(cfg, service, self.on_connect_ext)
+    }
+}

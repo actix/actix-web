@@ -304,7 +304,7 @@ where
     Ok(())
 }
 
-fn prepare_response(
+pub(crate) fn prepare_response(
     config: ServiceConfig,
     head: &ResponseHead,
     size: &mut BodySize,

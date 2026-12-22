@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `experimental-http3` crate feature with `HttpServer::{bind_rustls_0_23_with_http3, listen_rustls_0_23_with_http3}()` methods for serving HTTP/3 alongside HTTP/1.x and HTTP/2. It is exempt from semver guarantees.
 - Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
 - Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
 - Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.

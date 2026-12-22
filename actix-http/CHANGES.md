@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `experimental-http3` crate feature with an `h3` module and `HttpServiceBuilder::h3()` method for serving HTTP/3 connections. It is exempt from semver guarantees.
 - Accept WebSocket handshakes when `websocket` appears on a later `Upgrade` header line.
 - Return `ProtocolError::InvalidLength` when `ws::Codec` encodes a Close, Ping, or Pong frame with a payload over 125 bytes.
 - Reject new text and binary messages in `ws::Codec::encode()` until the current fragmented message is complete.

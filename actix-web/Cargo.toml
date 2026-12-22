@@ -20,6 +20,7 @@ rust-version.workspace = true
 features = [
   "macros",
   "http2",
+  "experimental-http3",
   "openssl",
   "rustls-0_20",
   "rustls-0_21",
@@ -90,6 +91,9 @@ secure-cookies = ["cookies", "cookie/secure", "cookie_0_18?/secure"]
 
 # HTTP/2 support (including h2c)
 http2 = ["actix-http/http2"]
+
+# HTTP/3 support (exempt from semver guarantees)
+experimental-http3 = ["http2", "rustls-0_23", "actix-http/experimental-http3"]
 
 # WebSocket support
 ws = ["actix-http/ws"]
@@ -183,6 +187,9 @@ core_affinity = "0.8"
 divan = { package = "codspeed-divan-compat", version = "4" }
 flate2 = "1.0.13"
 futures-util = { version = "0.3.17", default-features = false, features = ["std"] }
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http_1 = { package = "http", version = "1" }
 rand = "0.10.1"
 rcgen = "0.14"
 rustls-pki-types = "1.13.1"
@@ -207,9 +214,17 @@ required-features = ["compress-brotli", "compress-gzip", "compress-zstd", "cooki
 name = "compression"
 required-features = ["compress-brotli", "compress-gzip", "compress-zstd"]
 
+[[test]]
+name = "test_http3"
+required-features = ["experimental-http3"]
+
 [[example]]
 name = "basic"
 required-features = ["compress-gzip"]
+
+[[example]]
+name = "http3"
+required-features = ["experimental-http3"]
 
 [[example]]
 name = "uds"
