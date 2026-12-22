@@ -626,7 +626,7 @@ impl Format {
     pub fn new(s: &str) -> Format {
         log::trace!("Access log format: {}", s);
         let fmt = Regex::new(
-            r"%(\{redacted(?::([^}]*))?\}([rU])|\{([A-Za-z0-9\-_]+)\}([aioerU]|x[io])|[%atPrUsbTD]?)",
+            r"%(\{redacted(?::([^}]*))?\}([rU])|\{([A-Za-z0-9\-_]+)\}([aioerU]|x[io])|[%atrUsbTD])",
         )
         .unwrap();
 
@@ -668,8 +668,7 @@ impl Format {
                     _ => unreachable!(),
                 })
             } else {
-                let m = cap.get(1).unwrap();
-                results.push(match m.as_str() {
+                results.push(match cap.get(1).unwrap().as_str() {
                     "%" => FormatText::Percent,
                     "a" => FormatText::RemoteAddr,
                     "t" => FormatText::RequestTime,
@@ -679,7 +678,7 @@ impl Format {
                     "U" => FormatText::UrlPath,
                     "T" => FormatText::Time,
                     "D" => FormatText::TimeMillis,
-                    _ => FormatText::Str(m.as_str().to_owned()),
+                    _ => unreachable!(),
                 });
             }
         }
@@ -1499,6 +1498,14 @@ mod tests {
         };
 
         format!("{}", FormatDisplay(&render))
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_literal_percent_sequences() {
+        assert_eq!(
+            render_format("%% %z %{x}a %{x:y}i %P %s cpu 100%", "/"),
+            "% %z %{x}a %{x:y}i %P 200 cpu 100%"
+        );
     }
 
     #[tokio::test(flavor = "local")]
