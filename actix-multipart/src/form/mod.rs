@@ -290,6 +290,9 @@ impl Limits {
     /// This function should be called within a [`FieldReader`] when reading each chunk of a field
     /// to ensure that the form limits are not exceeded.
     ///
+    /// If the chunk exceeds any applicable limit, this method returns an error and leaves all
+    /// limits unchanged.
+    ///
     /// # Arguments
     ///
     /// * `bytes` - The number of bytes being read from this chunk
@@ -299,24 +302,23 @@ impl Limits {
         bytes: usize,
         in_memory: bool,
     ) -> Result<(), MultipartError> {
-        self.total_limit_remaining = self
-            .total_limit_remaining
-            .checked_sub(bytes)
-            .ok_or(MultipartError::Payload(PayloadError::Overflow))?;
-
-        if in_memory {
-            self.memory_limit_remaining = self
-                .memory_limit_remaining
-                .checked_sub(bytes)
-                .ok_or(MultipartError::Payload(PayloadError::Overflow))?;
+        if bytes > self.total_limit_remaining
+            || (in_memory && bytes > self.memory_limit_remaining)
+            || self
+                .field_limit_remaining
+                .is_some_and(|limit| bytes > limit)
+        {
+            return Err(MultipartError::Payload(PayloadError::Overflow));
         }
 
-        if let Some(field_limit) = self.field_limit_remaining {
-            self.field_limit_remaining = Some(
-                field_limit
-                    .checked_sub(bytes)
-                    .ok_or(MultipartError::Payload(PayloadError::Overflow))?,
-            );
+        self.total_limit_remaining -= bytes;
+
+        if in_memory {
+            self.memory_limit_remaining -= bytes;
+        }
+
+        if let Some(field_limit) = &mut self.field_limit_remaining {
+            *field_limit -= bytes;
         }
 
         Ok(())
@@ -611,6 +613,7 @@ mod tests {
     use actix_test::TestServer;
     use actix_web::{
         dev::Payload,
+        error::PayloadError,
         http::StatusCode,
         post,
         test::{call_service, init_service, TestRequest},
@@ -1065,6 +1068,31 @@ mod tests {
     async fn test_upload_limits_file(form: MultipartForm<TestFileUploadLimits>) -> impl Responder {
         assert!(form.field.size > 0);
         HttpResponse::Ok().finish()
+    }
+
+    #[test]
+    fn overflow_preserves_limits() {
+        for (total, memory, field, in_memory) in [
+            (5, 50, None, true),
+            (100, 50, Some(5), false),
+            (100, 50, Some(5), true),
+            (100, 5, None, true),
+        ] {
+            let mut limits = Limits::new(total, memory);
+            limits.field_limit_remaining = field;
+
+            assert!(matches!(
+                limits.try_consume_limits(10, in_memory),
+                Err(MultipartError::Payload(PayloadError::Overflow))
+            ));
+
+            let remaining = (
+                limits.total_limit_remaining,
+                limits.memory_limit_remaining,
+                limits.field_limit_remaining,
+            );
+            assert_eq!(remaining, (total, memory, field));
+        }
     }
 
     #[tokio::test(flavor = "local")]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Leave all limits unchanged when `form::Limits::try_consume_limits()` rejects a chunk.
 - Quote field names and filenames only when needed in multipart test payloads. Escape double quotes and backslashes.
 
 ## 0.8.11
