@@ -303,6 +303,10 @@ impl<'a> From<&'a ResponseHead> for ResponseBuilder {
         msg.version = head.version;
         msg.reason = head.reason;
 
+        if let Some(ty) = head.conn_type() {
+            msg.set_connection_type(ty);
+        }
+
         for (k, v) in head.headers.iter() {
             msg.headers.append(k.clone(), v.clone());
         }
@@ -401,6 +405,26 @@ mod tests {
             .content_type(mime::TEXT_JAVASCRIPT)
             .body(Bytes::new());
         assert_eq!(resp.headers().get(CONTENT_TYPE).unwrap(), "text/javascript");
+    }
+
+    #[test]
+    fn from_head_preserves_connection_type() {
+        for ty in [
+            None,
+            Some(ConnectionType::Close),
+            Some(ConnectionType::KeepAlive),
+            Some(ConnectionType::Upgrade),
+        ] {
+            let mut head = ResponseHead::new(StatusCode::OK);
+            if let Some(ty) = ty {
+                head.set_connection_type(ty);
+            }
+
+            let res = ResponseBuilder::from(&head).finish();
+
+            assert_eq!(res.head().connection_type(), head.connection_type());
+            assert_eq!(res.head().conn_type(), ty);
+        }
     }
 
     #[test]
