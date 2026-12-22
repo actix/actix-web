@@ -11,9 +11,12 @@ use super::{Guard, GuardContext};
 /// - return false if host cannot be determined;
 ///
 /// # Matching Scheme
-/// Optionally, this guard can match against the host's scheme. Set the scheme for matching using
-/// `Host(host).scheme(protocol)`. If the request's scheme cannot be determined, it will not prevent
-/// the guard from matching successfully.
+/// Use `Host(host).scheme(scheme)` to match the scheme. The guard checks the request target first,
+/// then the `Host` header. For a path such as `/admin` with no explicit scheme, the guard uses the
+/// listener configuration (`https` for TLS, otherwise `http`). If the scheme is unknown, the guard
+/// matches on the host alone.
+///
+/// A matching scheme does not prove that the connection uses TLS.
 ///
 /// # Examples
 /// The `Host` guard can be used to set up a form of [virtual hosting] within a single app.
@@ -41,15 +44,14 @@ use super::{Guard, GuardContext};
 ///     );
 /// ```
 ///
-/// The example below additionally guards on the host URI's scheme. This could allow routing to
-/// different handlers for `http:` vs `https:` visitors; to redirect, for example.
+/// The following example routes requests with the `https` scheme to a separate handler.
 /// ```
 /// use actix_web::{web, guard::Host, HttpResponse};
 ///
 /// web::scope("/admin")
 ///     .guard(Host("admin.rust-lang.org").scheme("https"))
 ///     .default_service(web::to(|| async {
-///         HttpResponse::Ok().body("admin connection is secure")
+///         HttpResponse::Ok().body("admin dashboard")
 ///     }));
 /// ```
 ///
@@ -106,12 +108,22 @@ impl Guard for HostGuard {
         }
 
         if let Some(ref scheme) = self.scheme {
-            if let Some(ref req_host_uri_scheme) = req_host_uri.scheme_str() {
-                return scheme == req_host_uri_scheme;
+            let target = &ctx.head().uri;
+
+            if let Some(actual) = target.scheme_str().or_else(|| req_host_uri.scheme_str()) {
+                return scheme == actual;
             }
 
-            // TODO: is this the correct behavior?
-            // falls through if scheme cannot be determined
+            // An origin-form target only contains the path and optional query.
+            if target.path().starts_with('/') {
+                let actual = if ctx.req.app_config().secure() {
+                    "https"
+                } else {
+                    "http"
+                };
+
+                return scheme == actual;
+            }
         }
 
         // all conditions passed
@@ -180,6 +192,54 @@ mod tests {
     }
 
     #[test]
+    fn host_scheme_from_request_target() {
+        let http = Host("example.com").scheme("http");
+        let https = Host("example.com").scheme("https");
+
+        for scheme in ["http", "https"] {
+            let uri = format!("{scheme}://example.com/p");
+
+            for req in [
+                TestRequest::get()
+                    .uri(&uri)
+                    .insert_header((header::HOST, "example.com")),
+                TestRequest::get().uri(&uri),
+            ] {
+                let req = req.to_srv_request();
+                let ctx = req.guard_ctx();
+
+                assert_eq!(req.connection_info().scheme(), scheme);
+                assert_eq!(http.check(&ctx), scheme == "http");
+                assert_eq!(https.check(&ctx), scheme == "https");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn host_scheme_from_secure_listener() {
+        use actix_service::{IntoServiceFactory as _, ServiceFactory as _};
+
+        use crate::{dev::AppConfig, test::call_service, web, App, HttpResponse};
+
+        let http = web::get().guard(Host("example.com").scheme("http"));
+        let https = web::get().guard(Host("example.com").scheme("https"));
+
+        let app = App::new()
+            .route("/", http.to(HttpResponse::BadRequest))
+            .route("/", https.to(HttpResponse::Ok))
+            .into_factory()
+            .new_service(AppConfig::default().with_secure(true))
+            .await
+            .unwrap();
+
+        let req = TestRequest::get()
+            .insert_header((header::HOST, "example.com"))
+            .to_request();
+
+        assert!(call_service(&app, req).await.status().is_success());
+    }
+
+    #[test]
     fn host_from_header() {
         let req = TestRequest::default()
             .insert_header((
@@ -191,8 +251,11 @@ mod tests {
         let host = Host("www.rust-lang.org");
         assert!(host.check(&req.guard_ctx()));
 
-        let host = Host("www.rust-lang.org").scheme("https");
+        let host = Host("www.rust-lang.org").scheme("http");
         assert!(host.check(&req.guard_ctx()));
+
+        let host = Host("www.rust-lang.org").scheme("https");
+        assert!(!host.check(&req.guard_ctx()));
 
         let host = Host("blog.rust-lang.org");
         assert!(!host.check(&req.guard_ctx()));
