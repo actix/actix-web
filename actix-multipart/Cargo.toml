@@ -44,7 +44,7 @@ tempfile = ["dep:tempfile", "tokio/fs"]
 [dependencies]
 actix-multipart-derive = { version = "=0.8.2", optional = true }
 actix-utils = "3"
-actix-web = { version = "4", default-features = false }
+actix-web = { version = "4.23.1", default-features = false }
 
 derive_more = { version = "2", features = ["display", "error", "from"] }
 err-report = "0.1"

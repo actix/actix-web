@@ -1,6 +1,6 @@
 //! Multipart testing utilities.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write as _};
 
 use actix_web::{
     http::header::{self, HeaderMap},
@@ -152,7 +152,7 @@ pub fn create_form_data_payload_and_headers_with_boundary(
 ///     TestFormField::new("tags", Bytes::from_static(b"actix")),
 /// ]);
 ///
-/// assert_eq!(find_iter(&body, b"name=\"tags\"").count(), 2);
+/// assert_eq!(find_iter(&body, b"name=tags\r\n").count(), 2);
 ///
 /// let req = headers
 ///     .into_iter()
@@ -195,10 +195,14 @@ pub fn create_form_data_payload_and_headers_from_fields_with_boundary<'a>(
         buf.put(boundary);
         buf.put(CRLF);
 
-        buf.put(format!("Content-Disposition: form-data; name=\"{name}\"").as_bytes());
+        let name = header::display_parameter_value(&name);
+        write!(buf, "Content-Disposition: form-data; name={name}").unwrap();
+
         if let Some(filename) = filename {
-            buf.put(format!("; filename=\"{filename}\"").as_bytes());
+            let filename = header::display_parameter_value(&filename);
+            write!(buf, "; filename={filename}").unwrap();
         }
+
         buf.put(CRLF);
 
         if let Some(ct) = content_type {
@@ -238,7 +242,7 @@ mod tests {
         test::{call_service, init_service, TestRequest},
         web, App, HttpResponse, Responder,
     };
-    use futures_util::stream;
+    use futures_util::{stream, StreamExt as _};
 
     use super::*;
     use crate::form::{text::Text, MultipartForm};
@@ -275,7 +279,7 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&pl).unwrap(),
             "--------------------------qWeRtYuIoP\r\n\
-            Content-Disposition: form-data; name=\"foo\"\r\n\
+            Content-Disposition: form-data; name=foo\r\n\
             Content-Length: 26\r\n\
             \r\n\
             Lorem ipsum dolor\n\
@@ -294,7 +298,7 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&pl).unwrap(),
             "--------------------------qWeRtYuIoP\r\n\
-            Content-Disposition: form-data; name=\"foo\"; filename=\"Lorem.txt\"\r\n\
+            Content-Disposition: form-data; name=foo; filename=Lorem.txt\r\n\
             Content-Type: text/plain; charset=utf-8\r\n\
             Content-Length: 26\r\n\
             \r\n\
@@ -314,18 +318,40 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&pl).unwrap(),
             "--------------------------qWeRtYuIoP\r\n\
-            Content-Disposition: form-data; name=\"foo\"\r\n\
+            Content-Disposition: form-data; name=foo\r\n\
             Content-Length: 26\r\n\
             \r\n\
             Lorem ipsum dolor\n\
             sit ame.\r\n\
             --------------------------qWeRtYuIoP\r\n\
-            Content-Disposition: form-data; name=\"bar\"\r\n\
+            Content-Disposition: form-data; name=bar\r\n\
             Content-Length: 9\r\n\
             \r\n\
             dolor sit\r\n\
             --------------------------qWeRtYuIoP--\r\n",
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn field_metadata_round_trip() {
+        for (name, filename) in [
+            ("file", "plain.txt"),
+            ("my file", "my photo.jpg"),
+            ("file", r"C:\docs\a.txt"),
+            ("file", r#"my "best" photo.jpg"#),
+            (r#"a"b"#, "f.txt"),
+            (r"a\b", "f.txt"),
+        ] {
+            let file = TestFormField::new(name, Bytes::new()).filename(filename);
+            let (body, headers) = create_form_data_payload_and_headers_from_fields([file]);
+
+            let mut multipart = crate::Multipart::new(&headers, stream::iter([Ok(body)]));
+            let field = multipart.next().await.unwrap().unwrap();
+            let cd = field.content_disposition().unwrap();
+
+            assert_eq!(field.name(), Some(name));
+            assert_eq!(cd.get_filename(), Some(filename));
+        }
     }
 
     /// Test using an external library to prevent the two-wrongs-make-a-right class of errors.
