@@ -484,6 +484,14 @@ impl NamedFile {
         let mut res = HttpResponse::build(self.status_code);
 
         if precondition_failed || (not_modified && !is_get_or_head) {
+            if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            }
+
             return res.status(StatusCode::PRECONDITION_FAILED).finish();
         } else if not_modified {
             if let Some(etag) = &etag {
@@ -533,6 +541,14 @@ impl NamedFile {
                         format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
                     ));
                 } else {
+                    if let Some(lm) = last_modified {
+                        res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                    }
+
+                    if let Some(etag) = &etag {
+                        res.insert_header((header::ETAG, etag.to_string()));
+                    }
+
                     res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
                     return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
                 };

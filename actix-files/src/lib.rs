@@ -2162,6 +2162,9 @@ mod tests {
     async fn error_responses_omit_representation_metadata() {
         let len = fs::metadata("Cargo.toml").unwrap().len();
         let expected_unsatisfiable = format!("bytes */{len}");
+        let file = NamedFile::open("Cargo.toml").unwrap();
+        let expected_etag = file.etag().unwrap().to_string();
+        let expected_last_modified = file.last_modified().unwrap().to_string();
 
         let cases = [
             (
@@ -2169,18 +2172,21 @@ mod tests {
                 header::HeaderValue::from_static("\"stale\""),
                 StatusCode::PRECONDITION_FAILED,
                 None,
+                true,
             ),
             (
                 header::RANGE,
                 header::HeaderValue::from_static("bytes=999999-"),
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 Some(expected_unsatisfiable.as_str()),
+                true,
             ),
             (
                 header::RANGE,
                 header::HeaderValue::from_bytes(b"bytes=0-\xff").unwrap(),
                 StatusCode::BAD_REQUEST,
                 None,
+                false,
             ),
         ];
 
@@ -2188,12 +2194,12 @@ mod tests {
             header::CONTENT_TYPE,
             header::CONTENT_DISPOSITION,
             header::CONTENT_ENCODING,
-            header::ETAG,
-            header::LAST_MODIFIED,
             header::ACCEPT_RANGES,
         ];
 
-        for (req_header, req_value, expected_status, expected_content_range) in cases {
+        for (req_header, req_value, expected_status, expected_content_range, expect_validators) in
+            cases
+        {
             let req = TestRequest::get()
                 .insert_header((req_header, req_value))
                 .to_http_request();
@@ -2210,6 +2216,31 @@ mod tests {
                 expected_content_range,
                 "unexpected Content-Range on {expected_status}"
             );
+            if expect_validators {
+                assert_eq!(
+                    resp.headers()
+                        .get(header::ETAG)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_etag.as_str()),
+                    "{expected_status} should include ETag"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get(header::LAST_MODIFIED)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_last_modified.as_str()),
+                    "{expected_status} should include Last-Modified"
+                );
+            } else {
+                assert!(
+                    !resp.headers().contains_key(header::ETAG),
+                    "{expected_status} should omit ETag"
+                );
+                assert!(
+                    !resp.headers().contains_key(header::LAST_MODIFIED),
+                    "{expected_status} should omit Last-Modified"
+                );
+            }
             for name in &forbidden {
                 assert!(
                     !resp.headers().contains_key(name),
