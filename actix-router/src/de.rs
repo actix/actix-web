@@ -358,10 +358,15 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match decode_value(self.value) {
-            Some(s) => visitor.visit_byte_buf(s.into()),
-            None => visitor.visit_borrowed_bytes(self.value.as_bytes()),
+        let bytes = self.value.as_bytes();
+
+        if self.value.contains('%') {
+            if let Some(decoded) = FULL_QUOTER.with(|q| q.requote(bytes)) {
+                return visitor.visit_byte_buf(decoded);
+            }
         }
+
+        visitor.visit_borrowed_bytes(bytes)
     }
 
     fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -888,16 +893,21 @@ mod tests {
         }
 
         let resource = ResourceDef::new("/{value}");
-        let mut path = Path::new("/bytes");
-        assert!(resource.capture_match_info(&mut path));
 
-        let bytes: Bytes = de::Deserialize::deserialize(PathDeserializer::new(&path)).unwrap();
-        assert_eq!(bytes, Bytes(b"bytes".to_vec()));
+        for (input, expected) in [
+            ("/bytes", b"bytes".as_slice()),
+            ("/%62ytes", b"bytes"),
+            ("/%41%42", b"AB"),
+            ("/%C3%A9", b"\xC3\xA9"),
+            ("/%FF", b"\xFF"),
+            ("/%00%FF%FE", b"\x00\xFF\xFE"),
+        ] {
+            let mut path = Path::new(input);
+            assert!(resource.capture_match_info(&mut path));
 
-        let mut path = Path::new("/%62ytes");
-        assert!(resource.capture_match_info(&mut path));
-        let bytes: Bytes = de::Deserialize::deserialize(PathDeserializer::new(&path)).unwrap();
-        assert_eq!(bytes, Bytes(b"bytes".to_vec()));
+            let bytes = path.load::<Bytes>().unwrap();
+            assert_eq!(bytes.0, expected, "{input}");
+        }
     }
 
     #[test]
