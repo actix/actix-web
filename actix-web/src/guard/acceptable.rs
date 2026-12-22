@@ -95,6 +95,8 @@ impl Guard for Acceptable {
 
             let specificity = match (item.item.type_(), item.item.subtype()) {
                 _ if item.item.essence_str() == self.mime.essence_str() => 2,
+                // `subtype()` returns `*` for `*+xml`, but only a bare `*` is a wildcard.
+                (_, mime::STAR) if item.item.suffix().is_some() => continue,
                 (typ, mime::STAR) if typ == target_type => 1,
                 (mime::STAR, mime::STAR) if self.match_star_star => 0,
                 _ => continue,
@@ -238,6 +240,25 @@ mod tests {
                 .insert_header((header::ACCEPT, accept))
                 .to_srv_request();
 
+            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
+        }
+    }
+
+    #[test]
+    fn test_acceptable_suffix_wildcard() {
+        for (accept, expected) in [
+            ("application/xml", false),
+            ("application/*", true),
+            ("application/*+xml", false),
+        ] {
+            let req = TestRequest::default()
+                .insert_header((header::ACCEPT, accept))
+                .to_srv_request();
+
+            let guard = Acceptable::new(mime::APPLICATION_JSON);
+            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
+
+            let guard = guard.match_structured_suffix(true);
             assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
         }
     }
