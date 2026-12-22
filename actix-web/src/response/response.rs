@@ -82,12 +82,6 @@ impl<B> HttpResponse<B> {
         self.error.as_ref()
     }
 
-    /// Retrieve the source `error` for this response, leaving a `None` in its place.
-    #[inline]
-    pub fn take_error(&mut self) -> Option<Error> {
-        self.error.take()
-    }
-
     /// Get the response status code
     #[inline]
     pub fn status(&self) -> StatusCode {
@@ -606,17 +600,6 @@ mod tests {
         let res = HttpResponse::from(Err::<HttpResponse, _>(err));
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert!(res.error().is_some());
-    }
-
-    #[test]
-    fn test_take_error() {
-        let err = crate::error::ErrorBadRequest("error");
-        let mut resp = HttpResponse::from_error(err);
-        assert!(resp.error().is_some());
-
-        let err = resp.take_error();
-        assert!(err.is_some());
-        assert!(resp.error().is_none());
     }
 }
 
