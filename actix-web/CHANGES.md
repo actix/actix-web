@@ -4,6 +4,7 @@
 
 - Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Check all guards, including the HTTP method, when a `Route` is used as a default service.
+- Parse the `bytes` unit in `Range` headers case-insensitively.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
@@ -11,6 +12,7 @@
 - Add `ContentDisposition::inline()`.
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
+- Make `guard::Host()` ignore ASCII case when matching host names.
 
 ## 4.24.2
 
