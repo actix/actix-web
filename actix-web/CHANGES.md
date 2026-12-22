@@ -18,6 +18,10 @@
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 - Make `guard::Host()` ignore ASCII case when matching host names.
+- Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
+- `TestRequest::to_srv_response()` now preserves the response's error.
+
+[#3758]: https://github.com/actix/actix-web/issues/3758
 
 ## 4.24.2
 
