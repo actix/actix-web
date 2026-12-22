@@ -6,7 +6,7 @@ use std::sync::Arc;
 use actix_utils::future::{ready, Ready};
 use serde::de::DeserializeOwned;
 
-use crate::{dev::Payload, error::QueryPayloadError, Error, FromRequest, HttpRequest};
+use crate::{dev::Payload, error::QueryPayloadError, web::Data, Error, FromRequest, HttpRequest};
 
 /// Extract typed information from the request's query.
 ///
@@ -99,6 +99,7 @@ impl<T: DeserializeOwned> FromRequest for Query<T> {
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
         let error_handler = req
             .app_data::<QueryConfig>()
+            .or_else(|| req.app_data::<Data<QueryConfig>>().map(Data::get_ref))
             .and_then(|c| c.err_handler.clone());
 
         serde_urlencoded::from_str::<T>(req.query_string())
@@ -232,6 +233,20 @@ mod tests {
         Query::<(u32, u32)>::from_request(&req, &mut pl)
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_custom_error_responder_in_data() {
+        let cfg = QueryConfig::default().error_handler(|err, _| {
+            InternalError::from_response(err, HttpResponse::Conflict().finish()).into()
+        });
+
+        let req = TestRequest::with_uri("/?bad")
+            .app_data(Data::new(cfg))
+            .to_http_request();
+
+        let err = Query::<Id>::extract(&req).await.unwrap_err();
+        assert_eq!(err.error_response().status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test(flavor = "local")]
