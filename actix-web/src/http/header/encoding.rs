@@ -1,4 +1,4 @@
-use std::{fmt, str};
+use std::str;
 
 use actix_http::ContentEncoding;
 
@@ -10,6 +10,12 @@ pub enum Encoding {
 
     /// Some other encoding that is less common, can be any string.
     Unknown(String),
+}
+
+impl_more::impl_display_enum! {
+    Encoding:
+    Known(enc) => ("{}", enc.as_str()),
+    Unknown(enc) => "{enc}",
 }
 
 impl Encoding {
@@ -31,15 +37,6 @@ impl Encoding {
 
     pub const fn zstd() -> Self {
         Self::Known(ContentEncoding::Zstd)
-    }
-}
-
-impl fmt::Display for Encoding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Encoding::Known(enc) => enc.as_str(),
-            Encoding::Unknown(enc) => enc.as_str(),
-        })
     }
 }
 

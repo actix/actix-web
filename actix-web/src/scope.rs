@@ -26,9 +26,24 @@ type Guards = Vec<Box<dyn Guard>>;
 
 /// A collection of [`Route`]s, [`Resource`]s, or other services that share a common path prefix.
 ///
-/// The `Scope`'s path can contain [dynamic segments]. The dynamic segments can be extracted from
-/// requests using the [`Path`](crate::web::Path) extractor or
-/// with [`HttpRequest::match_info()`](crate::HttpRequest::match_info).
+/// The path prefix can contain [dynamic segments]. Use the [`Path`](crate::web::Path) extractor or
+/// [`HttpRequest::match_info()`](crate::HttpRequest::match_info) to access their values.
+///
+/// # Route Matching
+/// At each routing level, Actix Web checks services in registration order and selects the first
+/// match. A scope matches when its path prefix and all its [guards](Self::guard) match the request.
+///
+/// Once Actix Web selects a scope, routing continues only within that scope. If no nested service
+/// matches, Actix Web calls the scope's [default service](Self::default_service). It does not try
+/// later services at the parent level.
+///
+/// For example, suppose you register the scope `/camera` before the scope `/{device}`. A request to
+/// `/camera/connected` selects `/camera` even if only `/{device}` defines `/connected`. If you
+/// register the full paths directly on the app, the same request can match `/{device}/connected`.
+///
+/// To split route registration across modules without adding a routing level, use
+/// [`App::configure()`](crate::App::configure) for app-level services or [`Scope::configure()`]
+/// for services within the same scope.
 ///
 /// # Avoid Trailing Slashes
 /// Avoid using trailing slashes in the scope prefix (e.g., `web::scope("/scope/")`). It will almost
@@ -41,16 +56,15 @@ type Guards = Vec<Box<dyn Guard>>;
 ///
 /// let app = App::new().service(
 ///     web::scope("/{project_id}")
-///         .service(web::resource("/path1").to(|| async { "OK" }))
-///         .service(web::resource("/path2").route(web::get().to(|| HttpResponse::Ok())))
-///         .service(web::resource("/path3").route(web::head().to(HttpResponse::MethodNotAllowed)))
+///         .route("/path1", web::to(HttpResponse::Ok))
+///         .route("/path2", web::get().to(HttpResponse::Ok))
+///         .route("/path3", web::head().to(HttpResponse::Ok))
 /// );
 /// ```
 ///
-/// In the above example three routes get registered:
-/// - /{project_id}/path1 - responds to all HTTP methods
-/// - /{project_id}/path2 - responds to `GET` requests
-/// - /{project_id}/path3 - responds to `HEAD` requests
+/// - `/{project_id}/path1` responds to all HTTP methods.
+/// - `/{project_id}/path2` responds to `GET` requests.
+/// - `/{project_id}/path3` responds to `HEAD` requests.
 ///
 /// [pat]: crate::dev::ResourceDef#prefix-resources
 /// [dynamic segments]: crate::dev::ResourceDef#dynamic-segments
@@ -575,7 +589,8 @@ impl ServiceFactory<ServiceRequest> for ScopeEndpoint {
 
 #[cfg(test)]
 mod tests {
-    use actix_utils::future::ok;
+    use std::future::ready;
+
     use bytes::Bytes;
 
     use super::*;
@@ -624,7 +639,7 @@ mod tests {
             .service(my_scope_3());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope() {
         let srv = init_service(
             App::new()
@@ -637,7 +652,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_root() {
         let srv = init_service(
             App::new().service(
@@ -657,7 +672,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CREATED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_root2() {
         let srv = init_service(
             App::new().service(web::scope("/app/").service(web::resource("").to(HttpResponse::Ok))),
@@ -673,7 +688,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_root3() {
         let srv = init_service(
             App::new()
@@ -690,7 +705,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_route() {
         let srv = init_service(
             App::new().service(
@@ -715,10 +730,10 @@ mod tests {
             .method(Method::POST)
             .to_request();
         let resp = srv.call(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_route_without_leading_slash() {
         let srv = init_service(
             App::new().service(
@@ -748,7 +763,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_guard() {
         let srv = init_service(
             App::new().service(
@@ -763,7 +778,7 @@ mod tests {
             .method(Method::POST)
             .to_request();
         let resp = srv.call(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 
         let req = TestRequest::with_uri("/app/path1")
             .method(Method::GET)
@@ -772,7 +787,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_variable_segment() {
         let srv = init_service(App::new().service(web::scope("/ab-{project}").service(
             web::resource("/path1").to(|r: HttpRequest| {
@@ -791,7 +806,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested_scope() {
         let srv = init_service(App::new().service(web::scope("/app").service(
             web::scope("/t1").service(web::resource("/path1").to(HttpResponse::Created)),
@@ -803,7 +818,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CREATED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested_scope_no_slash() {
         let srv =
             init_service(App::new().service(web::scope("/app").service(
@@ -816,7 +831,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CREATED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested_scope_root() {
         let srv = init_service(
             App::new().service(
@@ -838,7 +853,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CREATED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested_scope_filter() {
         let srv = init_service(
             App::new().service(
@@ -855,7 +870,7 @@ mod tests {
             .method(Method::POST)
             .to_request();
         let resp = srv.call(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 
         let req = TestRequest::with_uri("/app/t1/path1")
             .method(Method::GET)
@@ -864,7 +879,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested_scope_with_variable_segment() {
         let srv = init_service(App::new().service(web::scope("/app").service(
             web::scope("/{project_id}").service(web::resource("/path1").to(|r: HttpRequest| {
@@ -879,7 +894,7 @@ mod tests {
         assert_body_eq!(res, b"project: project_1");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_nested2_scope_with_variable_segment() {
         let srv = init_service(App::new().service(web::scope("/app").service(
             web::scope("/{project}").service(web::scope("/{id}").service(
@@ -904,14 +919,14 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_resource() {
         let srv = init_service(
             App::new().service(
                 web::scope("/app")
                     .service(web::resource("/path1").to(HttpResponse::Ok))
                     .default_service(|r: ServiceRequest| {
-                        ok(r.into_response(HttpResponse::BadRequest()))
+                        ready(Ok(r.into_response(HttpResponse::BadRequest())))
                     }),
             ),
         )
@@ -926,14 +941,14 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_resource_propagation() {
         let srv = init_service(
             App::new()
                 .service(web::scope("/app1").default_service(web::to(HttpResponse::BadRequest)))
                 .service(web::scope("/app2"))
                 .default_service(|r: ServiceRequest| {
-                    ok(r.into_response(HttpResponse::MethodNotAllowed()))
+                    ready(Ok(r.into_response(HttpResponse::MethodNotAllowed())))
                 }),
         )
         .await;
@@ -951,7 +966,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware() {
         let srv = init_service(
             App::new().service(
@@ -974,7 +989,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_body_type() {
         // Compile test that Scope accepts any body type; test for `EitherBody`
         let srv = init_service(
@@ -997,7 +1012,7 @@ mod tests {
         assert_eq!(body.try_into_bytes().unwrap(), b"hello".as_ref());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_fn() {
         let srv = init_service(
             App::new().service(
@@ -1025,7 +1040,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_app_data() {
         let srv = init_service(
             App::new().service(
@@ -1062,7 +1077,7 @@ mod tests {
 
     // allow deprecated {App, Scope}::data
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_override_data() {
         let srv = init_service(App::new().data(1usize).service(
             web::scope("app").data(10usize).route(
@@ -1082,7 +1097,7 @@ mod tests {
 
     // allow deprecated `{App, Scope}::data`
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_override_data_default_service() {
         let srv =
             init_service(App::new().data(1usize).service(
@@ -1100,7 +1115,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_override_app_data() {
         let srv = init_service(App::new().app_data(web::Data::new(1usize)).service(
             web::scope("app").app_data(web::Data::new(10usize)).route(
@@ -1118,7 +1133,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_config() {
         let srv = init_service(App::new().service(web::scope("/app").configure(|s| {
             s.route("/path1", web::get().to(HttpResponse::Ok));
@@ -1130,7 +1145,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_scope_config_2() {
         let srv = init_service(App::new().service(web::scope("/app").configure(|s| {
             s.service(web::scope("/v1").configure(|s| {
@@ -1144,7 +1159,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_url_for_external() {
         let srv = init_service(App::new().service(web::scope("/app").configure(|s| {
             s.service(web::scope("/v1").configure(|s| {
@@ -1167,7 +1182,7 @@ mod tests {
         assert_eq!(body, &b"https://youtube.com/watch/xxxxxx"[..]);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_url_for_nested() {
         let srv = init_service(App::new().service(web::scope("/a").service(
             web::scope("/b").service(web::resource("/c/{stuff}").name("c").route(web::get().to(
@@ -1188,7 +1203,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn dynamic_scopes() {
         let srv = init_service(
             App::new().service(

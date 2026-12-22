@@ -1,6 +1,6 @@
 use std::{mem, rc::Rc};
 
-use actix_http::{body::MessageBody, Method};
+use actix_http::{body::MessageBody, Extensions, Method};
 use actix_service::{
     apply,
     boxed::{self, BoxService},
@@ -18,11 +18,14 @@ use crate::{
 
 /// A request handler with [guards](guard).
 ///
+/// All guards must match before the handler runs, even when the route is used as a default service.
+///
 /// Route uses a builder-like pattern for configuration. If handler is not set, a `404 Not Found`
 /// handler is used.
 pub struct Route {
     service: BoxedHttpServiceFactory,
     guards: Rc<Vec<Box<dyn Guard>>>,
+    app_data: Option<Rc<Extensions>>,
     wrapped: bool,
 }
 
@@ -35,6 +38,7 @@ impl Route {
                 Ok(req.into_response(HttpResponse::NotFound()))
             })),
             guards: Rc::new(Vec::new()),
+            app_data: None,
             wrapped: false,
         }
     }
@@ -71,8 +75,8 @@ impl Route {
     {
         Route {
             service: boxed::factory(apply(Compat::new(mw), self.service)),
-            guards: self.guards,
             wrapped: true,
+            ..self
         }
     }
 
@@ -103,10 +107,15 @@ impl ServiceFactory<ServiceRequest> for Route {
     fn new_service(&self, _: ()) -> Self::Future {
         let fut = self.service.new_service(());
         let guards = Rc::clone(&self.guards);
+        let app_data = self.app_data.clone();
 
         Box::pin(async move {
             let service = fut.await?;
-            Ok(RouteService { service, guards })
+            Ok(RouteService {
+                service,
+                guards,
+                app_data,
+            })
         })
     }
 }
@@ -114,6 +123,7 @@ impl ServiceFactory<ServiceRequest> for Route {
 pub struct RouteService {
     service: BoxService<ServiceRequest, ServiceResponse, Error>,
     guards: Rc<Vec<Box<dyn Guard>>>,
+    app_data: Option<Rc<Extensions>>,
 }
 
 impl RouteService {
@@ -129,6 +139,17 @@ impl RouteService {
         }
         true
     }
+
+    pub(crate) fn call_matched(
+        &self,
+        mut req: ServiceRequest,
+    ) -> <Self as Service<ServiceRequest>>::Future {
+        if let Some(data) = &self.app_data {
+            req.add_data_container(Rc::clone(data));
+        }
+
+        self.service.call(req)
+    }
 }
 
 impl Service<ServiceRequest> for RouteService {
@@ -138,12 +159,28 @@ impl Service<ServiceRequest> for RouteService {
 
     actix_service::forward_ready!(service);
 
-    fn call(&self, req: ServiceRequest) -> Self::Future {
-        self.service.call(req)
+    fn call(&self, mut req: ServiceRequest) -> Self::Future {
+        // A route used as a default service has not yet had its guards checked.
+        if self.check(&mut req) {
+            self.call_matched(req)
+        } else {
+            Box::pin(crate::app_service::default_handler(req))
+        }
     }
 }
 
 impl Route {
+    /// Registers application data for this route.
+    ///
+    /// Route middleware and handlers can access the value after the route's guards match.
+    /// It overrides data of the same type on the enclosing resource, scope, or app.
+    /// Register a [`web::Data<T>`](crate::web::Data) to use it as a handler extractor.
+    pub fn app_data<U: 'static>(mut self, data: U) -> Self {
+        let extensions = self.app_data.get_or_insert_with(Rc::default);
+        Rc::get_mut(extensions).unwrap().insert(data);
+        self
+    }
+
     /// Add method guard to the route.
     ///
     /// # Examples
@@ -317,16 +354,16 @@ impl Route {
 mod tests {
     use std::{convert::Infallible, time::Duration};
 
-    use actix_rt::time::sleep;
     use bytes::Bytes;
     use futures_core::future::LocalBoxFuture;
     use serde::Serialize;
+    use tokio::time::sleep;
 
     use crate::{
         dev::{always_ready, fn_factory, fn_service, Service},
         error,
         http::{header, Method, StatusCode},
-        middleware::{DefaultHeaders, Logger},
+        middleware::{from_fn, DefaultHeaders, Logger, Next},
         service::{ServiceRequest, ServiceResponse},
         test::{call_service, init_service, read_body, TestRequest},
         web, App, HttpResponse,
@@ -337,7 +374,7 @@ mod tests {
         name: String,
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_route() {
         let srv =
             init_service(
@@ -404,7 +441,38 @@ mod tests {
         assert_eq!(body, Bytes::from_static(b"{\"name\":\"test\"}"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn app_data_on_matched_route() {
+        async fn handler(value: web::Data<u32>, req: crate::HttpRequest) -> String {
+            format!("{} {}", value.get_ref(), req.app_data::<&str>().unwrap())
+        }
+
+        let srv = init_service(
+            App::new().app_data("inherited").service(
+                web::resource("/")
+                    .app_data(web::Data::new(1u32))
+                    .route(
+                        web::get()
+                            .app_data(web::Data::new(2u32))
+                            .app_data("route")
+                            .to(handler)
+                            .wrap(from_fn(|req: ServiceRequest, next: Next<_>| async move {
+                                assert_eq!(req.app_data::<web::Data<u32>>().unwrap().get_ref(), &2);
+                                next.call(req).await
+                            })),
+                    )
+                    .route(web::post().to(handler)),
+            ),
+        )
+        .await;
+
+        for (method, expected) in [(Method::GET, "2 route"), (Method::POST, "1 inherited")] {
+            let req = TestRequest::with_uri("/").method(method).to_request();
+            assert_eq!(read_body(call_service(&srv, req).await).await, expected);
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn route_middleware() {
         let srv = init_service(
             App::new()
@@ -442,7 +510,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::ACCEPTED);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_service_handler() {
         struct HelloWorld;
 

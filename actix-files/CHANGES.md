@@ -2,19 +2,78 @@
 
 ## Unreleased
 
-- Add support for passing multiple root directories to `Files::new`. [#3402]
-- Add `Files::try_compressed()` to support serving pre-compressed static files [#2615]
-- Fix handling of `bytes=0-`
-- Fix panic in `Files` when `use_hidden_files()` is enabled and request paths contain `.` segments. [#4082]
-- Fix `NamedFile` panic when serving files with pre-UNIX epoch modification times. [#2748]
-- Fix invalid `Content-Encoding: identity` header in `NamedFile` range responses. [#3191]
-- Update `v_htmlescape` dependency to `0.17`.
+- Stop `ChunkedReadFile` from panicking when polled again after a read error.
+- Apply `Files::path_filter()` to default directory listings. [#3207]
+- Apply `Files::path_filter()` to index files before serving them for directory requests.
+- Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.
 
-[#3402]: https://github.com/actix/actix-web/issues/3402
-[#2615]: https://github.com/actix/actix-web/pull/2615
-[#2748]: https://github.com/actix/actix-web/issues/2748
-[#3191]: https://github.com/actix/actix-web/issues/3191
-[#4082]: https://github.com/actix/actix-web/issues/4082
+[#3207]: https://github.com/actix/actix-web/issues/3207
+
+## 0.7.10
+
+- Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
+
+## 0.7.9
+
+- Include `Allow: GET, HEAD` header on the `Files` service default 405 Method Not Allowed.
+- Include the original query string in the `Files` service trailing-slash redirects.
+- Respond with 404 when the `Files` service receives extremely long paths and paths that try to traverse through a file path like a directory.
+- Prevent overflow for impossibly old files when generating an `ETag`.
+
+## 0.7.8
+
+- Always respond with 200 OK when serving zero-length files, ignoring `Range` headers.
+
+## 0.7.7
+
+- Add `HiddenFilesPolicy` enum.
+- Add `Files::hidden_files_policy()` method.
+- Add `PathBufWrap::{parse_path_with_policy, parse_req_path_with_policy, parse_unprocessed_req_with_policy}()` methods.
+- Change default `Files` hidden-file policy to `HiddenFilesPolicy::AllowWellKnown`, allowing only a top-level, hidden `.well-known` directory (RFC 8615).
+- Deprecate `Files::use_hidden_files()` in favor of `Files::hidden_files_policy(HiddenFilesPolicy::AllowAll)`.
+- Deprecate `PathBufWrap::parse_path()` in favor of `PathBufWrap::parse_path_with_policy()`.
+
+## 0.7.6
+
+- Add `Files::follow_symlinks(bool)` method to disable serving files through symbolic links.
+- Return 404 on all platforms when symlinks resolve to hidden files unless set up with `Files::use_hidden_files()`.
+
+## 0.7.5
+
+- Reject malformed byte positions in `Range` headers.
+
+## 0.7.4
+
+- Fix hidden-file protection bypass through Windows short filename aliases. [GHSA-8hcm-m7r7-frwc](https://github.com/actix/actix-web/security/advisories/GHSA-8hcm-m7r7-frwc)
+
+## 0.7.3
+
+- Fix stored XSS vulnerability when `Files::show_files_listing()` is explicitly enabled. [GHSA-5rrw-whjq-pmhh](https://github.com/actix/actix-web/security/advisories/GHSA-5rrw-whjq-pmhh)
+
+## 0.7.2
+
+- Evaluate request preconditions before processing `Range` headers when serving a `NamedFile`.
+- Ignore `Range` headers for methods other than GET when serving a `NamedFile`.
+- Ignore `If-Unmodified-Since` when `If-Match` is present when serving a `NamedFile`.
+- Respond with 412 Precondition Failed for matching `If-None-Match` on methods other than GET and HEAD when serving a `NamedFile`.
+- Ignore `If-Modified-Since` on methods other than GET and HEAD when serving a `NamedFile`.
+- Accept case-insensitive byte range units and ignore unknown range units when serving a `NamedFile`.
+
+## 0.7.1
+
+- Honor `If-Range` headers when serving a `NamedFile`.
+- Use the Windows file index in `NamedFile` ETags to distinguish different files with the same size and modification time.
+- Minimum supported Rust version (MSRV) is now 1.89.
+
+## 0.7.0
+
+- Remove the experimental `experimental-io-uring` crate feature and its implementation, including the `NamedFile::open_async()` method.
+- Add support for passing multiple root directories to `Files::new`.
+- Add `Files::try_compressed()` to support serving pre-compressed static files.
+- Fix handling of `Range: bytes=0-`.
+- Fix panic in `Files` when `use_hidden_files()` is enabled and request paths contain `.` segments.
+- Fix `NamedFile` panic when serving files with pre-UNIX epoch modification times.
+- Fix invalid `Content-Encoding: identity` header in `NamedFile` range responses.
 
 ## 0.6.10
 

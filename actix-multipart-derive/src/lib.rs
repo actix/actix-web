@@ -1,6 +1,8 @@
 //! Multipart form derive macro for Actix Web.
 //!
-//! See [`macro@MultipartForm`] for usage examples.
+//! See [`actix_multipart::form::MultipartForm`] for usage examples.
+//!
+//! [`actix_multipart::form::MultipartForm`]: https://docs.rs/actix-multipart/latest/actix_multipart/form/struct.MultipartForm.html
 
 #![doc(html_logo_url = "https://actix.rs/img/logo.png")]
 #![doc(html_favicon_url = "https://actix.rs/favicon.ico")]
@@ -29,6 +31,7 @@ enum DuplicateField {
 struct MultipartFormAttrs {
     deny_unknown_fields: bool,
     duplicate_field: DuplicateField,
+    max_parts: Option<usize>,
 }
 
 #[allow(clippy::disallowed_names)] // false positive in macro expansion
@@ -42,110 +45,16 @@ struct FieldAttrs {
 struct ParsedField<'t> {
     serialization_name: String,
     rust_name: &'t Ident,
-    limit: Option<usize>,
+    limit: Option<u64>,
     ty: &'t Type,
 }
 
 /// Implements `MultipartCollect` for a struct so that it can be used with the `MultipartForm`
 /// extractor.
 ///
-/// # Basic Use
+/// See [`actix_multipart::form::MultipartForm`] for supported fields and attributes.
 ///
-/// Each field type should implement the `FieldReader` trait:
-///
-/// ```
-/// use actix_multipart::form::{tempfile::TempFile, text::Text, MultipartForm};
-///
-/// #[derive(MultipartForm)]
-/// struct ImageUpload {
-///     description: Text<String>,
-///     timestamp: Text<i64>,
-///     image: TempFile,
-/// }
-/// ```
-///
-/// # Optional and List Fields
-///
-/// You can also use `Vec<T>` and `Option<T>` provided that `T: FieldReader`.
-///
-/// A [`Vec`] field corresponds to an upload with multiple parts under the [same field
-/// name](https://www.rfc-editor.org/rfc/rfc7578#section-4.3).
-///
-/// ```
-/// use actix_multipart::form::{tempfile::TempFile, text::Text, MultipartForm};
-///
-/// #[derive(MultipartForm)]
-/// struct Form {
-///     category: Option<Text<String>>,
-///     files: Vec<TempFile>,
-/// }
-/// ```
-///
-/// # Field Renaming
-///
-/// You can use the `#[multipart(rename = "foo")]` attribute to receive a field by a different name.
-///
-/// ```
-/// use actix_multipart::form::{tempfile::TempFile, MultipartForm};
-///
-/// #[derive(MultipartForm)]
-/// struct Form {
-///     #[multipart(rename = "files[]")]
-///     files: Vec<TempFile>,
-/// }
-/// ```
-///
-/// # Field Limits
-///
-/// You can use the `#[multipart(limit = "<size>")]` attribute to set field level limits. The limit
-/// string is parsed using [`bytesize`].
-///
-/// Note: the form is also subject to the global limits configured using `MultipartFormConfig`.
-///
-/// ```
-/// use actix_multipart::form::{tempfile::TempFile, text::Text, MultipartForm};
-///
-/// #[derive(MultipartForm)]
-/// struct Form {
-///     #[multipart(limit = "2 KiB")]
-///     description: Text<String>,
-///
-///     #[multipart(limit = "512 MiB")]
-///     files: Vec<TempFile>,
-/// }
-/// ```
-///
-/// # Unknown Fields
-///
-/// By default fields with an unknown name are ignored. They can be rejected using the
-/// `#[multipart(deny_unknown_fields)]` attribute:
-///
-/// ```
-/// # use actix_multipart::form::MultipartForm;
-/// #[derive(MultipartForm)]
-/// #[multipart(deny_unknown_fields)]
-/// struct Form { }
-/// ```
-///
-/// # Duplicate Fields
-///
-/// The behaviour for when multiple fields with the same name are received can be changed using the
-/// `#[multipart(duplicate_field = "<behavior>")]` attribute:
-///
-/// - "ignore": (default) Extra fields are ignored. I.e., the first one is persisted.
-/// - "deny": A `MultipartError::UnknownField` error response is returned.
-/// - "replace": Each field is processed, but only the last one is persisted.
-///
-/// Note that `Vec` fields will ignore this option.
-///
-/// ```
-/// # use actix_multipart::form::MultipartForm;
-/// #[derive(MultipartForm)]
-/// #[multipart(duplicate_field = "deny")]
-/// struct Form { }
-/// ```
-///
-/// [`bytesize`]: https://docs.rs/bytesize/2
+/// [`actix_multipart::form::MultipartForm`]: https://docs.rs/actix-multipart/latest/actix_multipart/form/struct.MultipartForm.html
 #[proc_macro_derive(MultipartForm, attributes(multipart))]
 pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input: syn::DeriveInput = parse_macro_input!(input);
@@ -186,15 +95,17 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
             let attrs = FieldAttrs::from_field(field).map_err(|err| err.write_errors())?;
             let serialization_name = attrs.rename.unwrap_or_else(|| rust_name.to_string());
 
-            let limit = match attrs.limit.map(|limit| match limit.parse::<ByteSize>() {
-                Ok(ByteSize(size)) => Ok(usize::try_from(size).unwrap()),
-                Err(err) => Err(syn::Error::new(
-                    field.ident.as_ref().unwrap().span(),
-                    format!("Could not parse size limit `{}`: {}", limit, err),
-                )),
-            }) {
-                Some(Err(err)) => return Err(compile_err(err)),
-                limit => limit.map(Result::unwrap),
+            let limit = if let Some(limit) = attrs.limit {
+                let ByteSize(size) = limit.parse().map_err(|err| {
+                    compile_err(syn::Error::new(
+                        rust_name.span(),
+                        format!("Could not parse size limit `{}`: {}", limit, err),
+                    ))
+                })?;
+
+                Some(size)
+            } else {
+                None
             };
 
             Ok(ParsedField {
@@ -237,13 +148,28 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
         DuplicateField::Replace => quote!(::actix_multipart::form::DuplicateField::Replace),
     };
 
+    let max_parts_impl = attrs.max_parts.map(|limit| {
+        quote! {
+            fn max_parts() -> ::std::option::Option<usize> {
+                ::std::option::Option::Some(#limit)
+            }
+        }
+    });
+
     // limit() implementation
     let mut limit_impl = quote!();
     for field in &parsed {
         let name = &field.serialization_name;
         if let Some(value) = field.limit {
+            // Check the target's pointer width, which can differ from the macro host's.
             limit_impl.extend(quote!(
-                #name => ::std::option::Option::Some(#value),
+                #name => ::std::option::Option::Some(const {
+                    ::std::assert!(
+                        #value <= ::std::primitive::usize::MAX as u64,
+                        "multipart field size limit exceeds usize::MAX",
+                    );
+                    #value as usize
+                }),
             ));
         }
     }
@@ -274,6 +200,8 @@ pub fn impl_multipart_form(input: proc_macro::TokenStream) -> proc_macro::TokenS
 
     let gen = quote! {
         impl ::actix_multipart::form::MultipartCollect for #name {
+            #max_parts_impl
+
             fn limit(field_name: &str) -> ::std::option::Option<usize> {
                 match field_name {
                     #limit_impl

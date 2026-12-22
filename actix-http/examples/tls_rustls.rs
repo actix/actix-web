@@ -14,14 +14,15 @@
 
 extern crate tls_rustls_023 as rustls;
 
-use std::io;
+use std::{future::ready, io};
 
 use actix_http::{Error, HttpService, Request, Response};
-use actix_utils::future::ok;
+
+mod common;
 
 #[actix_rt::main]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     tracing::info!("starting HTTP server at https://127.0.0.1:8443");
 
@@ -34,7 +35,7 @@ async fn main() -> io::Result<()> {
                         Protocol: {:?}",
                         req.head().version
                     );
-                    ok::<_, Error>(Response::ok().set_body(body))
+                    ready(Ok::<_, Error>(Response::ok().set_body(body)))
                 })
                 .rustls_0_23(rustls_config())
         })?
@@ -43,11 +44,11 @@ async fn main() -> io::Result<()> {
 }
 
 fn rustls_config() -> rustls::ServerConfig {
-    let rcgen::CertifiedKey { cert, key_pair } =
+    let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
     let cert_chain = vec![cert.der().clone()];
     let key_der = rustls_pki_types::PrivateKeyDer::Pkcs8(
-        rustls_pki_types::PrivatePkcs8KeyDer::from(key_pair.serialize_der()),
+        rustls_pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()),
     );
 
     let mut config = rustls::ServerConfig::builder()

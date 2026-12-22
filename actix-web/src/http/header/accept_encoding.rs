@@ -5,7 +5,7 @@ use crate::http::header;
 
 common_header! {
     /// `Accept-Encoding` header, defined
-    /// in [RFC 7231](https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.4)
+    /// in [RFC 7231](https://www.rfc-editor.org/info/rfc7231/#section-5.3.4)
     ///
     /// The `Accept-Encoding` header field can be used by user agents to indicate what response
     /// content-codings are acceptable in the response. An `identity` token is used as a synonym
@@ -163,7 +163,7 @@ impl AcceptEncoding {
     /// If `None` is returned, it means that the client has signalled that no representations
     /// are acceptable. This should never occur for a well behaved user-agent.
     ///
-    /// [q-factor weighting]: https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.2
+    /// [q-factor weighting]: https://www.rfc-editor.org/info/rfc7231/#section-5.3.1
     pub fn preference(&self) -> Option<Preference<Encoding>> {
         // empty header indicates no preference
         if self.0.is_empty() {
@@ -215,7 +215,7 @@ impl AcceptEncoding {
     ///
     /// If no q-factors are provided, we prefer brotli > zstd > gzip.
     ///
-    /// [q-factor weighting]: https://datatracker.ietf.org/doc/html/rfc7231#section-5.3.2
+    /// [q-factor weighting]: https://www.rfc-editor.org/info/rfc7231/#section-5.3.1
     pub fn ranked(&self) -> Vec<Preference<Encoding>> {
         self.ranked_items().map(|q| q.item).collect()
     }
@@ -305,119 +305,75 @@ mod tests {
 
     #[test]
     fn detect_identity_acceptable() {
-        macro_rules! accept_encoding_ranked {
-            () => { accept_encoding!().ranked_items().collect::<Vec<_>>() };
-            ($($q:expr),+ $(,)?) => { accept_encoding!($($q),+).ranked_items().collect::<Vec<_>>() };
+        macro_rules! assert_identity_acceptable {
+            ([$($item:literal),*] => $expected:expr) => {{
+                let ranked = accept_encoding!($($item),*).ranked_items().collect::<Vec<_>>();
+                assert_eq!(is_identity_acceptable(&ranked), $expected, "{ranked:?}");
+            }};
         }
 
-        let test = accept_encoding_ranked!();
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip");
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "br");
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "*;q=0.1");
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "identity;q=0.1");
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "identity;q=0.1", "*;q=0");
-        assert!(is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "*;q=0", "identity;q=0.1");
-        assert!(is_identity_acceptable(&test));
+        assert_identity_acceptable!([] => true);
+        assert_identity_acceptable!(["gzip"] => true);
+        assert_identity_acceptable!(["gzip", "br"] => true);
+        assert_identity_acceptable!(["gzip", "*;q=0.1"] => true);
+        assert_identity_acceptable!(["gzip", "identity;q=0.1"] => true);
+        assert_identity_acceptable!(["gzip", "identity;q=0.1", "*;q=0"] => true);
+        assert_identity_acceptable!(["gzip", "*;q=0", "identity;q=0.1"] => true);
 
-        let test = accept_encoding_ranked!("gzip", "*;q=0");
-        assert!(!is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "identity;q=0");
-        assert!(!is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "identity;q=0", "*;q=0");
-        assert!(!is_identity_acceptable(&test));
-        let test = accept_encoding_ranked!("gzip", "*;q=0", "identity;q=0");
-        assert!(!is_identity_acceptable(&test));
+        assert_identity_acceptable!(["gzip", "*;q=0"] => false);
+        assert_identity_acceptable!(["gzip", "identity;q=0"] => false);
+        assert_identity_acceptable!(["gzip", "identity;q=0", "*;q=0"] => false);
+        assert_identity_acceptable!(["gzip", "*;q=0", "identity;q=0"] => false);
     }
 
     #[test]
     fn encoding_negotiation() {
-        // no preference
-        let test = accept_encoding!();
-        assert_eq!(test.negotiate([].iter()), None);
+        const IDENTITY: Encoding = Encoding::identity();
+        const GZIP: Encoding = Encoding::gzip();
+        const BR: Encoding = Encoding::brotli();
+        const DEFLATE: Encoding = Encoding::deflate();
 
-        let test = accept_encoding!();
-        assert_eq!(
-            test.negotiate([Encoding::identity()].iter()),
-            Some(Encoding::identity()),
-        );
+        macro_rules! assert_negotiates {
+            ($accept:expr, $supported:expr => $expected:expr) => {{
+                let accept = &$accept;
+                let supported = $supported;
+                let selected = accept.negotiate(supported.iter());
 
-        let test = accept_encoding!("identity;q=0");
-        assert_eq!(test.negotiate([Encoding::identity()].iter()), None);
+                assert_eq!(selected, $expected, "{accept:?} with {supported:?}");
+            }};
+        }
 
-        let test = accept_encoding!("*;q=0");
-        assert_eq!(test.negotiate([Encoding::identity()].iter()), None);
+        let accept = accept_encoding!();
+        assert_negotiates!(accept, [] => None);
+        assert_negotiates!(accept, [IDENTITY] => Some(IDENTITY));
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(IDENTITY));
 
-        let test = accept_encoding!();
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::identity()),
-        );
+        let accept = accept_encoding!("identity;q=0");
+        assert_negotiates!(accept, [IDENTITY] => None);
 
-        let test = accept_encoding!("gzip");
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::gzip()),
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::identity()].iter()),
-            Some(Encoding::identity()),
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::gzip()),
-        );
+        let accept = accept_encoding!("*;q=0");
+        assert_negotiates!(accept, [IDENTITY] => None);
 
-        let test = accept_encoding!("gzip", "identity;q=0");
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::gzip()),
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::identity()].iter()),
-            None
-        );
+        let accept = accept_encoding!("gzip");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [BR, IDENTITY] => Some(IDENTITY));
+        assert_negotiates!(accept, [BR, GZIP, IDENTITY] => Some(GZIP));
 
-        let test = accept_encoding!("gzip", "*;q=0");
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::gzip()),
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::identity()].iter()),
-            None
-        );
+        let accept = accept_encoding!("gzip", "identity;q=0");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [BR, IDENTITY] => None);
 
-        let test = accept_encoding!("gzip", "deflate", "br");
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::gzip()),
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::identity()].iter()),
-            Some(Encoding::brotli())
-        );
-        assert_eq!(
-            test.negotiate([Encoding::deflate(), Encoding::identity()].iter()),
-            Some(Encoding::deflate())
-        );
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::deflate(), Encoding::identity()].iter()),
-            Some(Encoding::gzip())
-        );
-        assert_eq!(
-            test.negotiate([Encoding::gzip(), Encoding::brotli(), Encoding::identity()].iter()),
-            Some(Encoding::brotli())
-        );
-        assert_eq!(
-            test.negotiate([Encoding::brotli(), Encoding::gzip(), Encoding::identity()].iter()),
-            Some(Encoding::brotli())
-        );
+        let accept = accept_encoding!("gzip", "*;q=0");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [BR, IDENTITY] => None);
+
+        let accept = accept_encoding!("gzip", "deflate", "br");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [BR, IDENTITY] => Some(BR));
+        assert_negotiates!(accept, [DEFLATE, IDENTITY] => Some(DEFLATE));
+        assert_negotiates!(accept, [GZIP, DEFLATE, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(BR));
+        assert_negotiates!(accept, [BR, GZIP, IDENTITY] => Some(BR));
     }
 
     #[test]

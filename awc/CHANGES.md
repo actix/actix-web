@@ -2,11 +2,55 @@
 
 ## Unreleased
 
-- Add camel-case header controls to `WebsocketsRequest` via `camel_case_headers()` and `set_camel_case_headers()`. [#3953]
-- Update `hickory-resolver` dependency to `0.26.1`.
-- Update `rand` dependency to `0.10`.
+- Preserve existing `Set-Cookie` headers when `TestResponse::finish()` adds cookies.
+- Add `ConnectRequest::append_header()` so middleware can append headers to HTTP and WebSocket requests.
+- Fix `WebsocketsRequest::basic_auth()` and `WebsocketsRequest::bearer_auth()` to replace existing `Authorization` values.
+- Return an error from `WebsocketsRequest::connect()` instead of panicking if the WebSocket protocols form an invalid header value.
+- Deprecate `ClientBuilder::no_default_headers()`. It has no effect.
+- Preserve all values of repeated default headers in `Client::ws()` handshakes.
+- Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods which limit how long response body data socket reads can wait.
+- Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
+- Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
+- Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
+- Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
+- Finish reading partial HTTP/1 response headers after an upload write fails.
+- Continue an HTTP/1 upload when a successful streaming response includes `Connection: close`.
+- Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
+- Release the HTTP/1 connection slot as soon as a close-delimited response body ends, not when the response is dropped.
 
-[#3953]: https://github.com/actix/actix-web/pull/3953
+## 3.11.3
+
+- Retain the extra headers of a `FrozenClientRequest` set by `send_json()` and `send_form()`, when following a redirect.
+- Remove any explicit `Host` headers when redirected to another origin.
+- Remove the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` headers (and `Expect` when the redirected request has no body) when a redirect changes the method to `GET`.
+- Cross-origin redirect responses are no longer followed when `ClientRequest::address()` is set. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Add the optional `ClientRequest::address()` to the connection pool key. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Passing huge limits above to `Connector::limit()` now panics.
+- Fix bahavior of `Connector::limit(0)` on 32-bit targets.
+
+## 3.11.2
+
+- Report an incomplete body when the response stream closes unexpectedly.
+
+## 3.11.1
+
+- Use the same request method and body when following a 301 or 302 redirect for methods other than `POST`, aligning with RFC 9110 and Fetch specs.
+
+## 3.11.0
+
+- Add `Client::query()` method for constructing HTTP `QUERY` requests.
+- Minimum supported Rust version (MSRV) is now 1.89.
+
+## 3.10.0
+
+- Parse all `Connection` header options when validating WebSocket handshakes.
+- Update `zstd` dependency to `0.14`.
+- Update `brotli` dependency to `9`.
+
+## 3.9.0
+
+- Add camel-case header controls to `WebsocketsRequest` via `camel_case_headers()` and `set_camel_case_headers()`.
+- Update `hickory-resolver` dependency to `0.26`.
 
 ## 3.8.2
 

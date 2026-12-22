@@ -2,11 +2,11 @@
 //!
 //! # References
 //! - "The Content-Disposition Header Field":
-//!   <https://datatracker.ietf.org/doc/html/rfc2183>
+//!   <https://www.rfc-editor.org/info/rfc2183>
 //! - "The Content-Disposition Header Field in the Hypertext Transfer Protocol (HTTP)":
-//!   <https://datatracker.ietf.org/doc/html/rfc6266>
+//!   <https://www.rfc-editor.org/info/rfc6266>
 //! - "Returning Values from Forms: multipart/form-data":
-//!   <https://datatracker.ietf.org/doc/html/rfc7578>
+//!   <https://www.rfc-editor.org/info/rfc7578>
 //! - Browser conformance tests at: <http://greenbytes.de/tech/tc2231/>
 //! - IANA assignment: <http://www.iana.org/assignments/cont-disp/cont-disp.xhtml>
 
@@ -50,12 +50,20 @@ pub enum DispositionType {
     Attachment,
 
     /// Used in *multipart/form-data* as defined in
-    /// [RFC 7578](https://datatracker.ietf.org/doc/html/rfc7578) to carry the field name and
+    /// [RFC 7578](https://www.rfc-editor.org/info/rfc7578) to carry the field name and
     /// optional filename.
     FormData,
 
     /// Extension type. Should be handled by recipients the same way as Attachment.
     Ext(String),
+}
+
+impl_more::impl_display_enum! {
+    DispositionType:
+    Inline => "inline",
+    Attachment => "attachment",
+    FormData => "form-data",
+    Ext(s) => "{s}",
 }
 
 impl<'a> From<&'a str> for DispositionType {
@@ -91,27 +99,27 @@ pub enum DispositionParam {
 
     /// A plain file name.
     ///
-    /// It is [not supposed](https://datatracker.ietf.org/doc/html/rfc6266#appendix-D) to contain
+    /// It is [not supposed](https://www.rfc-editor.org/info/rfc6266/#appendix-D) to contain
     /// any non-ASCII characters when used in a *Content-Disposition* HTTP response header, where
     /// [`FilenameExt`](DispositionParam::FilenameExt) with charset UTF-8 may be used instead
     /// in case there are Unicode characters in file names.
     Filename(String),
 
     /// An extended file name. It must not exist for `ContentType::Formdata` according to
-    /// [RFC 7578 §4.2](https://datatracker.ietf.org/doc/html/rfc7578#section-4.2).
+    /// [RFC 7578 §4.2](https://www.rfc-editor.org/info/rfc7578/#section-4.2).
     FilenameExt(ExtendedValue),
 
     /// An unrecognized regular parameter as defined in
-    /// [RFC 5987 §3.2.1](https://datatracker.ietf.org/doc/html/rfc5987#section-3.2.1) as
+    /// [RFC 5987 §3.2.1](https://www.rfc-editor.org/info/rfc5987/#section-3.2.1) as
     /// `reg-parameter`, in
-    /// [RFC 6266 §4.1](https://datatracker.ietf.org/doc/html/rfc6266#section-4.1) as
+    /// [RFC 6266 §4.1](https://www.rfc-editor.org/info/rfc6266/#section-4.1) as
     /// `token "=" value`. Recipients should ignore unrecognizable parameters.
     Unknown(String, String),
 
     /// An unrecognized extended parameter as defined in
-    /// [RFC 5987 §3.2.1](https://datatracker.ietf.org/doc/html/rfc5987#section-3.2.1) as
+    /// [RFC 5987 §3.2.1](https://www.rfc-editor.org/info/rfc5987/#section-3.2.1) as
     /// `ext-parameter`, in
-    /// [RFC 6266 §4.1](https://datatracker.ietf.org/doc/html/rfc6266#section-4.1) as
+    /// [RFC 6266 §4.1](https://www.rfc-editor.org/info/rfc6266/#section-4.1) as
     /// `ext-token "=" ext-value`. The single trailing asterisk is not included. Recipients should
     /// ignore unrecognizable parameters.
     UnknownExt(String, ExtendedValue),
@@ -210,7 +218,7 @@ impl DispositionParam {
 ///
 /// It is compatible to be used either as [a response header for the main body][use_main_body]
 /// as (re)defined in [RFC 6266], or as [a header for a multipart body][use_multipart] as
-/// (re)defined in [RFC 7587].
+/// (re)defined in [RFC 7578].
 ///
 /// In a regular HTTP response, the *Content-Disposition* response header is a header indicating if
 /// the content is expected to be displayed *inline* in the browser, that is, as a Web page or as
@@ -245,14 +253,14 @@ impl DispositionParam {
 /// ```
 ///
 /// # Note
-/// *filename* is [not supposed](https://datatracker.ietf.org/doc/html/rfc6266#appendix-D) to
+/// *filename* is [not supposed](https://www.rfc-editor.org/info/rfc6266/#appendix-D) to
 /// contain any non-ASCII characters when used in a *Content-Disposition* HTTP response header,
 /// where filename* with charset UTF-8 may be used instead in case there are Unicode characters in
-/// file names. Filename is [acceptable](https://datatracker.ietf.org/doc/html/rfc7578#section-4.2)
+/// file names. Filename is [acceptable](https://www.rfc-editor.org/info/rfc7578/#section-4.2)
 /// to be UTF-8 encoded directly in a *Content-Disposition* header for
 /// *multipart/form-data*, though.
 ///
-/// *filename* [must not](https://datatracker.ietf.org/doc/html/rfc7578#section-4.2) be used within
+/// `filename*` [must not](https://www.rfc-editor.org/info/rfc7578/#section-4.2) be used within
 /// *multipart/form-data*.
 ///
 /// # Examples
@@ -304,12 +312,12 @@ impl DispositionParam {
 /// If "filename" parameter is supplied, do not use the file name blindly, check and possibly
 /// change to match local file system conventions if applicable, and do not use directory path
 /// information that may be present.
-/// See [RFC 2183 §2.3](https://datatracker.ietf.org/doc/html/rfc2183#section-2.3).
+/// See [RFC 2183 §2.3](https://www.rfc-editor.org/info/rfc2183/#section-2.3).
 ///
 /// [use_main_body]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition#as_a_response_header_for_the_main_body
-/// [RFC 6266]: https://datatracker.ietf.org/doc/html/rfc6266
+/// [RFC 6266]: https://www.rfc-editor.org/info/rfc6266
 /// [use_multipart]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition#as_a_header_for_a_multipart_body
-/// [RFC 7587]: https://datatracker.ietf.org/doc/html/rfc7578
+/// [RFC 7578]: https://www.rfc-editor.org/info/rfc7578
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentDisposition {
     /// The disposition type
@@ -322,19 +330,61 @@ pub struct ContentDisposition {
 impl ContentDisposition {
     /// Constructs a Content-Disposition header suitable for downloads.
     ///
+    /// The `filename` parameter preserves visible ASCII characters, spaces, and horizontal tabs.
+    /// It replaces all other characters with `_`. If any character is replaced, the `filename*`
+    /// parameter carries the original filename encoded in UTF-8.
+    ///
     /// # Examples
     /// ```
     /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
     ///
-    /// let cd = ContentDisposition::attachment("files.zip");
+    /// let cd = ContentDisposition::attachment("café.pdf");
     ///
     /// let cd_val = cd.try_into_value().unwrap();
-    /// assert_eq!(cd_val, "attachment; filename=\"files.zip\"");
+    /// assert_eq!(cd_val, "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf");
     /// ```
     pub fn attachment(filename: impl Into<String>) -> Self {
+        Self::with_filename(DispositionType::Attachment, filename.into())
+    }
+
+    /// Constructs an `inline` disposition with the given filename.
+    ///
+    /// The filename is handled as in [`attachment()`](Self::attachment).
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
+    ///
+    /// let cd = ContentDisposition::inline("image.png");
+    ///
+    /// let cd_val = cd.try_into_value().unwrap();
+    /// assert_eq!(cd_val, "inline; filename=\"image.png\"");
+    /// ```
+    pub fn inline(filename: impl Into<String>) -> Self {
+        Self::with_filename(DispositionType::Inline, filename.into())
+    }
+
+    fn with_filename(disposition: DispositionType, filename: String) -> Self {
+        let needs_replacement = |ch: char| !matches!(ch, '\t' | ' '..='~');
+
+        let parameters = if filename.contains(needs_replacement) {
+            let fallback = filename.replace(needs_replacement, "_");
+
+            vec![
+                DispositionParam::Filename(fallback),
+                DispositionParam::FilenameExt(ExtendedValue {
+                    charset: header::Charset::Ext(String::from("UTF-8")),
+                    language_tag: None,
+                    value: filename.into_bytes(),
+                }),
+            ]
+        } else {
+            vec![DispositionParam::Filename(filename)]
+        };
+
         Self {
-            disposition: DispositionType::Attachment,
-            parameters: vec![DispositionParam::Filename(filename.into())],
+            disposition,
+            parameters,
         }
     }
 
@@ -506,17 +556,6 @@ impl Header for ContentDisposition {
     }
 }
 
-impl fmt::Display for DispositionType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DispositionType::Inline => write!(f, "inline"),
-            DispositionType::Attachment => write!(f, "attachment"),
-            DispositionType::FormData => write!(f, "form-data"),
-            DispositionType::Ext(ref s) => write!(f, "{}", s),
-        }
-    }
-}
-
 impl fmt::Display for DispositionParam {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // All ASCII control characters (0-30, 127) including horizontal tab, double quote, and
@@ -558,18 +597,17 @@ impl fmt::Display for DispositionParam {
             Lazy::new(|| Regex::new("[\x00-\x08\x10-\x1F\x7F\"\\\\]").unwrap());
 
         match self {
-            DispositionParam::Name(ref value) => write!(f, "name={}", value),
+            DispositionParam::Name(ref value) => {
+                write!(f, "name={}", header::display_parameter_value(value))
+            }
 
             DispositionParam::Filename(ref value) => {
                 write!(f, "filename=\"{}\"", RE.replace_all(value, "\\$0").as_ref())
             }
 
-            DispositionParam::Unknown(ref name, ref value) => write!(
-                f,
-                "{}=\"{}\"",
-                name,
-                &RE.replace_all(value, "\\$0").as_ref()
-            ),
+            DispositionParam::Unknown(ref name, ref value) => {
+                write!(f, "{name}=\"{}\"", RE.replace_all(value, "\\$0").as_ref())
+            }
 
             DispositionParam::FilenameExt(ref ext_value) => {
                 write!(f, "filename*={}", ext_value)
@@ -594,7 +632,82 @@ impl fmt::Display for ContentDisposition {
 #[cfg(test)]
 mod tests {
     use super::{ContentDisposition, DispositionParam, DispositionType};
-    use crate::http::header::{Charset, ExtendedValue, HeaderValue};
+    use crate::http::header::{Charset, ExtendedValue, HeaderValue, TryIntoHeaderValue as _};
+
+    #[test]
+    fn test_attachment_ascii() {
+        let header = ContentDisposition::attachment("file name.zip")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "attachment; filename=\"file name.zip\"");
+    }
+
+    #[test]
+    fn test_inline_ascii() {
+        let header = ContentDisposition::inline("file name.zip")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"file name.zip\"");
+    }
+
+    #[test]
+    fn test_control_character_gets_a_fallback_and_an_extended_filename() {
+        let header = ContentDisposition::inline("a\x01b.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "inline; filename=\"a_b.txt\"; filename*=UTF-8''a%01b.txt"
+        );
+    }
+
+    #[test]
+    fn test_control_character_in_a_non_ascii_name() {
+        let header = ContentDisposition::inline("café\x01.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "inline; filename=\"caf__.txt\"; filename*=UTF-8''caf%C3%A9%01.txt"
+        );
+    }
+
+    #[test]
+    fn test_line_breaks_get_the_same_treatment() {
+        let header = ContentDisposition::attachment("a\n\x0B\x0C\rb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "attachment; filename=\"a____b.txt\"; filename*=UTF-8''a%0A%0B%0C%0Db.txt"
+        );
+    }
+
+    #[test]
+    fn test_tab_stays_in_the_fallback() {
+        let header = ContentDisposition::inline("a\tb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"a\tb.txt\"");
+    }
+
+    #[test]
+    fn test_attachment_non_ascii() {
+        let header = ContentDisposition::attachment("café.pdf")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf"
+        );
+    }
 
     #[test]
     fn test_from_raw_basic() {
@@ -899,9 +1012,9 @@ mod tests {
 
         let a = HeaderValue::from_static("inline; filename=\"\"");
         assert!(ContentDisposition::from_raw(&a)
-            .expect("parse cd")
+            .expect("Parse cd")
             .get_filename()
-            .expect("filename")
+            .expect("Filename")
             .is_empty());
     }
 
@@ -932,6 +1045,34 @@ mod tests {
             "attachment; filename=\"colourful.csv\"".to_owned(),
             display_rendered
         );
+    }
+
+    #[test]
+    fn test_form_data_name_round_trip() {
+        for (name, encoded) in [
+            ("a;b", r#""a;b""#),
+            ("", r#""""#),
+            ("\"q\"", r#""\"q\"""#),
+            (" x", r#"" x""#),
+            ("x ", r#""x ""#),
+            ("a b", r#""a b""#),
+            (r"a\b", r#""a\\b""#),
+            ("field", "field"),
+        ] {
+            let cd = ContentDisposition {
+                disposition: DispositionType::FormData,
+                parameters: vec![
+                    DispositionParam::Name(name.to_owned()),
+                    DispositionParam::Filename("f.txt".to_owned()),
+                ],
+            };
+
+            let value = cd.clone().try_into_value().unwrap();
+            let expected = format!(r#"form-data; name={encoded}; filename="f.txt""#);
+
+            assert_eq!(value, expected);
+            assert_eq!(ContentDisposition::from_raw(&value).unwrap(), cd);
+        }
     }
 
     #[test]

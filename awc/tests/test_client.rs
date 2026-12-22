@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
-    io::{Read, Write},
+    future::ready,
+    io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -13,7 +14,6 @@ use std::{
 use actix_http::{HttpService, StatusCode};
 use actix_http_test::test_server;
 use actix_service::{fn_service, map_config, ServiceFactoryExt as _};
-use actix_utils::future::ok;
 use actix_web::{dev::AppConfig, http::header, web, App, Error, HttpRequest, HttpResponse};
 use awc::error::{JsonPayloadError, PayloadError, SendRequestError};
 use base64::prelude::*;
@@ -27,7 +27,7 @@ mod utils;
 const S: &str = "Hello World ";
 const STR: &str = const_str::repeat!(S, 100);
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn simple() {
     let srv = actix_test::start(|| {
         App::new()
@@ -54,7 +54,31 @@ async fn simple() {
     assert!(response.status().is_success());
 }
 
-#[actix_rt::test]
+// this test should be altered/removed if spawn_local is no longer used in awc
+#[should_panic(expected = "called from outside of a `task::LocalSet`")]
+#[tokio::test(flavor = "current_thread")]
+async fn tokio_runtime_without_local_set() {
+    let srv = actix_test::start(App::new);
+
+    let _ = awc::Client::default()
+        .get(srv.url("/"))
+        .send()
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "local")]
+async fn tokio_local_runtime() {
+    let srv = actix_test::start(App::new);
+
+    let _ = awc::Client::default()
+        .get(srv.url("/"))
+        .send()
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "local")]
 async fn json() {
     let srv = actix_test::start(|| {
         App::new()
@@ -69,7 +93,7 @@ async fn json() {
     assert!(response.status().is_success());
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn form() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(
@@ -88,7 +112,7 @@ async fn form() {
     assert!(response.status().is_success());
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn timeout() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(|| async {
@@ -113,7 +137,7 @@ async fn timeout() {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn timeout_override() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(|| async {
@@ -135,7 +159,7 @@ async fn timeout_override() {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn response_timeout() {
     use futures_util::{stream::once, StreamExt as _};
 
@@ -175,7 +199,7 @@ async fn response_timeout() {
         .await
         .unwrap();
     match res {
-        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
         _ => panic!("Response error type is not matched"),
     }
 
@@ -188,7 +212,7 @@ async fn response_timeout() {
         .body()
         .await;
     match res {
-        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        Err(PayloadError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
         _ => panic!("Response error type is not matched"),
     }
 
@@ -202,13 +226,48 @@ async fn response_timeout() {
         .await;
     match res {
         Err(JsonPayloadError::Payload(PayloadError::Io(e))) => {
-            assert_eq!(e.kind(), std::io::ErrorKind::TimedOut)
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut)
         }
         _ => panic!("Response error type is not matched"),
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
+async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
+    use futures_util::StreamExt as _;
+    use tokio_util::future::FutureExt as _;
+
+    let srv = actix_test::start(|| {
+        App::new().default_service(web::to(|| async {
+            let first = stream::iter([Ok::<_, Error>(Bytes::from_static(b"a"))]);
+
+            HttpResponse::Ok().streaming(first.chain(stream::pending()))
+        }))
+    });
+
+    let client = awc::Client::builder()
+        .body_idle_timeout(Duration::from_millis(100))
+        .finish();
+
+    let mut res = client.get(srv.url("/")).send().await.unwrap();
+
+    assert_eq!(res.next().await.unwrap().unwrap(), "a");
+
+    let chunk = res
+        .next()
+        .timeout(Duration::from_secs(2))
+        .await
+        .expect("the body idle timeout should wake the reader");
+
+    assert!(matches!(
+        chunk,
+        Some(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
+    ));
+
+    assert!(res.next().await.is_none());
+}
+
+#[tokio::test(flavor = "local")]
 async fn connection_reuse() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -217,7 +276,7 @@ async fn connection_reuse() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::new(map_config(
@@ -245,7 +304,7 @@ async fn connection_reuse() {
     assert_eq!(num.load(Ordering::Relaxed), 1);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn connection_force_close() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -254,7 +313,7 @@ async fn connection_force_close() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::new(map_config(
@@ -282,7 +341,7 @@ async fn connection_force_close() {
     assert_eq!(num.load(Ordering::Relaxed), 2);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn connection_server_close() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -291,7 +350,7 @@ async fn connection_server_close() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::new(map_config(
@@ -321,7 +380,7 @@ async fn connection_server_close() {
     assert_eq!(num.load(Ordering::Relaxed), 2);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn connection_wait_queue() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -330,7 +389,7 @@ async fn connection_wait_queue() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::new(map_config(
@@ -369,7 +428,7 @@ async fn connection_wait_queue() {
     assert_eq!(num.load(Ordering::Relaxed), 1);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn connection_wait_queue_force_close() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -378,7 +437,7 @@ async fn connection_wait_queue_force_close() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::new(map_config(
@@ -417,7 +476,7 @@ async fn connection_wait_queue_force_close() {
     assert_eq!(num.load(Ordering::Relaxed), 2);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn with_query_parameter() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").to(|req: HttpRequest| {
@@ -438,7 +497,7 @@ async fn with_query_parameter() {
 }
 
 #[cfg(feature = "compress-gzip")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn no_decompress() {
     let srv = actix_test::start(|| {
         App::new()
@@ -474,7 +533,7 @@ async fn no_decompress() {
 }
 
 #[cfg(feature = "compress-gzip")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_gzip_encoding() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(|| async {
@@ -494,7 +553,7 @@ async fn client_gzip_encoding() {
 }
 
 #[cfg(feature = "compress-gzip")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_gzip_encoding_large() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(|| async {
@@ -514,7 +573,7 @@ async fn client_gzip_encoding_large() {
 }
 
 #[cfg(feature = "compress-gzip")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_gzip_encoding_large_random() {
     let data = Alphanumeric.sample_string(&mut rand::rng(), 100_000);
 
@@ -536,7 +595,7 @@ async fn client_gzip_encoding_large_random() {
 }
 
 #[cfg(feature = "compress-brotli")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_brotli_encoding() {
     let srv = actix_test::start(|| {
         App::new().service(web::resource("/").route(web::to(|data: Bytes| async {
@@ -556,7 +615,7 @@ async fn client_brotli_encoding() {
 }
 
 #[cfg(feature = "compress-brotli")]
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_brotli_encoding_large_random() {
     let data = Alphanumeric.sample_string(&mut rand::rng(), 70_000);
 
@@ -577,7 +636,7 @@ async fn client_brotli_encoding_large_random() {
     assert_eq!(bytes, data);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_deflate_encoding() {
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|body: Bytes| async {
@@ -597,7 +656,7 @@ async fn client_deflate_encoding() {
     assert_eq!(bytes, STR);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_deflate_encoding_large_random() {
     let data = Alphanumeric.sample_string(&mut rand::rng(), 70_000);
 
@@ -619,7 +678,7 @@ async fn client_deflate_encoding_large_random() {
     assert_eq!(bytes, Bytes::from(data));
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_streaming_explicit() {
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|body: web::Payload| async {
@@ -641,7 +700,54 @@ async fn client_streaming_explicit() {
     assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
 }
 
-#[actix_rt::test]
+// https://github.com/actix/actix-web/issues/2109
+#[tokio::test(flavor = "local")]
+async fn send_stream_returns_early_response() {
+    use actix_rt::net::TcpListener;
+    use futures_util::StreamExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let srv = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        // Read the first chunk, including its trailing CRLF, before closing the connection.
+        let mut request = Vec::new();
+
+        while !request.ends_with(b"\0\r\n") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+
+        socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+    });
+
+    // Make the first chunk large enough to flush, then wait for the server to close.
+    let chunk = || Ok::<_, Infallible>(Bytes::from_static(&[0; 16 * 1024]));
+    let first = stream::iter([chunk()]);
+
+    let rest = stream::once(async move {
+        srv.await.unwrap();
+
+        stream::iter((0..128).map(move |_| chunk()))
+    });
+
+    let res = awc::Client::default()
+        .post(format!("http://{addr}/"))
+        .send_stream(first.chain(rest.flatten()))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "local")]
 async fn body_streaming_implicit() {
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|| async {
@@ -663,7 +769,7 @@ async fn body_streaming_implicit() {
     assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_cookie_handling() {
     use std::io::{Error as IoError, ErrorKind};
 
@@ -725,7 +831,7 @@ async fn client_cookie_handling() {
     assert_eq!(c2, cookie2);
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_unread_response() {
     let addr = actix_test::unused_addr();
     let lst = std::net::TcpListener::bind(addr).unwrap();
@@ -747,12 +853,38 @@ async fn client_unread_response() {
     let mut res = req.send().await.unwrap();
     assert!(res.status().is_success());
 
-    // awc does not read all bytes unless content-length is specified
+    // with no content-length or chunked encoding, the body runs until the server closes
     let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(b""));
+    assert_eq!(bytes, Bytes::from_static(b"welcome!"));
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
+async fn client_truncated_content_length_is_incomplete() {
+    let addr = actix_test::unused_addr();
+    let lst = std::net::TcpListener::bind(addr).unwrap();
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = lst.accept().unwrap();
+        let mut b = [0; 1000];
+        let _ = stream.read(&mut b).unwrap();
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\n\
+                content-length: 20\r\n\
+                connection: close\r\n\
+                \r\n\
+                partial",
+        );
+    });
+
+    let req = awc::Client::new().get(format!("http://{}/", addr).as_str());
+    let mut res = req.send().await.unwrap();
+    assert!(res.status().is_success());
+
+    let err = res.body().await.unwrap_err();
+    assert!(matches!(err, PayloadError::Incomplete(_)));
+}
+
+#[tokio::test(flavor = "local")]
 async fn client_basic_auth() {
     let srv = actix_test::start(|| {
         App::new().route(
@@ -780,7 +912,7 @@ async fn client_basic_auth() {
     assert!(response.status().is_success());
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn client_bearer_auth() {
     let srv = actix_test::start(|| {
         App::new().route(
@@ -808,7 +940,7 @@ async fn client_bearer_auth() {
     assert!(response.status().is_success());
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn local_address() {
     let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
 

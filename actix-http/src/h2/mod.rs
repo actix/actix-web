@@ -7,13 +7,13 @@ use std::{
 };
 
 use actix_codec::{AsyncRead, AsyncWrite};
-use actix_rt::time::{sleep_until, Sleep};
 use bytes::Bytes;
 use futures_core::{ready, Stream};
 use h2::{
     server::{Builder, Connection, Handshake},
     RecvStream,
 };
+use tokio::time::{sleep_until, Sleep};
 
 use crate::{
     config::ServiceConfig,
@@ -66,6 +66,14 @@ where
         .initial_window_size(config.h2_initial_window_size())
         .initial_connection_window_size(config.h2_initial_connection_window_size());
 
+    if let Some(size) = config.h2_max_header_list_size() {
+        builder.max_header_list_size(size);
+    }
+
+    if let Some(max) = config.h2_max_concurrent_streams() {
+        builder.max_concurrent_streams(max);
+    }
+
     HandshakeWithTimeout {
         handshake: builder.handshake(io),
         timer: config
@@ -89,7 +97,7 @@ where
         let this = self.get_mut();
 
         match Pin::new(&mut this.handshake).poll(cx)? {
-            // return the timer on success handshake; its slot can be re-used for h2 ping-pong
+            // Keep the original deadline until the dispatcher receives the first request head.
             Poll::Ready(conn) => Poll::Ready(Ok((conn, this.timer.take()))),
             Poll::Pending => match this.timer.as_mut() {
                 Some(timer) => {
@@ -104,9 +112,95 @@ where
 
 #[cfg(test)]
 mod tests {
+    use h2::{client, Ping};
+    use http::{HeaderName, HeaderValue, StatusCode};
     use static_assertions::assert_impl_all;
+    use tokio::io::{duplex, DuplexStream};
 
     use super::*;
+    use crate::ServiceConfigBuilder;
 
     assert_impl_all!(Payload: Unpin, Send, Sync);
+
+    async fn connect(
+        config: ServiceConfig,
+    ) -> (
+        client::SendRequest<Bytes>,
+        client::Connection<DuplexStream, Bytes>,
+    ) {
+        let (client_io, server_io) = duplex(4096);
+
+        actix_rt::spawn(async move {
+            let (mut conn, _timer) = handshake_with_timeout(server_io, &config).await.unwrap();
+
+            while let Some(Ok((_req, mut res))) = conn.accept().await {
+                res.send_response(http::Response::new(()), true).unwrap();
+            }
+        });
+
+        client::handshake(client_io).await.unwrap()
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn max_concurrent_streams_is_advertised() {
+        let config = ServiceConfigBuilder::new()
+            .h2_max_concurrent_streams(Some(100))
+            .build();
+
+        let (_send, mut conn) = connect(config).await;
+        let mut ping = conn.ping_pong().unwrap();
+
+        // The server sends its initial SETTINGS before it acknowledges the ping.
+        tokio::select! {
+            result = &mut conn => panic!("Connection closed before PONG: {result:?}"),
+            pong = ping.ping(Ping::opaque()) => pong.unwrap(),
+        };
+
+        assert_eq!(conn.max_concurrent_send_streams(), 100);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn max_header_list_size_is_enforced() {
+        let config = ServiceConfigBuilder::new()
+            .h2_max_header_list_size(Some(16 * 1024))
+            .build();
+
+        let (send, conn) = connect(config).await;
+        actix_rt::spawn(conn);
+
+        let mut send = send.ready().await.unwrap();
+        let small = http::Request::get("http://localhost/").body(()).unwrap();
+        let (res, _) = send.send_request(small, true).unwrap();
+
+        assert_eq!(res.await.unwrap().status(), StatusCode::OK);
+
+        let mut big = http::Request::get("http://localhost/").body(()).unwrap();
+
+        for i in 0..20 {
+            big.headers_mut().insert(
+                HeaderName::try_from(format!("x-big-{i}")).unwrap(),
+                HeaderValue::from_str(&"a".repeat(1024)).unwrap(),
+            );
+        }
+
+        let mut send = send.ready().await.unwrap();
+        let (res, _) = send.send_request(big, true).unwrap();
+
+        assert_eq!(
+            res.await.unwrap().status(),
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn h2_limits_are_unset_by_default() {
+        let config = ServiceConfig::default();
+        assert_eq!(config.h2_max_header_list_size(), None);
+        assert_eq!(config.h2_max_concurrent_streams(), None);
+
+        let config = ServiceConfigBuilder::new()
+            .h2_max_header_list_size(Some(128 * 1024))
+            .build();
+        assert_eq!(config.h2_max_header_list_size(), Some(128 * 1024));
+    }
 }

@@ -75,6 +75,10 @@ impl ResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
+    ///
     /// # Examples
     /// ```
     /// use actix_http::{ResponseBuilder, header};
@@ -93,7 +97,7 @@ impl ResponseBuilder {
                 Ok((key, value)) => {
                     parts.headers.insert(key, value);
                 }
-                Err(err) => self.err = Some(err.into()),
+                Err(err) => self.set_error(err.into()),
             };
         }
 
@@ -101,6 +105,10 @@ impl ResponseBuilder {
     }
 
     /// Append a header, keeping any that were set with an equivalent field name.
+    ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
     ///
     /// # Examples
     /// ```
@@ -119,7 +127,7 @@ impl ResponseBuilder {
         if let Some(parts) = self.inner() {
             match header.try_into_pair() {
                 Ok((key, value)) => parts.headers.append(key, value),
-                Err(err) => self.err = Some(err.into()),
+                Err(err) => self.set_error(err.into()),
             };
         }
 
@@ -161,7 +169,9 @@ impl ResponseBuilder {
         self
     }
 
-    /// Force-close connection, even if it is marked as keep-alive.
+    /// Close the HTTP/1 connection after sending this response, even if keep-alive is enabled.
+    ///
+    /// Setting `Connection: close` in the response headers does not close the connection.
     #[inline]
     pub fn force_close(&mut self) -> &mut Self {
         if let Some(parts) = self.inner() {
@@ -193,7 +203,7 @@ impl ResponseBuilder {
                 Ok(value) => {
                     parts.headers.insert(header::CONTENT_TYPE, value);
                 }
-                Err(err) => self.err = Some(err.into()),
+                Err(err) => self.set_error(err.into()),
             };
         }
         self
@@ -208,7 +218,7 @@ impl ResponseBuilder {
     {
         match self.message_body(body) {
             Ok(res) => res.map_body(|_, body| EitherBody::left(body)),
-            Err(err) => Response::from(err).map_body(|_, body| EitherBody::right(body)),
+            Err(err) => error_response(err).map_body(|_, body| EitherBody::right(body)),
         }
     }
 
@@ -216,11 +226,11 @@ impl ResponseBuilder {
     ///
     /// This `ResponseBuilder` will be left in a useless state.
     pub fn message_body<B>(&mut self, body: B) -> Result<Response<B>, Error> {
-        if let Some(err) = self.err.take() {
-            return Err(Error::new_http().with_cause(err));
-        }
+        let head = self.head.take().expect("Cannot reuse response builder");
 
-        let head = self.head.take().expect("cannot reuse response builder");
+        if let Some(err) = self.err.take() {
+            return Err(http_error(err));
+        }
 
         Ok(Response {
             head,
@@ -253,6 +263,21 @@ impl ResponseBuilder {
 
         self.head.as_deref_mut()
     }
+
+    #[cold]
+    fn set_error(&mut self, err: HttpError) {
+        self.err = Some(err);
+    }
+}
+
+#[cold]
+fn http_error(err: HttpError) -> Error {
+    Error::new_http().with_cause(err)
+}
+
+#[cold]
+fn error_response(err: Error) -> Response<crate::body::BoxBody> {
+    Response::from(err)
 }
 
 impl Default for ResponseBuilder {
@@ -326,6 +351,17 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "Cannot reuse response builder")]
+    fn finish_after_header_error_consumes_builder() {
+        let mut builder = Response::build(StatusCode::CREATED);
+        builder.insert_header(("bad name", "v"));
+
+        assert_eq!(builder.finish().status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        builder.finish();
+    }
+
+    #[test]
     fn test_upgrade() {
         let resp = Response::build(StatusCode::OK)
             .upgrade("websocket")
@@ -335,6 +371,17 @@ mod tests {
             resp.headers().get(header::UPGRADE).unwrap(),
             HeaderValue::from_static("websocket")
         );
+    }
+
+    #[test]
+    fn test_upgrade_after_keep_alive() {
+        let resp = Response::build(StatusCode::SWITCHING_PROTOCOLS)
+            .keep_alive()
+            .upgrade("websocket")
+            .finish();
+
+        assert_eq!(resp.head().connection_type(), ConnectionType::Upgrade);
+        assert!(resp.upgrade());
     }
 
     #[test]

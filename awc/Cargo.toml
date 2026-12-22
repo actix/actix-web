@@ -1,6 +1,6 @@
 [package]
 name = "awc"
-version = "3.8.2"
+version = "3.11.3"
 authors = ["Nikolay Kim <fafhrd91@gmail.com>"]
 description = "Async HTTP and WebSocket client library"
 keywords = ["actix", "http", "framework", "async", "web"]
@@ -98,13 +98,13 @@ dangerous-h2c = []
 
 [dependencies]
 actix-codec = "0.5"
-actix-http = { version = "3.12.1", features = ["http2", "ws"] }
+actix-http = { version = "3.19", features = ["http2", "ws"] }
 actix-rt = { version = "2.1", default-features = false }
 actix-service = "2"
 actix-tls = { version = "3.4", features = ["connect", "uri"] }
 actix-utils = "3"
 
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 cfg-if = "1"
 derive_more = { version = "2", features = ["display", "error", "from"] }
@@ -112,6 +112,7 @@ futures-core = { version = "0.3.17", default-features = false, features = ["allo
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc", "sink"] }
 h2 = "0.3.27"
 http = "0.2.7"
+impl-more = "0.3.8"
 itoa = "1"
 log = "0.4"
 mime = "0.3"
@@ -121,7 +122,8 @@ rand = "0.10.1"
 serde = "1.0"
 serde_json = "1.0"
 serde_urlencoded = "0.7"
-tokio = { version = "1.38.2", features = ["sync"] }
+tokio = { version = "1.51", features = ["sync"] }
+tokio-util = { version = "0.7.16", features = ["time"] }
 
 cookie = { version = "0.16", features = ["percent-encode"], optional = true }
 
@@ -142,21 +144,22 @@ actix-tls = { version = "3.4", features = ["openssl", "rustls-0_23"] }
 actix-utils = "3"
 actix-web = { version = "4.13", features = ["openssl"] }
 
-brotli = "8"
+brotli = "9"
 const-str = "1.1"
-env_logger = "0.11"
 flate2 = "1.0.13"
 futures-util = { version = "0.3.17", default-features = false }
 static_assertions = "1.1"
-rcgen = "0.13"
+rcgen = "0.14"
 rustls-pki-types = "1.13.1"
-tokio = { version = "1.38.2", features = ["rt-multi-thread", "macros"] }
-zstd = "0.13"
+rustls-platform-verifier = "0.5"
+tokio = { version = "1.51", features = ["rt-multi-thread", "macros", "test-util"] }
+tracing-subscriber.workspace = true
+zstd = "0.14"
 tls-rustls-0_23 = { package = "rustls", version = "0.23" } # add rustls 0.23 with default features to make aws_lc_rs work in tests
 
 [[example]]
 name = "client"
-required-features = ["rustls-0_23-webpki-roots"]
+required-features = ["rustls-0_23"]
 
 [lints]
 workspace = true

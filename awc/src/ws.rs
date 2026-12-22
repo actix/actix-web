@@ -222,7 +222,7 @@ impl WebsocketsRequest {
         self
     }
 
-    /// Set HTTP basic authorization header
+    /// Sets the `Authorization` header for HTTP Basic authentication, replacing any existing values.
     pub fn basic_auth<U>(self, username: U, password: Option<&str>) -> Self
     where
         U: fmt::Display,
@@ -231,18 +231,18 @@ impl WebsocketsRequest {
             Some(password) => format!("{}:{}", username, password),
             None => format!("{}:", username),
         };
-        self.header(
+        self.set_header(
             AUTHORIZATION,
             format!("Basic {}", BASE64_STANDARD.encode(auth)),
         )
     }
 
-    /// Set HTTP bearer authentication header
+    /// Sets the `Authorization` header with a bearer token, replacing any existing values.
     pub fn bearer_auth<T>(self, token: T) -> Self
     where
         T: fmt::Display,
     {
-        self.header(AUTHORIZATION, format!("Bearer {}", token))
+        self.set_header(AUTHORIZATION, format!("Bearer {}", token))
     }
 
     /// Returns whether headers should be sent in Camel-Case.
@@ -331,7 +331,7 @@ impl WebsocketsRequest {
         if let Some(protocols) = self.protocols.take() {
             self.head.headers.insert(
                 header::SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::try_from(protocols.as_str()).unwrap(),
+                HeaderValue::try_from(protocols.as_str()).map_err(HttpError::from)?,
             );
         }
 
@@ -385,19 +385,27 @@ impl WebsocketsRequest {
         }
 
         // Check for "CONNECTION" header
-        if let Some(conn) = head.headers.get(&header::CONNECTION) {
-            if let Ok(s) = conn.to_str() {
-                if !s.to_ascii_lowercase().contains("upgrade") {
-                    log::trace!("Invalid connection header: {}", s);
-                    return Err(WsClientError::InvalidConnectionHeader(conn.clone()));
+        let mut upgrade = false;
+        for conn in head.headers.get_all(header::CONNECTION) {
+            if let Ok(value) = conn.to_str() {
+                for option in value.split(',').map(str::trim) {
+                    if option.eq_ignore_ascii_case("close") {
+                        log::trace!("Invalid connection header: {:?}", conn);
+                        return Err(WsClientError::InvalidConnectionHeader(conn.clone()));
+                    } else if option.eq_ignore_ascii_case("upgrade") {
+                        upgrade = true;
+                    }
                 }
-            } else {
+            }
+        }
+        if !upgrade {
+            if let Some(conn) = head.headers.get(header::CONNECTION) {
                 log::trace!("Invalid connection header: {:?}", conn);
                 return Err(WsClientError::InvalidConnectionHeader(conn.clone()));
+            } else {
+                log::trace!("Missing connection header");
+                return Err(WsClientError::MissingConnectionHeader);
             }
-        } else {
-            log::trace!("Missing connection header");
-            return Err(WsClientError::MissingConnectionHeader);
         }
 
         if let Some(hdr_key) = head.headers.get(&header::SEC_WEBSOCKET_ACCEPT) {
@@ -405,9 +413,7 @@ impl WebsocketsRequest {
 
             if hdr_key.as_bytes() != encoded {
                 log::trace!(
-                    "Invalid challenge response: expected: {:?} received: {:?}",
-                    &encoded,
-                    key
+                    "Invalid challenge response: expected: {encoded:?} received: {hdr_key:?}",
                 );
 
                 return Err(WsClientError::InvalidChallengeResponse(
@@ -473,7 +479,7 @@ mod tests {
     use super::*;
     use crate::Client;
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_debug() {
         let request = Client::new().ws("/").header("x-test", "111");
         let repr = format!("{:?}", request);
@@ -481,7 +487,19 @@ mod tests {
         assert!(repr.contains("x-test"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn repeated_default_headers() {
+        let req = Client::builder()
+            .add_default_header(("x-test", "first"))
+            .add_default_header(("x-test", "second"))
+            .finish()
+            .ws("/");
+
+        let values = req.head.headers.get_all("x-test").collect::<Vec<_>>();
+        assert_eq!(values, ["first", "second"]);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_header_override() {
         let req = Client::builder()
             .add_default_header((header::CONTENT_TYPE, "111"))
@@ -500,7 +518,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn basic_auth() {
         let req = Client::new()
             .ws("/")
@@ -527,7 +545,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn bearer_auth() {
         let req = Client::new().ws("/").bearer_auth("someS3cr3tAutht0k3n");
         assert_eq!(
@@ -544,13 +562,34 @@ mod tests {
         let _ = req.connect();
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn auth_replaces_existing_authorization() {
+        let req = Client::builder()
+            .bearer_auth("default")
+            .finish()
+            .ws("/")
+            .bearer_auth("override");
+
+        assert_eq!(
+            req.head.headers.get_all(AUTHORIZATION).as_slice(),
+            ["Bearer override"]
+        );
+
+        let req = req.basic_auth("u", Some("p"));
+
+        assert_eq!(
+            req.head.headers.get_all(AUTHORIZATION).as_slice(),
+            ["Basic dTpw"]
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn camel_case_headers() {
         let req = Client::new().ws("/").set_camel_case_headers(true);
         assert!(req.camel_case_headers());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn basics() {
         let req = Client::new()
             .ws("http://localhost/")

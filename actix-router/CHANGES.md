@@ -2,18 +2,37 @@
 
 ## Unreleased
 
-- Add support for extracting multi-component path params into a sequence (Vec, tuple, ...). [#3432]
+- Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
+- Make `ResourceDef::pattern_iter()` return an `ExactSizeIterator` and fix its size hint after iteration starts.
 
-[#3432]: https://github.com/actix/actix-web/pull/3432
+## 0.5.9
+
+- Add `Path::skip_bytes(usize)` method.
+- Deprecate `Path::skip()` method.
+- Fix incorrect captures and prevent panics when routing paths longer than 64 KiB. [GHSA-5g43-j5fj-2jw8](https://github.com/actix/actix-web/security/advisories/GHSA-5g43-j5fj-2jw8)
+
+## 0.5.8
+
+- Compile each distinct route pattern once per process instead of once per worker.
+
+## 0.5.7
+
+- Improve performance for paths that do not contain any `%` characters.
+
+## 0.5.6
+
+- Improve unquoted path performance.
+
+## 0.5.5
+
+- Add support for extracting multi-component path params into a sequence (Vec, tuple, ...).
+- Minimum supported Rust version (MSRV) is now 1.89.
 
 ## 0.5.4
 
 - Minimum supported Rust version (MSRV) is now 1.88.
-- Support `deserialize_any` in `PathDeserializer` (enables derived `#[serde(untagged)]` enums in path segments). [#2881]
-- Fix stale path segment indices after path rewrites, preventing out-of-bounds access during extraction. [#3562]
-
-[#2881]: https://github.com/actix/actix-web/pull/2881
-[#3562]: https://github.com/actix/actix-web/issues/3562
+- Support `deserialize_any` in `PathDeserializer` (enables derived `#[serde(untagged)]` enums in path segments).
+- Fix stale path segment indices after path rewrites, preventing out-of-bounds access during extraction.
 
 ## 0.5.3
 

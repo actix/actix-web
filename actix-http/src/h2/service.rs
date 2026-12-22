@@ -8,12 +8,13 @@ use std::{
 };
 
 use actix_codec::{AsyncRead, AsyncWrite};
-use actix_rt::net::TcpStream;
 use actix_service::{
     fn_factory, fn_service, IntoServiceFactory, Service, ServiceFactory, ServiceFactoryExt as _,
 };
+#[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::ready;
 use futures_core::{future::LocalBoxFuture, ready};
+use tokio::net::TcpStream;
 use tracing::{error, trace};
 
 use super::{dispatcher::Dispatcher, handshake_with_timeout, HandshakeWithTimeout};
@@ -83,6 +84,7 @@ where
     B: MessageBody + 'static,
 {
     /// Create plain TCP based service
+    #[expect(deprecated, reason = "preserve the public ready future type")]
     pub fn tcp(
         self,
     ) -> impl ServiceFactory<
@@ -109,7 +111,6 @@ where
 
 #[cfg(feature = "openssl")]
 mod openssl {
-    use actix_service::ServiceFactoryExt as _;
     use actix_tls::accept::{
         openssl::{
             reexports::{Error as SslError, SslAcceptor},
@@ -164,7 +165,6 @@ mod openssl {
 mod rustls_0_20 {
     use std::io;
 
-    use actix_service::ServiceFactoryExt as _;
     use actix_tls::accept::{
         rustls::{reexports::ServerConfig, Acceptor, TlsStream},
         TlsError,
@@ -219,7 +219,6 @@ mod rustls_0_20 {
 mod rustls_0_21 {
     use std::io;
 
-    use actix_service::ServiceFactoryExt as _;
     use actix_tls::accept::{
         rustls_0_21::{reexports::ServerConfig, Acceptor, TlsStream},
         TlsError,
@@ -274,7 +273,6 @@ mod rustls_0_21 {
 mod rustls_0_22 {
     use std::io;
 
-    use actix_service::ServiceFactoryExt as _;
     use actix_tls::accept::{
         rustls_0_22::{reexports::ServerConfig, Acceptor, TlsStream},
         TlsError,
@@ -329,7 +327,6 @@ mod rustls_0_22 {
 mod rustls_0_23 {
     use std::io;
 
-    use actix_service::ServiceFactoryExt as _;
     use actix_tls::accept::{
         rustls_0_23::{reexports::ServerConfig, Acceptor, TlsStream},
         TlsError,

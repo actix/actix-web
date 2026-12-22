@@ -21,10 +21,7 @@ use crate::{
     BoxError,
 };
 
-/// An HTTP Client request builder
-///
-/// This type can be used to construct an instance of `ClientRequest` through a
-/// builder-like pattern.
+/// Builds and sends an HTTP request.
 ///
 /// ```no_run
 /// # #[actix_rt::main]
@@ -44,6 +41,7 @@ use crate::{
 pub struct ClientRequest {
     pub(crate) head: RequestHead,
     err: Option<HttpError>,
+    /// TCP destination set by [`Self::address()`]. Defaults to `None`.
     addr: Option<net::SocketAddr>,
     response_decompress: bool,
     timeout: Option<Duration>,
@@ -54,7 +52,7 @@ pub struct ClientRequest {
 }
 
 impl ClientRequest {
-    /// Create new client request builder.
+    /// Creates a request builder with the given method and URI.
     pub(crate) fn new<U>(method: Method, uri: U, config: ClientConfig) -> Self
     where
         Uri: TryFrom<U>,
@@ -74,7 +72,7 @@ impl ClientRequest {
         .uri(uri)
     }
 
-    /// Set HTTP URI of request.
+    /// Sets the request URI.
     #[inline]
     pub fn uri<U>(mut self, uri: U) -> Self
     where
@@ -88,35 +86,41 @@ impl ClientRequest {
         self
     }
 
-    /// Get HTTP URI of request.
+    /// Returns the request URI.
     pub fn get_uri(&self) -> &Uri {
         &self.head.uri
     }
 
-    /// Set socket address of the server.
+    /// Sets the server socket address for this request, bypassing DNS lookup.
     ///
-    /// This address is used for connection. If address is not
-    /// provided url's host name get resolved.
+    /// The request URI still determines the default HTTP/1 `Host` header, the HTTP/2 `:authority`
+    /// pseudo-header, and the TLS server name.
+    ///
+    /// The client reuses the connection only for requests with the same URI authority and
+    /// explicit socket address.
+    ///
+    /// The client keeps this address when it follows a redirect. If the scheme, host, or port
+    /// changes, the client returns the redirect response without following it.
     pub fn address(mut self, addr: net::SocketAddr) -> Self {
         self.addr = Some(addr);
         self
     }
 
-    /// Set HTTP method of this request.
+    /// Sets the HTTP method for this request.
     #[inline]
     pub fn method(mut self, method: Method) -> Self {
         self.head.method = method;
         self
     }
 
-    /// Get HTTP method of this request
+    /// Returns the HTTP method for this request.
     pub fn get_method(&self) -> &Method {
         &self.head.method
     }
 
-    /// Set HTTP version of this request.
+    /// Sets the HTTP version for this request.
     ///
-    /// By default requests's HTTP version depends on network stream
+    /// By default, the connection determines the HTTP version.
     #[doc(hidden)]
     #[inline]
     pub fn version(mut self, version: Version) -> Self {
@@ -124,29 +128,29 @@ impl ClientRequest {
         self
     }
 
-    /// Get HTTP version of this request.
+    /// Returns the HTTP version in the request head.
     pub fn get_version(&self) -> &Version {
         &self.head.version
     }
 
-    /// Get peer address of this request.
+    /// Returns the peer address in the request head.
     pub fn get_peer_addr(&self) -> &Option<net::SocketAddr> {
         &self.head.peer_addr
     }
 
-    /// Returns request's headers.
+    /// Returns the request headers.
     #[inline]
     pub fn headers(&self) -> &HeaderMap {
         &self.head.headers
     }
 
-    /// Returns request's mutable headers.
+    /// Returns a mutable reference to the request headers.
     #[inline]
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
         &mut self.head.headers
     }
 
-    /// Insert a header, replacing any that were set with an equivalent field name.
+    /// Inserts a header and replaces all existing values with the same name.
     pub fn insert_header(mut self, header: impl TryIntoHeaderPair) -> Self {
         match header.try_into_pair() {
             Ok((key, value)) => {
@@ -158,7 +162,7 @@ impl ClientRequest {
         self
     }
 
-    /// Insert a header only if it is not yet set.
+    /// Inserts a header only if no header with the same name exists.
     pub fn insert_header_if_none(mut self, header: impl TryIntoHeaderPair) -> Self {
         match header.try_into_pair() {
             Ok((key, value)) => {
@@ -172,7 +176,7 @@ impl ClientRequest {
         self
     }
 
-    /// Append a header, keeping any that were set with an equivalent field name.
+    /// Appends a header and keeps all existing values with the same name.
     ///
     /// ```no_run
     /// use awc::{http::header, Client};
@@ -191,22 +195,21 @@ impl ClientRequest {
         self
     }
 
-    /// Send headers in `Camel-Case` form.
+    /// Sends header names in `Camel-Case` form.
     #[inline]
     pub fn camel_case(mut self) -> Self {
         self.head.set_camel_case_headers(true);
         self
     }
 
-    /// Force close connection instead of returning it back to connections pool.
-    /// This setting affect only HTTP/1 connections.
+    /// Closes the HTTP/1 connection after the response to prevent reuse.
     #[inline]
     pub fn force_close(mut self) -> Self {
         self.head.set_connection_type(ConnectionType::Close);
         self
     }
 
-    /// Set request's content type
+    /// Sets the `Content-Type` header.
     #[inline]
     pub fn content_type<V>(mut self, value: V) -> Self
     where
@@ -222,16 +225,16 @@ impl ClientRequest {
         self
     }
 
-    /// Set content length
+    /// Sets the `Content-Length` header.
     #[inline]
     pub fn content_length(self, len: u64) -> Self {
         let mut buf = itoa::Buffer::new();
         self.insert_header((header::CONTENT_LENGTH, buf.format(len)))
     }
 
-    /// Set HTTP basic authorization header.
+    /// Sets the `Authorization` header for HTTP Basic authentication.
     ///
-    /// If no password is needed, just provide an empty string.
+    /// An empty string is valid when no password is required.
     pub fn basic_auth(self, username: impl fmt::Display, password: impl fmt::Display) -> Self {
         let auth = format!("{}:{}", username, password);
 
@@ -241,12 +244,12 @@ impl ClientRequest {
         ))
     }
 
-    /// Set HTTP bearer authentication header
+    /// Sets the `Authorization` header with a bearer token.
     pub fn bearer_auth(self, token: impl fmt::Display) -> Self {
         self.insert_header((header::AUTHORIZATION, format!("Bearer {}", token)))
     }
 
-    /// Set a cookie
+    /// Sets a cookie for this request.
     ///
     /// ```no_run
     /// use awc::{cookie::Cookie, Client};
@@ -269,22 +272,25 @@ impl ClientRequest {
         self
     }
 
-    /// Disable automatic decompress of response's body
+    /// Disables automatic decompression of the response body.
     pub fn no_decompress(mut self) -> Self {
         self.response_decompress = false;
         self
     }
 
-    /// Set request timeout. Overrides client wide timeout setting.
+    /// Sets the time limit for receiving the response headers.
     ///
-    /// Request timeout is the total time before a response must be received.
-    /// Default value is 5 seconds.
+    /// This setting overrides [`ClientBuilder::timeout()`](crate::ClientBuilder::timeout()),
+    /// which defaults to 5 seconds.
+    ///
+    /// [`ClientResponse::body_idle_timeout()`](crate::ClientResponse::body_idle_timeout())
+    /// limits the waits for response body data.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
-    /// Sets the query part of the request
+    /// Sets the query string of the request URI.
     pub fn query<T: Serialize>(mut self, query: &T) -> Result<Self, serde_urlencoded::ser::Error> {
         let mut parts = self.head.uri.clone().into_parts();
 
@@ -302,8 +308,7 @@ impl ClientRequest {
         Ok(self)
     }
 
-    /// Freeze request builder and construct `FrozenClientRequest`,
-    /// which could be used for sending same request multiple times.
+    /// Consumes this builder to construct a reusable [`FrozenClientRequest`].
     pub fn freeze(self) -> Result<FrozenClientRequest, FreezeRequestError> {
         let slf = self.prep_for_sending()?;
 
@@ -318,7 +323,9 @@ impl ClientRequest {
         Ok(request)
     }
 
-    /// Complete request construction and send body.
+    /// Prepares the request with the given body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_body<B>(self, body: B) -> SendClientRequest
     where
         B: MessageBody + 'static,
@@ -337,7 +344,9 @@ impl ClientRequest {
         )
     }
 
-    /// Set a JSON body and generate `ClientRequest`
+    /// Serializes `value` as the JSON request body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_json<T: Serialize>(self, value: &T) -> SendClientRequest {
         let slf = match self.prep_for_sending() {
             Ok(slf) => slf,
@@ -353,9 +362,9 @@ impl ClientRequest {
         )
     }
 
-    /// Set a urlencoded body and generate `ClientRequest`
+    /// Serializes `value` as URL-encoded form data.
     ///
-    /// `ClientRequestBuilder` can not be used after this call.
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_form<T: Serialize>(self, value: &T) -> SendClientRequest {
         let slf = match self.prep_for_sending() {
             Ok(slf) => slf,
@@ -371,7 +380,9 @@ impl ClientRequest {
         )
     }
 
-    /// Set an streaming body and generate `ClientRequest`.
+    /// Prepares the request with a streaming body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send_stream<S, E>(self, stream: S) -> SendClientRequest
     where
         S: Stream<Item = Result<Bytes, E>> + 'static,
@@ -391,7 +402,9 @@ impl ClientRequest {
         )
     }
 
-    /// Set an empty body and generate `ClientRequest`.
+    /// Prepares the request without a body.
+    ///
+    /// Awaiting the returned future sends the request and yields the response.
     pub fn send(self) -> SendClientRequest {
         let slf = match self.prep_for_sending() {
             Ok(slf) => slf,
@@ -514,7 +527,7 @@ mod tests {
     use super::*;
     use crate::Client;
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_debug() {
         let request = Client::new().get("/").append_header(("x-test", "111"));
         let repr = format!("{:?}", request);
@@ -522,7 +535,7 @@ mod tests {
         assert!(repr.contains("x-test"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_basics() {
         let req = Client::new()
             .put("/")
@@ -559,7 +572,7 @@ mod tests {
         let _ = req.send_body("");
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_client_header() {
         let req = Client::builder()
             .add_default_header((header::CONTENT_TYPE, "111"))
@@ -577,7 +590,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_client_header_override() {
         let req = Client::builder()
             .add_default_header((header::CONTENT_TYPE, "111"))
@@ -596,7 +609,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn client_basic_auth() {
         let req = Client::new().get("/").basic_auth("username", "password");
         assert_eq!(
@@ -621,7 +634,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn client_bearer_auth() {
         let req = Client::new().get("/").bearer_auth("someS3cr3tAutht0k3n");
         assert_eq!(
@@ -635,7 +648,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn client_query() {
         let req = Client::new()
             .get("/")

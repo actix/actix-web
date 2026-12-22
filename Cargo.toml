@@ -18,7 +18,10 @@ homepage = "https://actix.rs"
 repository = "https://github.com/actix/actix-web"
 license = "MIT OR Apache-2.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
+
+[workspace.dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
 # Disabling debug info speeds up builds a bunch and we don't rely on it for debugging that much.
@@ -51,9 +54,10 @@ awc = { path = "awc" }
 # actix-server = { path = "../actix-net/actix-server" }
 
 [workspace.lints.rust]
-rust_2018_idioms = { level = "deny" }
-future_incompatible = { level = "deny" }
-nonstandard_style = { level = "deny" }
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+linker_messages = { level = "allow" }
 
 [workspace.lints.clippy]
 # clone_on_ref_ptr = { level = "deny" }

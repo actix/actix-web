@@ -7,8 +7,6 @@ use std::{
 };
 
 use actix_web::{error::Error, web::Bytes};
-#[cfg(feature = "experimental-io-uring")]
-use bytes::BytesMut;
 use futures_core::{ready, Stream};
 use pin_project_lite::pin_project;
 
@@ -34,23 +32,13 @@ pin_project! {
     }
 }
 
-#[cfg(not(feature = "experimental-io-uring"))]
 pin_project! {
     #[project = ChunkedReadFileStateProj]
     #[project_replace = ChunkedReadFileStateProjReplace]
     enum ChunkedReadFileState<Fut> {
-        File { file: Option<File>, },
+        File { file: File },
         Future { #[pin] fut: Fut },
-    }
-}
-
-#[cfg(feature = "experimental-io-uring")]
-pin_project! {
-    #[project = ChunkedReadFileStateProj]
-    #[project_replace = ChunkedReadFileStateProjReplace]
-    enum ChunkedReadFileState<Fut> {
-        File { file: Option<(File, BytesMut)> },
-        Future { #[pin] fut: Fut },
+        Done,
     }
 }
 
@@ -69,12 +57,7 @@ pub(crate) fn new_chunked_read(
     ChunkedReadFile {
         size,
         offset,
-        #[cfg(not(feature = "experimental-io-uring"))]
-        state: ChunkedReadFileState::File { file: Some(file) },
-        #[cfg(feature = "experimental-io-uring")]
-        state: ChunkedReadFileState::File {
-            file: Some((file, BytesMut::new())),
-        },
+        state: ChunkedReadFileState::File { file },
         counter: 0,
         callback: chunked_read_file_callback,
         read_mode: if size < read_mode_threshold {
@@ -85,7 +68,6 @@ pub(crate) fn new_chunked_read(
     }
 }
 
-#[cfg(not(feature = "experimental-io-uring"))]
 fn chunked_read_file_callback_sync(
     mut file: File,
     offset: u64,
@@ -106,7 +88,6 @@ fn chunked_read_file_callback_sync(
     }
 }
 
-#[cfg(not(feature = "experimental-io-uring"))]
 #[inline]
 async fn chunked_read_file_callback(
     file: File,
@@ -125,77 +106,6 @@ async fn chunked_read_file_callback(
     Ok(res)
 }
 
-#[cfg(feature = "experimental-io-uring")]
-async fn chunked_read_file_callback(
-    file: File,
-    offset: u64,
-    max_bytes: usize,
-    mut bytes_mut: BytesMut,
-) -> io::Result<(File, Bytes, BytesMut)> {
-    bytes_mut.reserve(max_bytes);
-
-    let (res, mut bytes_mut) = file.read_at(bytes_mut, offset).await;
-    let n_bytes = res?;
-
-    if n_bytes == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-
-    let bytes = bytes_mut.split_to(n_bytes).freeze();
-
-    Ok((file, bytes, bytes_mut))
-}
-
-#[cfg(feature = "experimental-io-uring")]
-impl<F, Fut> Stream for ChunkedReadFile<F, Fut>
-where
-    F: Fn(File, u64, usize, BytesMut) -> Fut,
-    Fut: Future<Output = io::Result<(File, Bytes, BytesMut)>>,
-{
-    type Item = Result<Bytes, Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut this = self.as_mut().project();
-        match this.state.as_mut().project() {
-            ChunkedReadFileStateProj::File { file } => {
-                let size = *this.size;
-                let offset = *this.offset;
-                let counter = *this.counter;
-
-                if size == counter {
-                    Poll::Ready(None)
-                } else {
-                    let max_bytes = cmp::min(size.saturating_sub(counter), 65_536) as usize;
-
-                    let (file, bytes_mut) = file
-                        .take()
-                        .expect("ChunkedReadFile polled after completion");
-
-                    let fut = (this.callback)(file, offset, max_bytes, bytes_mut);
-
-                    this.state
-                        .project_replace(ChunkedReadFileState::Future { fut });
-
-                    self.poll_next(cx)
-                }
-            }
-            ChunkedReadFileStateProj::Future { fut } => {
-                let (file, bytes, bytes_mut) = ready!(fut.poll(cx))?;
-
-                this.state.project_replace(ChunkedReadFileState::File {
-                    file: Some((file, bytes_mut)),
-                });
-
-                *this.offset += bytes.len() as u64;
-                *this.counter += bytes.len() as u64;
-
-                Poll::Ready(Some(Ok(bytes)))
-            }
-        }
-    }
-}
-
-#[cfg(not(feature = "experimental-io-uring"))]
 impl<F, Fut> Stream for ChunkedReadFile<F, Fut>
 where
     F: Fn(File, u64, usize, ReadMode) -> Fut,
@@ -206,39 +116,114 @@ where
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.as_mut().project();
         match this.state.as_mut().project() {
-            ChunkedReadFileStateProj::File { file } => {
+            ChunkedReadFileStateProj::File { .. } => {
+                // Use Done to move the file out. At EOF, leave the state as Done.
+                let ChunkedReadFileStateProjReplace::File { file } = this
+                    .state
+                    .as_mut()
+                    .project_replace(ChunkedReadFileState::Done)
+                else {
+                    unreachable!()
+                };
+
                 let size = *this.size;
                 let offset = *this.offset;
                 let counter = *this.counter;
 
                 if size == counter {
-                    Poll::Ready(None)
-                } else {
-                    let max_bytes = cmp::min(size.saturating_sub(counter), 65_536) as usize;
-
-                    let file = file
-                        .take()
-                        .expect("ChunkedReadFile polled after completion");
-
-                    let fut = (this.callback)(file, offset, max_bytes, *this.read_mode);
-
-                    this.state
-                        .project_replace(ChunkedReadFileState::Future { fut });
-
-                    self.poll_next(cx)
+                    return Poll::Ready(None);
                 }
-            }
-            ChunkedReadFileStateProj::Future { fut } => {
-                let (file, bytes) = ready!(fut.poll(cx))?;
+
+                let max_bytes = cmp::min(size.saturating_sub(counter), 65_536) as usize;
+                let fut = (this.callback)(file, offset, max_bytes, *this.read_mode);
 
                 this.state
-                    .project_replace(ChunkedReadFileState::File { file: Some(file) });
+                    .project_replace(ChunkedReadFileState::Future { fut });
 
-                *this.offset += bytes.len() as u64;
-                *this.counter += bytes.len() as u64;
-
-                Poll::Ready(Some(Ok(bytes)))
+                self.poll_next(cx)
             }
+            ChunkedReadFileStateProj::Future { fut } => match ready!(fut.poll(cx)) {
+                Ok((file, bytes)) => {
+                    this.state
+                        .project_replace(ChunkedReadFileState::File { file });
+
+                    *this.offset += bytes.len() as u64;
+                    *this.counter += bytes.len() as u64;
+
+                    Poll::Ready(Some(Ok(bytes)))
+                }
+                Err(err) => {
+                    this.state.project_replace(ChunkedReadFileState::Done);
+                    Poll::Ready(Some(Err(err)))
+                }
+            },
+            ChunkedReadFileStateProj::Done => Poll::Ready(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::poll_fn, io::Write as _, pin::pin};
+
+    use tempfile::NamedTempFile;
+
+    use super::*;
+
+    async fn poll_once<S: Stream>(mut stream: Pin<&mut S>) -> Option<S::Item> {
+        poll_fn(|cx| Pin::as_mut(&mut stream).poll_next(cx)).await
+    }
+
+    async fn assert_repoll_after_error_returns_none(read_mode_threshold: u64) {
+        let tmp = NamedTempFile::new().unwrap();
+        let file = tmp.reopen().unwrap();
+
+        let mut stream = pin!(new_chunked_read(16, 0, file, read_mode_threshold));
+
+        let err = poll_once(stream.as_mut())
+            .await
+            .expect("expected error item")
+            .expect_err("expected read error on empty file");
+        assert_eq!(
+            err.as_error::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::UnexpectedEof),
+        );
+
+        assert!(poll_once(stream.as_mut()).await.is_none());
+        assert!(poll_once(stream.as_mut()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn repoll_after_error_sync_returns_none() {
+        assert_repoll_after_error_returns_none(u64::MAX).await;
+    }
+
+    #[tokio::test]
+    async fn repoll_after_error_async_returns_none() {
+        assert_repoll_after_error_returns_none(0).await;
+    }
+
+    #[tokio::test]
+    async fn normal_completion_and_empty_repoll_return_none() {
+        for read_mode_threshold in [u64::MAX, 0] {
+            let mut tmp = NamedTempFile::new().unwrap();
+            tmp.write_all(b"hello").unwrap();
+            let file = tmp.reopen().unwrap();
+
+            let mut stream = pin!(new_chunked_read(5, 0, file, read_mode_threshold));
+
+            let chunk = poll_once(stream.as_mut())
+                .await
+                .expect("expected first chunk")
+                .expect("expected Ok chunk");
+            assert_eq!(chunk, Bytes::from_static(b"hello"));
+            assert!(poll_once(stream.as_mut()).await.is_none());
+            assert!(poll_once(stream.as_mut()).await.is_none());
+
+            let empty_file = tmp.reopen().unwrap();
+            let mut empty_stream = pin!(new_chunked_read(0, 0, empty_file, read_mode_threshold));
+            assert!(poll_once(empty_stream.as_mut()).await.is_none());
+            assert!(poll_once(empty_stream.as_mut()).await.is_none());
         }
     }
 }

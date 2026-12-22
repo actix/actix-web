@@ -10,7 +10,7 @@ use crate::{de::PathDeserializer, Resource, ResourcePath};
 #[derive(Debug, Clone)]
 pub(crate) enum PathItem {
     Static(Cow<'static, str>),
-    Segment(u16, u16),
+    Segment(usize, usize),
 }
 
 impl Default for PathItem {
@@ -27,8 +27,8 @@ pub struct Path<T> {
     /// Full path representation.
     path: T,
 
-    /// Number of characters in `path` that have been processed into `segments`.
-    pub(crate) skip: u16,
+    /// Number of bytes in `path` that have been processed.
+    pub(crate) skip: usize,
 
     /// List of processed dynamic segments; name->value pairs.
     pub(crate) segments: Vec<(Cow<'static, str>, PathItem)>,
@@ -67,7 +67,7 @@ impl<T: ResourcePath> Path<T> {
     #[inline]
     pub fn unprocessed(&self) -> &str {
         // clamp skip to path length
-        let skip = (self.skip as usize).min(self.as_str().len());
+        let skip = self.skip.min(self.as_str().len());
         &self.path.path()[skip..]
     }
 
@@ -76,7 +76,7 @@ impl<T: ResourcePath> Path<T> {
     #[deprecated(since = "0.6.0", note = "Use `.as_str()` or `.unprocessed()`.")]
     #[inline]
     pub fn path(&self) -> &str {
-        let skip = self.skip as usize;
+        let skip = self.skip;
         let path = self.path.path();
         if skip <= path.len() {
             &path[skip..]
@@ -96,12 +96,14 @@ impl<T: ResourcePath> Path<T> {
     /// Set new path while preserving and remapping existing captured segment indices.
     ///
     /// The `reindex` closure maps byte indices from the previous path to byte indices in the new
-    /// path.
+    /// path. Indices above `u16::MAX` keep their byte offsets before clamping to the new path.
     #[doc(hidden)]
     pub fn update_with_reindex<F>(&mut self, path: T, mut reindex: F)
     where
         F: FnMut(u16) -> u16,
     {
+        let mut reindex = |idx: usize| u16::try_from(idx).map_or(idx, |i| usize::from(reindex(i)));
+
         self.skip = reindex(self.skip);
 
         for (_, item) in &mut self.segments {
@@ -139,10 +141,17 @@ impl<T: ResourcePath> Path<T> {
         self.segments.clear();
     }
 
-    /// Skip first `n` chars in path.
+    /// Skip the next `n` bytes in the path.
+    #[deprecated(note = "Use `.skip_bytes()` with a `usize` byte count.")]
     #[inline]
     pub fn skip(&mut self, n: u16) {
-        self.skip += n;
+        self.skip_bytes(usize::from(n));
+    }
+
+    /// Skip the next `n` bytes in the path.
+    #[inline]
+    pub fn skip_bytes(&mut self, n: usize) {
+        self.skip = self.skip.saturating_add(n);
     }
 
     pub(crate) fn add(&mut self, name: impl Into<Cow<'static, str>>, value: PathItem) {
@@ -183,9 +192,7 @@ impl<T: ResourcePath> Path<T> {
             if name == seg_name {
                 return match val {
                     PathItem::Static(ref seg) => Some(seg),
-                    PathItem::Segment(start, end) => {
-                        Some(&self.path.path()[(*start as usize)..(*end as usize)])
-                    }
+                    PathItem::Segment(start, end) => Some(&self.path.path()[*start..*end]),
                 };
             }
         }
@@ -218,14 +225,14 @@ impl<T: ResourcePath> Path<T> {
     }
 }
 
-fn clamp_to_char_boundary(path: &str, idx: u16) -> u16 {
-    let mut idx = usize::from(idx).min(path.len());
+fn clamp_to_char_boundary(path: &str, idx: usize) -> usize {
+    let mut idx = idx.min(path.len());
 
     while idx > 0 && !path.is_char_boundary(idx) {
         idx -= 1;
     }
 
-    idx as u16
+    idx
 }
 
 #[derive(Debug)]
@@ -243,9 +250,7 @@ impl<'a, T: ResourcePath> Iterator for PathIter<'a, T> {
             let idx = self.idx;
             let res = match self.params.segments[idx].1 {
                 PathItem::Static(ref seg) => seg,
-                PathItem::Segment(start, end) => {
-                    &self.params.path.path()[(start as usize)..(end as usize)]
-                }
+                PathItem::Segment(start, end) => &self.params.path.path()[start..end],
             };
             self.idx += 1;
             return Some((&self.params.segments[idx].0, res));
@@ -269,7 +274,7 @@ impl<T: ResourcePath> Index<usize> for Path<T> {
     fn index(&self, idx: usize) -> &str {
         match self.segments[idx].1 {
             PathItem::Static(ref seg) => seg,
-            PathItem::Segment(start, end) => &self.path.path()[(start as usize)..(end as usize)],
+            PathItem::Segment(start, end) => &self.path.path()[start..end],
         }
     }
 }
@@ -299,6 +304,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::ResourceDef;
 
     #[allow(clippy::needless_borrow)]
     #[test]
@@ -308,5 +314,123 @@ mod tests {
 
         let foo = RefCell::new(foo);
         let _ = foo.borrow_mut().resource_path();
+    }
+
+    #[test]
+    #[expect(deprecated)]
+    fn path_accessors_reflect_processed_state() {
+        let mut path = Path::new("/user/alice".to_owned());
+
+        assert_eq!(path.get_ref(), "/user/alice");
+        assert_eq!(path.as_str(), "/user/alice");
+        assert_eq!(path.unprocessed(), "/user/alice");
+
+        path.skip_bytes(6);
+        assert_eq!(path.unprocessed(), "alice");
+        assert_eq!(path.path(), "alice");
+
+        path.get_mut().push_str("/profile");
+        assert_eq!(path.as_str(), "/user/alice/profile");
+        assert_eq!(path.unprocessed(), "alice/profile");
+    }
+
+    #[test]
+    fn captured_static_segments_are_queryable() {
+        let mut path = Path::new("/user/alice");
+
+        path.add_static("kind", "user");
+        assert!(!path.is_empty());
+        assert_eq!(path.segment_count(), 1);
+        assert_eq!(path.get("kind"), Some("user"));
+        assert_eq!(path.query("kind"), "user");
+        assert_eq!(path.query("missing"), "");
+        assert_eq!(&path["kind"], "user");
+        assert_eq!(&path[0], "user");
+        assert_eq!(path.iter().collect::<Vec<_>>(), vec![("kind", "user")]);
+        assert!(path.iter().nth(1).is_none());
+    }
+
+    #[test]
+    fn set_replaces_path_state() {
+        let mut path = Path::new("/user/alice".to_owned());
+        path.skip_bytes(6);
+        path.add_static("kind", "user");
+
+        path.set("/new".to_owned());
+        assert_eq!(path.as_str(), "/new");
+        assert_eq!(path.unprocessed(), "/new");
+        assert!(path.is_empty());
+        assert_eq!(path.segment_count(), 0);
+    }
+
+    #[test]
+    fn reset_clears_captured_state() {
+        let mut path = Path::new("/new");
+        path.skip_bytes(1);
+        path.add_static("kind", "new");
+
+        path.reset();
+        assert!(path.is_empty());
+        assert_eq!(path.unprocessed(), "/new");
+    }
+
+    #[test]
+    #[expect(deprecated)]
+    fn deprecated_path_clamps_oversized_skip() {
+        let mut path = Path::new("/new");
+        path.skip_bytes(100);
+        assert_eq!(path.path(), "");
+    }
+
+    #[test]
+    fn oversized_skip_keeps_path_exhausted() {
+        let mut path = Path::new("/x");
+        path.skip_bytes(1);
+        path.skip_bytes(usize::MAX);
+
+        assert_eq!(path.unprocessed(), "");
+    }
+
+    #[test]
+    #[expect(deprecated)]
+    fn reindex_preserves_offsets_beyond_u16() {
+        let raw = format!("{}/value/tail", "x".repeat(usize::from(u16::MAX) + 1));
+        let mut path = Path::new(raw.as_str());
+        path.skip(u16::MAX);
+        path.skip_bytes(1);
+
+        assert!(ResourceDef::prefix("/{id}").capture_match_info(&mut path));
+        path.update_with_reindex(raw.as_str(), |idx: u16| idx);
+
+        assert_eq!(path.get("id"), Some("value"));
+        assert_eq!(path.unprocessed(), "/tail");
+    }
+
+    #[test]
+    fn remapping_preserves_valid_utf8_boundaries() {
+        let resource = ResourceDef::new("/{id}/{kind}");
+        let mut path = Path::new("/abc/def".to_owned());
+        assert!(resource.capture_match_info(&mut path));
+
+        path.update_with_reindex("/é".to_owned(), |index| match index {
+            1 => 3,
+            4 => 2,
+            5 => 1,
+            index => index,
+        });
+
+        assert_eq!(path.unprocessed(), "");
+        assert_eq!(path.get("id"), Some(""));
+        assert_eq!(path.get("kind"), Some("é"));
+    }
+
+    #[test]
+    fn path_load_deserializes_captured_values() {
+        let resource = ResourceDef::new("/{id}");
+        let mut path = Path::new("/123");
+        assert!(resource.capture_match_info(&mut path));
+
+        let id: u32 = path.load().unwrap();
+        assert_eq!(id, 123);
     }
 }

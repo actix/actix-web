@@ -2,8 +2,13 @@
 
 set -euo pipefail
 
-bold="\033[1m"
-reset="\033[0m"
+bold=""
+reset=""
+
+if [ -t 1 ]; then
+    bold="$(printf '\033[1m')"
+    reset="$(printf '\033[0m')"
+fi
 
 unreleased_for() {
     DIR=$1

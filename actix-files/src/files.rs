@@ -22,7 +22,7 @@ use futures_core::future::LocalBoxFuture;
 use crate::{
     directory_listing, named,
     service::{FilesService, FilesServiceInner},
-    Directory, DirectoryRenderer, HttpNewService, MimeOverride, PathFilter,
+    Directory, DirectoryRenderer, HiddenFilesPolicy, HttpNewService, MimeOverride, PathFilter,
 };
 
 /// Static files handling service.
@@ -51,7 +51,8 @@ pub struct Files {
     file_flags: named::Flags,
     use_guards: Option<Rc<dyn Guard>>,
     guards: Vec<Rc<dyn Guard>>,
-    hidden_files: bool,
+    follow_symlinks: bool,
+    hidden_files: HiddenFilesPolicy,
     try_compressed: bool,
     read_mode_threshold: u64,
 }
@@ -78,6 +79,7 @@ impl Clone for Files {
             path_filter: self.path_filter.clone(),
             use_guards: self.use_guards.clone(),
             guards: self.guards.clone(),
+            follow_symlinks: self.follow_symlinks,
             hidden_files: self.hidden_files,
             try_compressed: self.try_compressed,
             read_mode_threshold: self.read_mode_threshold,
@@ -91,22 +93,6 @@ impl Clone for Files {
 /// collection of root directories.
 #[derive(Debug)]
 pub struct FilesDirs(Vec<PathBuf>);
-
-impl FilesDirs {
-    fn canonicalize(self) -> Vec<PathBuf> {
-        self.0
-            .into_iter()
-            .map(|orig_dir| match orig_dir.canonicalize() {
-                Ok(canon_dir) => canon_dir,
-                Err(_) => {
-                    log::error!("Specified path is not a directory: {:?}", orig_dir);
-                    // Preserve original path so requests don't fall back to CWD.
-                    orig_dir
-                }
-            })
-            .collect()
-    }
-}
 
 impl From<&Path> for FilesDirs {
     fn from(dir: &Path) -> Self {
@@ -235,16 +221,40 @@ impl Files {
     /// If the mount path is set as the root path `/`, services registered after this one will
     /// be inaccessible. Register more specific handlers and services first.
     ///
-    /// If a `serve_from` path cannot be canonicalized at startup, an error is logged and the
-    /// original path is preserved. Requests will return `404 Not Found` until the path exists.
+    /// If a non-empty path cannot be canonicalized at startup, `Files` logs an error and keeps
+    /// the original path. This allows the directory to be created after startup.
     ///
     /// `Files` utilizes the existing Tokio thread-pool for blocking filesystem operations.
     /// The number of running threads is adjusted over time as needed, up to a maximum of 512 times
     /// the number of server [workers](actix_web::HttpServer::workers), by default.
+    ///
+    /// # Panics
+    /// Panics if `serve_from` is an empty path or contains an empty path.
+    /// Use `"."` to serve the current working directory.
     pub fn new<T: Into<FilesDirs>>(mount_path: &str, serve_from: T) -> Files {
+        fn canonicalized(FilesDirs(roots): FilesDirs) -> Vec<PathBuf> {
+            roots
+                .into_iter()
+                .map(|orig_dir| {
+                    assert!(
+                        !orig_dir.as_os_str().is_empty(),
+                        "Files::new received an empty path in `serve_from`. \
+                         Use \".\" only if you intend to serve the current working directory."
+                    );
+
+                    orig_dir.canonicalize().unwrap_or_else(|_| {
+                        log::error!("Specified path is not a directory: {:?}", orig_dir);
+
+                        // The directory may be created after startup.
+                        orig_dir
+                    })
+                })
+                .collect()
+        }
+
         Files {
             mount_path: mount_path.trim_end_matches('/').to_owned(),
-            directories: serve_from.into().canonicalize(),
+            directories: canonicalized(serve_from.into()),
             index: None,
             show_index: false,
             redirect_to_slash: false,
@@ -256,7 +266,8 @@ impl Files {
             file_flags: named::Flags::default(),
             use_guards: None,
             guards: Vec::new(),
-            hidden_files: false,
+            follow_symlinks: true,
+            hidden_files: HiddenFilesPolicy::default(),
             try_compressed: false,
             read_mode_threshold: 0,
         }
@@ -298,7 +309,7 @@ impl Files {
         for<'r, 's> F:
             Fn(&'r Directory, &'s HttpRequest) -> Result<ServiceResponse, io::Error> + 'static,
     {
-        self.renderer = Rc::new(f);
+        self.renderer = Rc::new(move |dir, req, _| f(dir, req));
         self
     }
 
@@ -311,29 +322,57 @@ impl Files {
         self
     }
 
+    /// Sets whether to follow symbolic links.
+    ///
+    /// When disabled, a symbolic link in any path component below a configured root makes
+    /// that file or directory unavailable. This also applies to index files and precompressed
+    /// variants. Lookup continues in later roots as it would for a missing file.
+    /// Directory listings can still show link names.
+    ///
+    /// The service checks paths before opening them. Use serving directories that untrusted
+    /// processes cannot modify during a request.
+    ///
+    /// Defaults to `true`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_files::Files;
+    ///
+    /// let files = Files::new("/", "./static").follow_symlinks(false);
+    /// ```
+    pub fn follow_symlinks(mut self, follow: bool) -> Self {
+        self.follow_symlinks = follow;
+        self
+    }
+
     /// Sets path filtering closure.
     ///
     /// The path provided to the closure is relative to `serve_from` path.
     /// You can safely join this path with the `serve_from` path to get the real path.
     /// However, the real path may not exist since the filter is called before checking path existence.
     ///
-    /// When a path doesn't pass the filter, [`Files::default_handler`] is called if set, otherwise,
-    /// `404 Not Found` is returned.
+    /// If the filter rejects a request path, the service calls [`Files::default_handler()`] if set.
+    /// Otherwise, it returns `404 Not Found`.
+    ///
+    /// With [`Files::index_file()`], the filter also checks the index file path relative to the
+    /// serving root. The service skips rejected index files and checks any remaining roots before
+    /// showing a directory listing, if enabled.
+    ///
+    /// The default listing from [`Files::show_files_listing()`] also applies the filter to each
+    /// visible entry. It passes the path relative to the serving root and the request head for the
+    /// listing. Entry paths can contain non-UTF-8 names. If your filter requires UTF-8, return
+    /// `false` when [`Path::to_str()`] returns `None`. The listing omits rejected entries.
+    ///
+    /// Custom renderers set with [`Files::files_listing_renderer()`] must filter their own entries.
     ///
     /// # Examples
     /// ```
-    /// use std::path::Path;
     /// use actix_files::Files;
     ///
-    /// // prevent searching subdirectories and following symlinks
-    /// let files_service = Files::new("/", "./static").path_filter(|path, _| {
-    ///     path.components().count() == 1
-    ///         && Path::new("./static")
-    ///             .join(path)
-    ///             .symlink_metadata()
-    ///             .map(|m| !m.file_type().is_symlink())
-    ///             .unwrap_or(false)
-    /// });
+    /// // Accept only request paths with the .png extension.
+    /// let images = Files::new("/images", "./static")
+    ///     .path_filter(|path, _| path.extension().is_some_and(|ext| ext == "png"));
     /// ```
     pub fn path_filter<F>(mut self, f: F) -> Self
     where
@@ -367,8 +406,6 @@ impl Files {
     ///
     /// Tweaking this value according to your expected usage may lead to significant performance
     /// gains (or losses in other handlers, if `size` is too high).
-    ///
-    /// When the `experimental-io-uring` crate feature is enabled, file reads are always async.
     ///
     /// Default is 0, meaning all files are read asynchronously.
     pub fn read_mode_threshold(mut self, size: u64) -> Self {
@@ -462,7 +499,7 @@ impl Files {
     ///     .index_file("index.html")
     ///     .default_handler(fn_service(|req: ServiceRequest| async {
     ///         let (req, _) = req.into_parts();
-    ///         let file = NamedFile::open_async("./static/404.html").await?;
+    ///         let file = NamedFile::open("./static/404.html")?;
     ///         let res = file.into_response(&req);
     ///         Ok(ServiceResponse::new(req, res))
     ///     }));
@@ -483,10 +520,25 @@ impl Files {
         self
     }
 
-    /// Enables serving hidden files and directories, allowing a leading dots in url fragments.
-    pub fn use_hidden_files(mut self) -> Self {
-        self.hidden_files = true;
+    /// Sets the policy for serving hidden files and directories (leading `.` path segments).
+    ///
+    /// By default, the top-level `.well-known` directory is allowed and all other hidden files and
+    /// directories are denied ([`HiddenFilesPolicy::AllowWellKnown`]).
+    ///
+    /// For more complex rules, combine [`HiddenFilesPolicy::AllowAll`] with
+    /// [`Files::path_filter()`].
+    pub fn hidden_files_policy(mut self, policy: HiddenFilesPolicy) -> Self {
+        self.hidden_files = policy;
         self
+    }
+
+    /// Enables serving hidden files and directories, allowing a leading dots in url fragments.
+    ///
+    /// This is equivalent to calling [`Files::hidden_files_policy()`] with
+    /// [`HiddenFilesPolicy::AllowAll`].
+    #[deprecated(note = "Use `Files::hidden_files_policy(HiddenFilesPolicy::AllowAll)` instead.")]
+    pub fn use_hidden_files(self) -> Self {
+        self.hidden_files_policy(HiddenFilesPolicy::AllowAll)
     }
 
     /// Attempts to search for a suitable pre-compressed version of a file on disk before falling
@@ -547,6 +599,7 @@ impl ServiceFactory<ServiceRequest> for Files {
             path_filter: self.path_filter.clone(),
             file_flags: self.file_flags,
             guards: self.use_guards.clone(),
+            follow_symlinks: self.follow_symlinks,
             hidden_files: self.hidden_files,
             try_compressed: self.try_compressed,
             size_threshold: self.read_mode_threshold,
@@ -580,7 +633,22 @@ mod tests {
 
     use super::*;
 
-    #[actix_web::test]
+    #[tokio::test(flavor = "local")]
+    async fn service_debug_shows_configuration() {
+        let service = Files::new("/", "./tests")
+            .index_file("home.html")
+            .follow_symlinks(false)
+            .new_service(())
+            .await
+            .unwrap();
+
+        let debug = format!("{service:?}");
+        assert!(debug.starts_with("FilesService {"));
+        assert!(debug.contains(r#"index: Some("home.html")"#));
+        assert!(debug.contains("follow_symlinks: false"));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn custom_files_listing_renderer() {
         let srv = test::init_service(
             App::new().service(

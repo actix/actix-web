@@ -7,9 +7,13 @@ use std::{
 };
 
 use actix_codec::Framed;
-use actix_http::{h1::ClientCodec, Payload, RequestHead, RequestHeadType, ResponseHead};
+use actix_http::{
+    error::HttpError, h1::ClientCodec, header::TryIntoHeaderPair, Payload, RequestHead,
+    RequestHeadType, ResponseHead,
+};
 use actix_service::Service;
 use futures_core::{future::LocalBoxFuture, ready};
+use pin_project_lite::pin_project;
 
 use crate::{
     any_body::AnyBody,
@@ -39,6 +43,40 @@ pub enum ConnectRequest {
     ///
     /// Contains the request head and optional pre-resolved socket address.
     Tunnel(RequestHead, Option<net::SocketAddr>),
+}
+
+impl ConnectRequest {
+    /// Appends a header and keeps all existing values with the same name.
+    ///
+    /// For a frozen request, this affects only the current send. If extra headers override the
+    /// original values, this appends to the extra headers and keeps the original values hidden.
+    ///
+    /// Returns an error without changing the request if the header name or value is invalid.
+    pub fn append_header(&mut self, header: impl TryIntoHeaderPair) -> Result<(), HttpError> {
+        let (name, value) = header.try_into_pair().map_err(Into::into)?;
+
+        let headers = match self {
+            Self::Client(RequestHeadType::Owned(head), ..) | Self::Tunnel(head, _) => {
+                head.headers_mut()
+            }
+            Self::Client(RequestHeadType::Rc(head, extra), ..) => {
+                let extra = extra.get_or_insert_default();
+
+                // Extra headers replace all values of the same name when the request is sent.
+                if !extra.contains_key(&name) {
+                    for existing in head.headers.get_all(&name) {
+                        extra.append(name.clone(), existing.clone());
+                    }
+                }
+
+                extra
+            }
+        };
+
+        headers.append(name, value);
+
+        Ok(())
+    }
 }
 
 /// Combined HTTP response & WebSocket tunnel type returned from connection service.
@@ -121,7 +159,7 @@ where
     }
 }
 
-pin_project_lite::pin_project! {
+pin_project! {
     #[project = ConnectRequestProj]
     pub enum ConnectRequestFuture<Fut, Io>
     where
@@ -193,5 +231,96 @@ where
                 Poll::Ready(Ok(ConnectResponse::Tunnel(head, framed)))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_http::header::{HeaderMap, HeaderName, HeaderValue};
+
+    use super::*;
+
+    #[test]
+    fn append_header_to_owned_and_tunnel_requests() {
+        let head = RequestHead::default();
+        let client = ConnectRequest::Client(head.clone().into(), AnyBody::none(), None);
+        let tunnel = ConnectRequest::Tunnel(head, None);
+
+        for mut req in [client, tunnel] {
+            req.append_header(("x-test", "a")).unwrap();
+            req.append_header(("x-test", "b")).unwrap();
+
+            let head = match &req {
+                ConnectRequest::Client(head, ..) => head.as_ref(),
+                ConnectRequest::Tunnel(head, _) => head,
+            };
+
+            assert!(head.headers.get_all("x-test").eq(["a", "b"]));
+        }
+    }
+
+    #[test]
+    fn append_header_preserves_frozen_values() {
+        let name = HeaderName::from_static("x-test");
+        let mut head = RequestHead::default();
+        head.headers
+            .append(name.clone(), HeaderValue::from_static("a"));
+        head.headers
+            .append(name.clone(), HeaderValue::from_static("b"));
+
+        let head = Rc::new(head);
+        let mut req = ConnectRequest::Client(
+            RequestHeadType::Rc(Rc::clone(&head), None),
+            AnyBody::none(),
+            None,
+        );
+
+        req.append_header(("X-Test", "c")).unwrap();
+        req.append_header(("x-test", "d")).unwrap();
+
+        let ConnectRequest::Client(sent, ..) = req else {
+            unreachable!()
+        };
+
+        let extra = sent.extra_headers().unwrap();
+        assert!(extra.get_all(&name).eq(["a", "b", "c", "d"]));
+        assert!(head.headers.get_all(&name).eq(["a", "b"]));
+    }
+
+    #[test]
+    fn append_header_respects_frozen_override() {
+        let name = HeaderName::from_static("x-test");
+        let mut head = RequestHead::default();
+        head.headers
+            .insert(name.clone(), HeaderValue::from_static("original"));
+
+        let mut extra = HeaderMap::new();
+        extra.insert(name.clone(), HeaderValue::from_static("override"));
+
+        let head = RequestHeadType::Rc(Rc::new(head), Some(extra));
+        let mut req = ConnectRequest::Client(head, AnyBody::none(), None);
+        req.append_header(("x-test", "new")).unwrap();
+
+        let ConnectRequest::Client(head, ..) = req else {
+            unreachable!()
+        };
+
+        let extra = head.extra_headers().unwrap();
+        assert!(extra.get_all(&name).eq(["override", "new"]));
+    }
+
+    #[test]
+    fn append_header_rejects_invalid_input_without_changing_request() {
+        let head = RequestHeadType::Rc(Rc::default(), None);
+        let mut req = ConnectRequest::Client(head, AnyBody::none(), None);
+
+        assert!(req.append_header(("bad name", "value")).is_err());
+        assert!(req.append_header(("x-test", "bad\nvalue")).is_err());
+
+        let ConnectRequest::Client(head, ..) = req else {
+            unreachable!()
+        };
+
+        assert!(head.extra_headers().is_none());
     }
 }

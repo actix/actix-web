@@ -75,11 +75,17 @@ mod inner {
     use futures_core::stream::Stream;
     use local_channel::mpsc;
     use pin_project_lite::pin_project;
-    use tokio::io::{AsyncRead, AsyncWrite};
+    use tokio::{
+        io::{AsyncRead, AsyncWrite},
+        task::spawn_local,
+    };
     use tokio_util::codec::{Decoder, Encoder};
     use tracing::debug;
 
     use crate::{body::BoxBody, Response};
+
+    /// Limit active service calls and queued replies per connection.
+    const MAX_IN_FLIGHT: usize = 16;
 
     /// Framed transport errors
     pub enum DispatcherError<E, U, I>
@@ -179,6 +185,7 @@ mod inner {
             <U as Encoder<I>>::Error: fmt::Debug,
         {
             service: S,
+            in_flight: usize,
             state: State<S, U, I>,
             #[pin]
             framed: Framed<T, U>,
@@ -241,6 +248,7 @@ mod inner {
                 rx,
                 tx,
                 service: service.into_service(),
+                in_flight: 0,
                 state: State::Processing,
             }
         }
@@ -260,6 +268,7 @@ mod inner {
                 rx,
                 tx,
                 service: service.into_service(),
+                in_flight: 0,
                 state: State::Processing,
             }
         }
@@ -289,6 +298,10 @@ mod inner {
             &mut self.framed
         }
 
+        fn read_blocked(&self) -> bool {
+            self.in_flight >= MAX_IN_FLIGHT || self.framed.is_write_buf_full()
+        }
+
         /// Read from framed object.
         fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
@@ -301,6 +314,10 @@ mod inner {
             <U as Encoder<I>>::Error: fmt::Debug,
         {
             loop {
+                if self.read_blocked() {
+                    return false;
+                }
+
                 let this = self.as_mut().project();
                 match this.service.poll_ready(cx) {
                     Poll::Ready(Ok(_)) => {
@@ -318,8 +335,9 @@ mod inner {
                         };
 
                         let tx = this.tx.clone();
+                        *this.in_flight += 1;
                         let fut = this.service.call(item);
-                        actix_rt::spawn(async move {
+                        spawn_local(async move {
                             let item = fut.await;
                             let _ = tx.send(item.map(Message::Item));
                         });
@@ -344,6 +362,8 @@ mod inner {
             I: 'static,
             <U as Encoder<I>>::Error: fmt::Debug,
         {
+            let was_blocked = self.read_blocked();
+
             loop {
                 let mut this = self.as_mut().project();
                 while !this.framed.is_write_buf_full() {
@@ -353,6 +373,8 @@ mod inner {
                                 *this.state = State::FramedError(DispatcherError::Encoder(err));
                                 return true;
                             }
+
+                            *this.in_flight -= 1;
                         }
                         Poll::Ready(Some(Ok(Message::Close))) => {
                             *this.state = State::FlushAndStop;
@@ -381,7 +403,8 @@ mod inner {
                 }
             }
 
-            false
+            // Retry reads now if they stopped before registering a read waker.
+            was_blocked && !self.read_blocked()
         }
     }
 
@@ -435,5 +458,112 @@ mod inner {
                 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod backpressure_tests {
+    use std::{
+        cell::Cell,
+        future::{poll_fn, Future},
+        io,
+        pin::pin,
+        rc::Rc,
+        task::{Context, Poll},
+    };
+
+    use actix_service::fn_service;
+    use bytes::Bytes;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    use crate::ws::{Dispatcher, Message};
+
+    /// Transport that always accepts reads and never accepts writes.
+    struct SilentWrite {
+        data: Bytes,
+        read: usize,
+    }
+
+    impl AsyncRead for SilentWrite {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            if this.read == this.data.len() {
+                return Poll::Pending;
+            }
+
+            let end = this.data.len().min(this.read + buf.remaining());
+            buf.put_slice(&this.data[this.read..end]);
+            this.read = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for SilentWrite {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    // A peer that sends frames but never reads replies must not make the dispatcher queue
+    // every reply and keep reading.
+    #[tokio::test(flavor = "local")]
+    async fn dispatcher_stops_reading_when_peer_does_not_read() {
+        const FRAMES: usize = 200;
+
+        let mut data = Vec::with_capacity(FRAMES * 131);
+        for _ in 0..FRAMES {
+            // FIN + ping, masked, length 125, then the payload.
+            data.extend_from_slice(&[0x89, 0xfd, 0, 0, 0, 0]);
+            data.extend_from_slice(&[0; 125]);
+        }
+
+        let called = Rc::new(Cell::new(0));
+        let service = fn_service({
+            let called = Rc::clone(&called);
+            move |_| {
+                called.set(called.get() + 1);
+                async { Ok::<_, io::Error>(Message::Pong(Bytes::new())) }
+            }
+        });
+
+        let mut dispatcher = pin!(Dispatcher::new(
+            SilentWrite {
+                data: Bytes::from(data),
+                read: 0,
+            },
+            service,
+        ));
+
+        // One poll must leave some frames unread while the write side is blocked.
+        poll_fn(|cx| {
+            let _ = Future::poll(dispatcher.as_mut(), cx);
+            Poll::Ready(())
+        })
+        .await;
+
+        assert!(
+            called.get() < FRAMES,
+            "dispatcher read {} of {FRAMES} frames from a peer that never read",
+            called.get()
+        );
     }
 }

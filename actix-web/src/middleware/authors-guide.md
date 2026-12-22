@@ -47,13 +47,13 @@ When working with middleware, it's important to understand body types:
 
 ## Error Propagation
 
-Proper error handling is crucial in middleware:
+An HTTP error status does not mean the service call failed. Actix Web converts errors from a handler or its extractors into responses. Middleware receives `Ok(res)` even for a `500 Internal Server Error`.
 
-1. Always propagate errors from the inner service
-2. Use appropriate error types
-3. Handle initialization errors
-4. Consider using custom error types for specific middleware errors
-5. Document error conditions and handling
+- When your middleware rejects a request, return an early response with `Ok(req.error_response(err))` or `Ok(req.into_response(res))`. This lets outer middleware such as `ErrorHandlers` process the response.
+- When the inner service returns `Err(err)`, propagate it with `?`. If the error reaches the server, the server creates the response after the middleware chain has finished.
+- To modify that response, call `err.add_response_mapper(mapper)` before you propagate the error. Modify responses you receive as `Ok(res)` directly.
+
+See the [middleware examples](https://docs.rs/actix-web/4/actix_web/middleware/index.html#error-propagation) for both cases.
 
 ## When To (Not) Use Middleware
 
@@ -75,6 +75,6 @@ Avoid middleware when:
 ## Author's References
 
 - `EitherBody` + when is middleware appropriate: https://discord.com/channels/771444961383153695/952016890723729428
-- Actix Web Documentation: https://docs.rs/actix-web
+- Actix Web Documentation: https://docs.rs/actix-web/4/
 - Service Trait Documentation: https://docs.rs/actix-service
-- MessageBody Trait Documentation: https://docs.rs/actix-web/latest/actix_web/body/trait.MessageBody.html
+- MessageBody Trait Documentation: https://docs.rs/actix-web/4/actix_web/body/trait.MessageBody.html

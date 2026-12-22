@@ -21,6 +21,7 @@ use std::{borrow::Cow, future::Future};
 
 use actix_router::IntoPatterns;
 pub use bytes::{Buf, BufMut, Bytes, BytesMut};
+use tokio::task::spawn_blocking;
 
 pub use crate::{
     config::ServiceConfig, data::Data, redirect::Redirect, request_data::ReqData,
@@ -61,10 +62,10 @@ pub fn resource<T: IntoPatterns>(path: T) -> Resource {
     Resource::new(path)
 }
 
-/// Creates scope for common path prefix.
+/// Creates a [`Scope`] for services that share a path prefix.
 ///
-/// Scopes collect multiple paths under a common path prefix. The scope's path can contain dynamic
-/// path segments.
+/// The prefix can contain dynamic path segments. See [Route Matching](Scope#route-matching) for
+/// details on how registration order affects scopes with overlapping prefixes.
 ///
 /// # Avoid Trailing Slashes
 /// Avoid using trailing slashes in the scope prefix (e.g., `web::scope("/scope/")`). It will almost
@@ -72,20 +73,16 @@ pub fn resource<T: IntoPatterns>(path: T) -> Resource {
 /// to understand why this is the case and how to correctly construct scope/prefix definitions.
 ///
 /// # Examples
-/// In this example, three routes are set up (and will handle any method):
-/// - `/{project_id}/path1`
-/// - `/{project_id}/path2`
-/// - `/{project_id}/path3`
+/// These resources accept any HTTP method and share the `/{project_id}` prefix.
 ///
-/// # Examples
 /// ```
 /// use actix_web::{web, App, HttpResponse};
 ///
 /// let app = App::new().service(
 ///     web::scope("/{project_id}")
-///         .service(web::resource("/path1").to(|| HttpResponse::Ok()))
-///         .service(web::resource("/path2").to(|| HttpResponse::Ok()))
-///         .service(web::resource("/path3").to(|| HttpResponse::MethodNotAllowed()))
+///         .service(web::resource("/path1").to(HttpResponse::Ok))
+///         .service(web::resource("/path2").to(HttpResponse::Ok))
+///         .service(web::resource("/path3").to(HttpResponse::Ok))
 /// );
 /// ```
 ///
@@ -127,6 +124,48 @@ method_route!(patch, PATCH);
 method_route!(delete, DELETE);
 method_route!(head, HEAD);
 method_route!(trace, TRACE);
+
+/// Creates a new route with `QUERY` method guard.
+///
+/// # Examples
+///
+/// In this example, one `QUERY /{project_id}` route is set up:
+///
+///  ```
+/// use actix_web::{web, App, HttpResponse};
+///
+/// let app = App::new().service(
+///     web::resource("/{project_id}")
+///         .route(web::query().to(|| HttpResponse::Ok()))
+/// );
+/// ```
+///
+/// If you have registered an equivalent `GET` route using query parameters, it is recommended to
+/// add an `Accept-Query` header to its response.
+///
+/// ```
+/// use actix_web::{web, App, HttpResponse};
+///
+/// # type T = String;
+/// let app = App::new().service(
+///     web::resource("/{project_id}")
+///         .get(|query: web::Query<T>| async move {
+///             // ... use query ...
+///
+///             HttpResponse::Ok()
+///                 .insert_header(("Accept-Query", "application/json"))
+///                 .finish()
+///         })
+///         .query(|query: web::Json<T>| async move {
+///             // ... use query ...
+///
+///             HttpResponse::Ok().finish()
+///         })
+/// );
+/// ```
+pub fn query() -> Route {
+    method(Method::from_bytes(b"QUERY").unwrap())
+}
 
 /// Creates a new route with specified method guard.
 ///
@@ -210,6 +249,6 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    let fut = actix_rt::task::spawn_blocking(f);
+    let fut = spawn_blocking(f);
     async { fut.await.map_err(|_| BlockingError) }
 }

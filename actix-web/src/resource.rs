@@ -47,7 +47,7 @@ use crate::{
 /// [appropriate Allow header][RFC 9110 §15.5.6]. This default behavior can be overridden using
 /// [`default_service()`](Self::default_service).
 ///
-/// [RFC 9110 §15.5.6]: https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6
+/// [RFC 9110 §15.5.6]: https://www.rfc-editor.org/info/rfc9110/#section-15.5.6
 pub struct Resource<T = ResourceEndpoint> {
     endpoint: T,
     rdef: Patterns,
@@ -401,6 +401,7 @@ where
     route_shortcut!(put, "PUT");
     route_shortcut!(patch, "PATCH");
     route_shortcut!(delete, "DELETE");
+    route_shortcut!(query, "QUERY");
     route_shortcut!(head, "HEAD");
     route_shortcut!(trace, "TRACE");
 }
@@ -562,7 +563,7 @@ impl Service<ServiceRequest> for ResourceService {
     fn call(&self, mut req: ServiceRequest) -> Self::Future {
         for route in &self.routes {
             if route.check(&mut req) {
-                return route.call(req);
+                return route.call_matched(req);
             }
         }
 
@@ -596,10 +597,9 @@ impl ServiceFactory<ServiceRequest> for ResourceEndpoint {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{future::ready, time::Duration};
 
-    use actix_rt::time::sleep;
-    use actix_utils::future::ok;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -642,7 +642,7 @@ mod tests {
             .service(my_resource_3());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware() {
         let srv = init_service(
             App::new().service(
@@ -665,7 +665,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_fn() {
         let srv = init_service(
             App::new().service(
@@ -693,7 +693,7 @@ mod tests {
         );
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_to() {
         let srv = init_service(App::new().service(web::resource("/test").to(|| async {
             sleep(Duration::from_millis(100)).await;
@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_pattern() {
         let srv = init_service(App::new().service(
             web::resource(["/test", "/test2"]).to(|| async { Ok::<_, Error>(HttpResponse::Ok()) }),
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_default_resource() {
         let srv = init_service(
             App::new()
@@ -729,7 +729,7 @@ mod tests {
                         .route(web::delete().to(HttpResponse::Ok)),
                 )
                 .default_service(|r: ServiceRequest| {
-                    ok(r.into_response(HttpResponse::BadRequest()))
+                    ready(Ok(r.into_response(HttpResponse::BadRequest())))
                 }),
         )
         .await;
@@ -752,7 +752,7 @@ mod tests {
                 web::resource("/test")
                     .route(web::get().to(HttpResponse::Ok))
                     .default_service(|r: ServiceRequest| {
-                        ok(r.into_response(HttpResponse::BadRequest()))
+                        ready(Ok(r.into_response(HttpResponse::BadRequest())))
                     }),
             ),
         )
@@ -769,7 +769,70 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
+    async fn default_route_checks_method() {
+        struct Checked;
+
+        let srv = init_service(
+            App::new().service(
+                web::resource("/test")
+                    .route(
+                        web::post()
+                            .guard(guard::fn_guard(|ctx| {
+                                ctx.req_data_mut().insert(Checked).is_none()
+                            }))
+                            .to(HttpResponse::Created),
+                    )
+                    .default_service(web::get().to(HttpResponse::Ok)),
+            ),
+        )
+        .await;
+
+        // A matching route must check its guards only once.
+        let req = TestRequest::post().uri("/test").to_request();
+        assert_eq!(call_service(&srv, req).await.status(), StatusCode::CREATED);
+
+        let req = TestRequest::get().uri("/test").to_request();
+        assert_eq!(call_service(&srv, req).await.status(), StatusCode::OK);
+
+        let req = TestRequest::delete().uri("/test").to_request();
+        let res = call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(res.headers().get(header::ALLOW).unwrap(), "POST, GET");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn default_route_checks_header() {
+        let guarded = || {
+            web::route()
+                .guard(guard::Header("a", "b"))
+                .to(HttpResponse::Ok)
+        };
+
+        let srv = init_service(
+            App::new()
+                .service(web::resource("/test").default_service(guarded()))
+                .service(web::scope("/scope").default_service(guarded()))
+                .default_service(guarded()),
+        )
+        .await;
+
+        for path in ["/test", "/scope/missing", "/missing"] {
+            let req = TestRequest::get()
+                .uri(path)
+                .insert_header(("a", "b"))
+                .to_request();
+            assert_eq!(call_service(&srv, req).await.status(), StatusCode::OK);
+
+            let req = TestRequest::get().uri(path).to_request();
+            assert_eq!(
+                call_service(&srv, req).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_resource_guards() {
         let srv = init_service(
             App::new()
@@ -810,9 +873,35 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     }
 
+    #[tokio::test(flavor = "local")]
+    async fn test_query_method() {
+        let srv = init_service(
+            App::new().service(web::resource("/test").route(web::query().to(HttpResponse::Ok))),
+        )
+        .await;
+
+        // a QUERY request is routed to the `web::query()` handler
+        let req = TestRequest::with_uri("/test")
+            .method(Method::from_bytes(b"QUERY").unwrap())
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // any other method is rejected with `405 Method Not Allowed`
+        let req = TestRequest::with_uri("/test")
+            .method(Method::GET)
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            resp.headers().get(header::ALLOW).unwrap().as_bytes(),
+            b"QUERY"
+        );
+    }
+
     // allow deprecated `{App, Resource}::data`
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data() {
         let srv = init_service(
             App::new()
@@ -846,7 +935,7 @@ mod tests {
 
     // allow deprecated `{App, Resource}::data`
     #[allow(deprecated)]
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_data_default_service() {
         let srv =
             init_service(
@@ -866,7 +955,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_app_data() {
         let srv = init_service(
             App::new().service(
@@ -901,7 +990,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_middleware_body_type() {
         let srv = init_service(
             App::new().service(

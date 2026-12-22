@@ -53,7 +53,11 @@ pub use self::{
         parse_extended_value, q, Charset, ContentEncoding, ExtendedValue, HttpDate, LanguageTag,
         Quality, QualityItem,
     },
-    utils::{fmt_comma_delimited, from_comma_delimited, from_one_raw_str, http_percent_encode},
+    utils::{
+        display_comma_delimited, display_parameter_value, fmt_comma_delimited,
+        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
+        parse_parameter_value,
+    },
 };
 
 /// An interface for types that already represent a valid header.
@@ -65,8 +69,9 @@ pub trait Header: TryIntoHeaderValue {
     fn parse<M: HttpMessage>(msg: &M) -> Result<Self, ParseError>;
 }
 
-/// This encode set is used for HTTP header values and is defined at
-/// <https://datatracker.ietf.org/doc/html/rfc5987#section-3.2>.
+/// All ASCII bytes except `attr-char` as defined in [RFC 8187 §3.2.1].
+///
+/// [RFC 8187 §3.2.1]: https://www.rfc-editor.org/info/rfc8187#section-3.2.1
 pub(crate) const HTTP_VALUE: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -80,9 +85,10 @@ pub(crate) const HTTP_VALUE: &AsciiSet = &CONTROLS
     .add(b':')
     .add(b';')
     .add(b'<')
-    .add(b'-')
+    .add(b'=')
     .add(b'>')
     .add(b'?')
+    .add(b'@')
     .add(b'[')
     .add(b'\\')
     .add(b']')

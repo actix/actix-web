@@ -1,7 +1,5 @@
 use std::{fmt, str};
 
-use self::Charset::*;
-
 /// A MIME character set.
 ///
 /// The string representation is normalized to upper case.
@@ -12,58 +10,84 @@ use self::Charset::*;
 pub enum Charset {
     /// US ASCII
     Us_Ascii,
+
     /// ISO-8859-1
     Iso_8859_1,
+
     /// ISO-8859-2
     Iso_8859_2,
+
     /// ISO-8859-3
     Iso_8859_3,
+
     /// ISO-8859-4
     Iso_8859_4,
+
     /// ISO-8859-5
     Iso_8859_5,
+
     /// ISO-8859-6
     Iso_8859_6,
+
     /// ISO-8859-7
     Iso_8859_7,
+
     /// ISO-8859-8
     Iso_8859_8,
+
     /// ISO-8859-9
     Iso_8859_9,
+
     /// ISO-8859-10
     Iso_8859_10,
+
     /// Shift_JIS
     Shift_Jis,
+
     /// EUC-JP
     Euc_Jp,
+
     /// ISO-2022-KR
     Iso_2022_Kr,
+
     /// EUC-KR
     Euc_Kr,
+
     /// ISO-2022-JP
     Iso_2022_Jp,
+
     /// ISO-2022-JP-2
     Iso_2022_Jp_2,
+
     /// ISO-8859-6-E
     Iso_8859_6_E,
+
     /// ISO-8859-6-I
     Iso_8859_6_I,
+
     /// ISO-8859-8-E
     Iso_8859_8_E,
+
     /// ISO-8859-8-I
     Iso_8859_8_I,
+
     /// GB2312
     Gb2312,
+
     /// Big5
     Big5,
+
     /// KOI8-R
     Koi8_R,
-    /// An arbitrary charset specified as a string
+
+    /// An arbitrary charset specified as a string.
     Ext(String),
 }
 
 impl Charset {
     fn label(&self) -> &str {
+        use Charset::*;
+
         match *self {
             Us_Ascii => "US-ASCII",
             Iso_8859_1 => "ISO-8859-1",
@@ -89,7 +113,7 @@ impl Charset {
             Gb2312 => "GB2312",
             Big5 => "Big5",
             Koi8_R => "KOI8-R",
-            Ext(ref s) => s,
+            Ext(ref cs) => cs,
         }
     }
 }
@@ -103,8 +127,12 @@ impl fmt::Display for Charset {
 impl str::FromStr for Charset {
     type Err = crate::Error;
 
-    fn from_str(s: &str) -> Result<Charset, crate::Error> {
-        Ok(match s.to_ascii_uppercase().as_ref() {
+    #[inline]
+    fn from_str(cs: &str) -> Result<Charset, crate::Error> {
+        use Charset::*;
+
+        Ok(hashify::fnc_map_ignore_case! {
+            cs.as_bytes(),
             "US-ASCII" => Us_Ascii,
             "ISO-8859-1" => Iso_8859_1,
             "ISO-8859-2" => Iso_8859_2,
@@ -129,14 +157,14 @@ impl str::FromStr for Charset {
             "GB2312" => Gb2312,
             "BIG5" => Big5,
             "KOI8-R" => Koi8_R,
-            s => Ext(s.to_owned()),
+            _ => Ext(cs.to_ascii_uppercase()),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Charset::*;
 
     #[test]
     fn test_parse() {
@@ -145,11 +173,14 @@ mod tests {
         assert_eq!(Us_Ascii, "US-ASCII".parse().unwrap());
         assert_eq!(Shift_Jis, "Shift-JIS".parse().unwrap());
         assert_eq!(Ext("ABCD".to_owned()), "abcd".parse().unwrap());
+        assert_eq!(Ext("UTF-8".to_owned()), "utf-8".parse().unwrap());
+        assert_eq!(Ext(String::new()), "".parse().unwrap());
+        assert_eq!(Ext("éBC".to_owned()), "ébc".parse().unwrap());
     }
 
     #[test]
     fn test_display() {
-        assert_eq!("US-ASCII", format!("{}", Us_Ascii));
-        assert_eq!("ABCD", format!("{}", Ext("ABCD".to_owned())));
+        assert_eq!("US-ASCII", Us_Ascii.to_string());
+        assert_eq!("ABCD", Ext("ABCD".to_owned()).to_string());
     }
 }

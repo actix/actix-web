@@ -1,4 +1,4 @@
-use std::{fmt, marker::PhantomData, net, rc::Rc, time::Duration};
+use std::{fmt, future::Future, marker::PhantomData, net, rc::Rc, time::Duration};
 
 use actix_codec::Framed;
 use actix_service::{IntoServiceFactory, Service, ServiceFactory};
@@ -6,7 +6,8 @@ use actix_service::{IntoServiceFactory, Service, ServiceFactory};
 use crate::{
     body::{BoxBody, MessageBody},
     config::{
-        DEFAULT_H1_WRITE_BUFFER_SIZE, DEFAULT_H2_CONN_WINDOW_SIZE, DEFAULT_H2_STREAM_WINDOW_SIZE,
+        GracefulShutdownSignal, DEFAULT_H1_WRITE_BUFFER_SIZE, DEFAULT_H2_CONN_WINDOW_SIZE,
+        DEFAULT_H2_STREAM_WINDOW_SIZE,
     },
     h1::{self, ExpectHandler, H1Service, UpgradeHandler},
     service::HttpService,
@@ -27,6 +28,9 @@ pub struct HttpServiceBuilder<T, S, X = ExpectHandler, U = UpgradeHandler> {
     h1_write_buffer_size: usize,
     h2_conn_window_size: u32,
     h2_stream_window_size: u32,
+    h2_max_header_list_size: Option<u32>,
+    h2_max_concurrent_streams: Option<u32>,
+    graceful_shutdown_signal: Option<GracefulShutdownSignal>,
     expect: X,
     upgrade: Option<U>,
     on_connect_ext: Option<Rc<ConnectCallback<T>>>,
@@ -46,13 +50,16 @@ where
             keep_alive: KeepAlive::default(),
             client_request_timeout: Duration::from_secs(5),
             client_disconnect_timeout: Duration::ZERO,
-            tcp_nodelay: None,
+            tcp_nodelay: Some(true),
             secure: false,
             local_addr: None,
             h1_allow_half_closed: true,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
+            graceful_shutdown_signal: None,
 
             // dispatcher parts
             expect: ExpectHandler,
@@ -98,7 +105,7 @@ where
         self
     }
 
-    /// Set client request timeout (for first request).
+    /// Set the timeout for reading a client request head.
     ///
     /// Defines a timeout for reading client request header. If the client does not transmit the
     /// request head within this duration, the connection is terminated with a `408 Request Timeout`
@@ -132,6 +139,8 @@ where
     }
 
     /// Sets `TCP_NODELAY` value on accepted TCP connections.
+    ///
+    /// Enabled by default.
     pub fn tcp_nodelay(mut self, nodelay: bool) -> Self {
         self.tcp_nodelay = Some(nodelay);
         self
@@ -174,6 +183,17 @@ where
         self
     }
 
+    /// Sets a factory for graceful shutdown notifications.
+    #[doc(hidden)]
+    pub fn graceful_shutdown_signal<F, Fut>(mut self, signal: F) -> Self
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = ()> + 'static,
+    {
+        self.graceful_shutdown_signal = Some(GracefulShutdownSignal::new(signal));
+        self
+    }
+
     /// Sets initial stream-level flow control window size for HTTP/2 connections.
     ///
     /// See [`ServiceConfigBuilder::h2_initial_window_size`] for more details.
@@ -190,9 +210,29 @@ where
         self
     }
 
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// By default, the server uses the `h2` crate's limit.
+    ///
+    /// See [`ServiceConfigBuilder::h2_max_header_list_size`] for more details.
+    pub fn h2_max_header_list_size(mut self, size: u32) -> Self {
+        self.h2_max_header_list_size = Some(size);
+        self
+    }
+
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// By default, the server does not limit the number of concurrent streams.
+    ///
+    /// See [`ServiceConfigBuilder::h2_max_concurrent_streams`] for more details.
+    pub fn h2_max_concurrent_streams(mut self, max: u32) -> Self {
+        self.h2_max_concurrent_streams = Some(max);
+        self
+    }
+
     /// Provide service for `EXPECT: 100-Continue` support.
     ///
-    /// Service get called with request that contains `EXPECT` header.
+    /// Service get called with request that contains `EXPECT: 100-Continue` header.
     /// Service must return request in case of success, in that case
     /// request will be forwarded to main service.
     pub fn expect<F, X1>(self, expect: F) -> HttpServiceBuilder<T, S, X1, U>
@@ -213,6 +253,9 @@ where
             h1_write_buffer_size: self.h1_write_buffer_size,
             h2_conn_window_size: self.h2_conn_window_size,
             h2_stream_window_size: self.h2_stream_window_size,
+            h2_max_header_list_size: self.h2_max_header_list_size,
+            h2_max_concurrent_streams: self.h2_max_concurrent_streams,
+            graceful_shutdown_signal: self.graceful_shutdown_signal,
             expect: expect.into_factory(),
             upgrade: self.upgrade,
             on_connect_ext: self.on_connect_ext,
@@ -242,6 +285,9 @@ where
             h1_write_buffer_size: self.h1_write_buffer_size,
             h2_conn_window_size: self.h2_conn_window_size,
             h2_stream_window_size: self.h2_stream_window_size,
+            h2_max_header_list_size: self.h2_max_header_list_size,
+            h2_max_concurrent_streams: self.h2_max_concurrent_streams,
+            graceful_shutdown_signal: self.graceful_shutdown_signal,
             expect: self.expect,
             upgrade: Some(upgrade.into_factory()),
             on_connect_ext: self.on_connect_ext,
@@ -282,6 +328,9 @@ where
             .h1_write_buffer_size(self.h1_write_buffer_size)
             .h2_initial_window_size(self.h2_stream_window_size)
             .h2_initial_connection_window_size(self.h2_conn_window_size)
+            .h2_max_header_list_size(self.h2_max_header_list_size)
+            .h2_max_concurrent_streams(self.h2_max_concurrent_streams)
+            .graceful_shutdown_signal(self.graceful_shutdown_signal)
             .build();
 
         H1Service::with_config(cfg, service.into_factory())
@@ -312,6 +361,9 @@ where
             .h1_write_buffer_size(self.h1_write_buffer_size)
             .h2_initial_window_size(self.h2_stream_window_size)
             .h2_initial_connection_window_size(self.h2_conn_window_size)
+            .h2_max_header_list_size(self.h2_max_header_list_size)
+            .h2_max_concurrent_streams(self.h2_max_concurrent_streams)
+            .graceful_shutdown_signal(self.graceful_shutdown_signal)
             .build();
 
         crate::h2::H2Service::with_config(cfg, service.into_factory())
@@ -339,6 +391,9 @@ where
             .h1_write_buffer_size(self.h1_write_buffer_size)
             .h2_initial_window_size(self.h2_stream_window_size)
             .h2_initial_connection_window_size(self.h2_conn_window_size)
+            .h2_max_header_list_size(self.h2_max_header_list_size)
+            .h2_max_concurrent_streams(self.h2_max_concurrent_streams)
+            .graceful_shutdown_signal(self.graceful_shutdown_signal)
             .build();
 
         HttpService::with_config(cfg, service.into_factory())

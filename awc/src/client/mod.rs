@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Duration};
 use actix_http::{error::HttpError, header::HeaderMap, Method, RequestHead, Uri};
 use actix_rt::net::TcpStream;
 use actix_service::Service;
-pub use actix_tls::connect::{
+pub(crate) use actix_tls::connect::{
     ConnectError as TcpConnectError, ConnectInfo, Connection as TcpConnection,
 };
 
@@ -19,15 +19,25 @@ mod h1proto;
 mod h2proto;
 mod pool;
 
-pub use self::{
+pub(crate) use self::{
     connection::{Connection, ConnectionIo},
-    connector::{Connector, ConnectorService},
+    connector::ConnectorService,
+};
+pub use self::{
+    connector::Connector,
     error::{ConnectError, FreezeRequestError, InvalidUrl, SendRequestError},
 };
 
+/// Connection parameters for a request.
 #[derive(Clone)]
 pub struct Connect {
+    /// Request URI. Its host name identifies the server for HTTP and TLS.
     pub uri: Uri,
+
+    /// Explicit TCP destination supplied by the caller, if any.
+    ///
+    /// With `None`, the connector resolves the URI host when it needs a new connection.
+    /// The result of that lookup is never stored here.
     pub addr: Option<std::net::SocketAddr>,
 }
 
@@ -181,6 +191,16 @@ impl Client {
         self.request(Method::OPTIONS, url)
     }
 
+    /// Construct HTTP *QUERY* request.
+    // TODO: use `Method::QUERY` once the `http` dependency is bumped (see #3384).
+    pub fn query<U>(&self, url: U) -> ClientRequest
+    where
+        Uri: TryFrom<U>,
+        <Uri as TryFrom<U>>::Error: Into<HttpError>,
+    {
+        self.request(Method::from_bytes(b"QUERY").unwrap(), url)
+    }
+
     /// Initialize a WebSocket connection.
     /// Returns a WebSocket connection builder.
     pub fn ws<U>(&self, url: U) -> ws::WebsocketsRequest
@@ -189,9 +209,11 @@ impl Client {
         <Uri as TryFrom<U>>::Error: Into<HttpError>,
     {
         let mut req = ws::WebsocketsRequest::new(url, self.0.clone());
+
         for (key, value) in self.0.default_headers.iter() {
-            req.head.headers.insert(key.clone(), value.clone());
+            req.head.headers.append(key.clone(), value.clone());
         }
+
         req
     }
 
@@ -201,5 +223,16 @@ impl Client {
     /// (No other clone of client exists at the same time).
     pub fn headers(&mut self) -> Option<&mut HeaderMap> {
         Rc::get_mut(&mut self.0.default_headers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_query_builds_query_request() {
+        let req = Client::new().query("/");
+        assert_eq!(req.get_method().as_str(), "QUERY");
     }
 }

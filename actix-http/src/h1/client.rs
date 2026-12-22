@@ -19,6 +19,7 @@ bitflags! {
     #[derive(Debug, Clone, Copy)]
     struct Flags: u8 {
         const HEAD               = 0b0000_0001;
+        const CONNECT            = 0b0000_0010;
         const KEEP_ALIVE_ENABLED = 0b0000_1000;
         const STREAM             = 0b0001_0000;
     }
@@ -144,10 +145,21 @@ impl Decoder for ClientCodec {
                 };
             }
 
-            if !self.inner.flags.contains(Flags::HEAD) {
+            if self.inner.flags.contains(Flags::CONNECT) && req.status.is_success() {
+                // RFC 9112 §6.3: the tunnel starts right after the headers. Its bytes are
+                // not a body, and the connection cannot go back to the pool.
+                self.inner.payload = None;
+                self.inner.conn_type = ConnectionType::Close;
+            } else if !self.inner.flags.contains(Flags::HEAD) {
                 match payload {
                     PayloadType::None => self.inner.payload = None,
-                    PayloadType::Payload(pl) => self.inner.payload = Some(pl),
+                    PayloadType::Payload(pl) => {
+                        // a body that ends at connection close leaves nothing to reuse
+                        if pl.is_close_delimited() {
+                            self.inner.conn_type = ConnectionType::Close;
+                        }
+                        self.inner.payload = Some(pl);
+                    }
                     PayloadType::Stream(pl) => {
                         self.inner.payload = Some(pl);
                         self.inner.flags.insert(Flags::STREAM);
@@ -160,6 +172,13 @@ impl Decoder for ClientCodec {
             Ok(Some(req))
         } else {
             Ok(None)
+        }
+    }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match self.decode(src)? {
+            None if !src.is_empty() => Err(ParseError::Incomplete),
+            head => Ok(head),
         }
     }
 }
@@ -186,6 +205,31 @@ impl Decoder for ClientPayloadCodec {
             None => None,
         })
     }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        if self.inner.payload.is_none() {
+            return Ok(None);
+        }
+
+        if let Some(frame) = self.decode(src)? {
+            return Ok(Some(frame));
+        }
+
+        // The read buffer is empty. A length or chunked body that has not
+        // finished is a truncated response, not a clean end of stream.
+        // RFC 9112 §6.3 item 6.
+        if self
+            .inner
+            .payload
+            .as_ref()
+            .is_some_and(PayloadDecoder::expects_more)
+        {
+            Err(PayloadError::Incomplete(None))
+        } else {
+            self.inner.payload.take();
+            Ok(None)
+        }
+    }
 }
 
 impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
@@ -203,6 +247,9 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                 inner
                     .flags
                     .set(Flags::HEAD, head.as_ref().method == Method::HEAD);
+                inner
+                    .flags
+                    .set(Flags::CONNECT, head.as_ref().method == Method::CONNECT);
 
                 // connection status
                 inner.conn_type = match head.as_ref().connection_type() {
@@ -229,12 +276,239 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                 )?;
             }
             Message::Chunk(Some(bytes)) => {
-                self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                // The chunked encoder treats an empty slice as EOF.
+                if !bytes.is_empty() {
+                    self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                }
             }
             Message::Chunk(None) => {
                 self.inner.encoder.encode_eof(dst)?;
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::BytesMut;
+
+    use super::*;
+    use crate::RequestHead;
+
+    #[tokio::test(flavor = "local")]
+    async fn empty_chunk_does_not_end_chunked_request() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::new();
+        let mut head = RequestHead::default();
+        head.method = Method::POST;
+
+        codec
+            .encode(Message::Item((head.into(), BodySize::Stream)), &mut buf)
+            .unwrap();
+        buf.clear();
+
+        for chunk in [Bytes::from("ab"), Bytes::new(), Bytes::from("cd")] {
+            codec.encode(Message::Chunk(Some(chunk)), &mut buf).unwrap();
+        }
+
+        codec.encode(Message::Chunk(None), &mut buf).unwrap();
+
+        assert_eq!(buf, "2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n");
+    }
+
+    fn codec_after_request(method: Method) -> ClientCodec {
+        let mut codec = ClientCodec::default();
+        let mut head = crate::RequestHead::default();
+        head.method = method;
+
+        codec
+            .encode(
+                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
+                &mut BytesMut::new(),
+            )
+            .unwrap();
+        assert!(codec.keep_alive());
+
+        codec
+    }
+
+    fn payload_after(response: &[u8]) -> (ClientPayloadCodec, BytesMut) {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from(response);
+        codec.decode(&mut buf).unwrap().expect("response head");
+        (codec.into_payload_codec(), buf)
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_rejects_oversized_header_name() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n");
+        buf.resize(buf.len() + 65_536, b'a');
+        buf.extend_from_slice(b": x\r\n\r\n");
+
+        assert!(matches!(codec.decode(&mut buf), Err(ParseError::Header)));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_head_eof_before_blank_line_is_incomplete() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n");
+
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+
+        let err = codec.decode_eof(&mut buf).unwrap_err();
+        assert!(matches!(err, ParseError::Incomplete), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_head_eof_after_blank_line_is_complete() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\nContent-Length: 0\r\n\r\n",
+        );
+
+        let head = codec.decode_eof(&mut buf).unwrap().unwrap();
+        assert_eq!(head.status, http::StatusCode::MOVED_PERMANENTLY);
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http11_response_without_length_reads_until_close() {
+        let mut codec = codec_after_request(Method::GET);
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Payload);
+
+        let mut codec = codec.into_payload_codec();
+        assert!(!codec.keep_alive());
+
+        for part in [b"hel".as_slice(), b"lo"] {
+            assert!(codec.decode(&mut buf).unwrap().is_none());
+            buf.extend_from_slice(part);
+
+            let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+            assert_eq!(&chunk[..], part);
+        }
+
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http10_response_closes_unless_keep_alive_is_explicit() {
+        for (connection, keep_alive) in [("", false), ("Connection: keep-alive\r\n", true)] {
+            let mut codec = codec_after_request(Method::GET);
+            let mut buf = BytesMut::from(
+                format!("HTTP/1.0 200 OK\r\n{connection}Content-Length: 0\r\n\r\n").as_str(),
+            );
+
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), MessageType::None);
+            assert_eq!(codec.keep_alive(), keep_alive, "{connection:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn connect_success_starts_tunnel_after_headers() {
+        let mut codec = codec_after_request(Method::CONNECT);
+        let mut buf = BytesMut::from("HTTP/1.1 200 Connection Established\r\n\r\ntunnel");
+
+        let head = codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(head.status, http::StatusCode::OK);
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert!(!codec.keep_alive());
+        assert_eq!(&buf[..], b"tunnel");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn connect_failure_keeps_body_framing() {
+        let mut codec = codec_after_request(Method::CONNECT);
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 4\r\n\r\ndeny",
+        );
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Payload);
+        assert!(codec.keep_alive());
+
+        let mut codec = codec.into_payload_codec();
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"deny");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn head_response_without_length_keeps_connection() {
+        let mut codec = codec_after_request(Method::HEAD);
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert!(codec.keep_alive());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn content_length_eof_is_incomplete() {
+        let (mut codec, mut buf) = payload_after(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial",
+        );
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"partial");
+        assert!(buf.is_empty());
+
+        let err = codec.decode_eof(&mut buf).unwrap_err();
+        assert!(matches!(err, PayloadError::Incomplete(None)));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn content_length_exact_eof_is_complete() {
+        let (mut codec, mut buf) =
+            payload_after(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata");
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"data");
+
+        assert!(codec.decode_eof(&mut buf).unwrap().unwrap().is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn content_length_eof_before_any_body_is_incomplete() {
+        let (mut codec, mut buf) = payload_after(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n");
+        assert!(buf.is_empty());
+
+        let err = codec.decode_eof(&mut buf).unwrap_err();
+        assert!(matches!(err, PayloadError::Incomplete(None)));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http10_close_completes_the_body() {
+        let (mut codec, mut buf) = payload_after(b"HTTP/1.0 200 OK\r\n\r\nwelcome!");
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"welcome!");
+
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn chunked_eof_before_terminator_is_incomplete() {
+        let (mut codec, mut buf) =
+            payload_after(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello");
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"hello");
+
+        let err = codec.decode_eof(&mut buf).unwrap_err();
+        assert!(matches!(err, PayloadError::Incomplete(None)));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn chunked_terminator_then_eof_is_complete() {
+        let (mut codec, mut buf) =
+            payload_after(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+
+        let done = codec.decode(&mut buf).unwrap().expect("chunked end");
+        assert!(done.is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
     }
 }

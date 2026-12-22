@@ -1,6 +1,6 @@
 use std::{fmt, future::Future, pin::Pin, task::Context};
 
-use actix_rt::time::{Instant, Sleep};
+use tokio::time::{Instant, Sleep};
 use tracing::trace;
 
 #[derive(Debug)]
@@ -23,19 +23,19 @@ impl TimerState {
         matches!(self, Self::Active { .. } | Self::Inactive)
     }
 
-    pub(super) fn set(&mut self, timer: Sleep, line: u32) {
+    pub(super) fn set_and_init(&mut self, cx: &mut Context<'_>, timer: Sleep, line: u32) {
         if matches!(self, Self::Disabled) {
             trace!("setting disabled timer from line {}", line);
         }
 
-        *self = Self::Active {
-            timer: Box::pin(timer),
-        };
-    }
+        let mut timer = Box::pin(timer);
 
-    pub(super) fn set_and_init(&mut self, cx: &mut Context<'_>, timer: Sleep, line: u32) {
-        self.set(timer, line);
-        self.init(cx);
+        // A pending timer registers the waker. An expired timer needs another dispatcher poll.
+        if timer.as_mut().poll(cx).is_ready() {
+            cx.waker().wake_by_ref();
+        }
+
+        *self = Self::Active { timer };
     }
 
     pub(super) fn clear(&mut self, line: u32) {
@@ -48,12 +48,6 @@ impl TimerState {
         }
 
         *self = Self::Inactive;
-    }
-
-    pub(super) fn init(&mut self, cx: &mut Context<'_>) {
-        if let TimerState::Active { timer } = self {
-            let _ = timer.as_mut().poll(cx);
-        }
     }
 }
 
