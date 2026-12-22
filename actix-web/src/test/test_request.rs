@@ -183,8 +183,8 @@ impl TestRequest {
 
     /// Sets a cookie for this request.
     ///
-    /// Cookies appear in insertion order. A cookie with the same name replaces the existing entry
-    /// in place.
+    /// The builder appends cookies after any explicit `Cookie` headers. Cookies set with the cookie
+    /// methods appear in insertion order. Setting the same name again replaces that entry in place.
     #[cfg(feature = "cookies")]
     pub fn cookie(mut self, cookie: Cookie<'_>) -> Self {
         self.set_cookie(RequestCookie::V0_16(cookie.into_owned()));
@@ -193,8 +193,8 @@ impl TestRequest {
 
     /// Sets a cookie for this request using cookie (v0.18).
     ///
-    /// Cookies appear in insertion order. A cookie with the same name replaces the existing entry
-    /// in place.
+    /// The builder appends cookies after any explicit `Cookie` headers. Cookies set with the cookie
+    /// methods appear in insertion order. Setting the same name again replaces that entry in place.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookie_0_18(mut self, cookie: cookie_0_18::Cookie<'_>) -> Self {
         self.set_cookie(RequestCookie::V0_18(cookie.into_owned()));
@@ -311,7 +311,7 @@ impl TestRequest {
 
             if !cookie.is_empty() {
                 req.headers_mut()
-                    .insert(COOKIE, HeaderValue::from_str(&cookie).unwrap());
+                    .append(COOKIE, HeaderValue::from_str(&cookie).unwrap());
             }
         }
 
@@ -414,6 +414,30 @@ mod tests {
 
     use super::*;
     use crate::{http::header, test::init_service, web, App, Error, Responder};
+
+    #[cfg(feature = "cookies")]
+    #[tokio::test(flavor = "local")]
+    async fn request_cookie_preserves_appended_header() {
+        let req = TestRequest::default()
+            .append_header((header::COOKIE, "a=1"))
+            .cookie(Cookie::new("b", "2"))
+            .to_http_request();
+
+        assert_eq!(req.cookie("a").unwrap().value(), "1");
+        assert_eq!(req.cookie("b").unwrap().value(), "2");
+    }
+
+    #[cfg(feature = "cookies-0_18")]
+    #[tokio::test(flavor = "local")]
+    async fn request_cookie_preserves_inserted_header() {
+        let req = TestRequest::default()
+            .insert_header((header::COOKIE, "a=1"))
+            .cookie_0_18(cookie_0_18::Cookie::new("b", "2"))
+            .to_srv_request();
+
+        assert_eq!(req.cookie_0_18("a").unwrap().value(), "1");
+        assert_eq!(req.cookie_0_18("b").unwrap().value(), "2");
+    }
 
     #[cfg(feature = "cookies")]
     #[tokio::test(flavor = "local")]
