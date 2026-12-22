@@ -7,6 +7,7 @@ use serde::{
 
 use crate::{
     path::{Path, PathIter},
+    quoter::bytes_to_string_lossy,
     Quoter, ResourcePath,
 };
 
@@ -15,13 +16,17 @@ thread_local! {
 }
 
 /// Percent-decodes a path value, or returns `None` if it has nothing to decode.
-fn decode_value(value: &str) -> Option<String> {
+fn decode_bytes(value: &str) -> Option<Vec<u8>> {
     // values without '%' are returned unchanged, so skip the thread-local quoter
     if !value.contains('%') {
         return None;
     }
 
-    FULL_QUOTER.with(|q| q.requote_str_lossy(value))
+    FULL_QUOTER.with(|q| q.requote(value.as_bytes()))
+}
+
+fn decode_value(value: &str) -> Option<String> {
+    decode_bytes(value).map(bytes_to_string_lossy)
 }
 
 macro_rules! unsupported_type {
@@ -358,8 +363,8 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match decode_value(self.value) {
-            Some(s) => visitor.visit_byte_buf(s.into()),
+        match decode_bytes(self.value) {
+            Some(bytes) => visitor.visit_byte_buf(bytes),
             None => visitor.visit_borrowed_bytes(self.value.as_bytes()),
         }
     }
@@ -888,16 +893,21 @@ mod tests {
         }
 
         let resource = ResourceDef::new("/{value}");
-        let mut path = Path::new("/bytes");
-        assert!(resource.capture_match_info(&mut path));
 
-        let bytes: Bytes = de::Deserialize::deserialize(PathDeserializer::new(&path)).unwrap();
-        assert_eq!(bytes, Bytes(b"bytes".to_vec()));
+        for (input, expected) in [
+            ("/bytes", b"bytes".as_slice()),
+            ("/%62ytes", b"bytes"),
+            ("/%41%42", b"AB"),
+            ("/%C3%A9", b"\xC3\xA9"),
+            ("/%FF", b"\xFF"),
+            ("/%00%FF%FE", b"\x00\xFF\xFE"),
+        ] {
+            let mut path = Path::new(input);
+            assert!(resource.capture_match_info(&mut path));
 
-        let mut path = Path::new("/%62ytes");
-        assert!(resource.capture_match_info(&mut path));
-        let bytes: Bytes = de::Deserialize::deserialize(PathDeserializer::new(&path)).unwrap();
-        assert_eq!(bytes, Bytes(b"bytes".to_vec()));
+            let bytes = path.load::<Bytes>().unwrap();
+            assert_eq!(bytes.0, expected, "{input}");
+        }
     }
 
     #[test]
