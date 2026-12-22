@@ -34,7 +34,7 @@ const EXT_LEN_U16: u8 = 126;
 const EXT_LEN_U64: u8 = 127;
 
 /// Maximum payload length allowed for control frames (RFC 6455 §5.5).
-const MAX_CONTROL_FRAME_PAYLOAD: usize = 125;
+pub(super) const MAX_CONTROL_FRAME_PAYLOAD: usize = 125;
 
 /// Maximum payload length representable by a 16-bit extended length (RFC 6455 §5.2).
 const U16_PAYLOAD_MAX: usize = u16::MAX as usize;
