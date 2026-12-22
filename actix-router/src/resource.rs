@@ -5,6 +5,7 @@ use std::{
     hash::{BuildHasher, Hash, Hasher},
     mem,
     ops::Deref,
+    slice,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -409,9 +410,8 @@ impl ResourceDef {
 
     /// Returns the pattern string that generated the resource definition.
     ///
-    /// If definition is constructed with multiple patterns, the first pattern is returned. To get
-    /// all patterns, use [`patterns_iter`][Self::pattern_iter]. If resource has 0 patterns,
-    /// returns `None`.
+    /// Returns the first pattern if the resource has multiple patterns, or `None` if it has no patterns.
+    /// Use [`pattern_iter()`](Self::pattern_iter) to get all patterns.
     ///
     /// # Examples
     /// ```
@@ -428,69 +428,28 @@ impl ResourceDef {
         }
     }
 
-    /// Returns iterator of pattern strings that generated the resource definition.
+    /// Returns an exact-size iterator over the patterns that define this resource.
     ///
     /// # Examples
     /// ```
     /// # use actix_router::ResourceDef;
-    /// let mut resource = ResourceDef::new("/root");
+    /// let resource = ResourceDef::new(["/root", "/backup"]);
     /// let mut iter = resource.pattern_iter();
-    /// assert_eq!(iter.next().unwrap(), "/root");
-    /// assert!(iter.next().is_none());
     ///
-    /// let mut resource = ResourceDef::new(["/root", "/backup"]);
-    /// let mut iter = resource.pattern_iter();
-    /// assert_eq!(iter.next().unwrap(), "/root");
-    /// assert_eq!(iter.next().unwrap(), "/backup");
-    /// assert!(iter.next().is_none());
-    pub fn pattern_iter(&self) -> impl Iterator<Item = &str> {
-        struct PatternIter<'a> {
-            patterns: &'a Patterns,
-            list_idx: usize,
-            done: bool,
-        }
+    /// assert_eq!(iter.len(), 2);
+    /// assert_eq!(iter.next(), Some("/root"));
+    /// assert_eq!(iter.len(), 1);
+    /// assert_eq!(iter.next(), Some("/backup"));
+    /// assert_eq!(iter.len(), 0);
+    /// assert_eq!(iter.next(), None);
+    /// ```
+    pub fn pattern_iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        let patterns = match &self.patterns {
+            Patterns::Single(pattern) => slice::from_ref(pattern),
+            Patterns::List(patterns) => patterns.as_slice(),
+        };
 
-        impl<'a> Iterator for PatternIter<'a> {
-            type Item = &'a str;
-
-            fn next(&mut self) -> Option<Self::Item> {
-                match &self.patterns {
-                    Patterns::Single(pattern) => {
-                        if self.done {
-                            return None;
-                        }
-
-                        self.done = true;
-                        Some(pattern.as_str())
-                    }
-                    Patterns::List(patterns) if patterns.is_empty() => None,
-                    Patterns::List(patterns) => match patterns.get(self.list_idx) {
-                        Some(pattern) => {
-                            self.list_idx += 1;
-                            Some(pattern.as_str())
-                        }
-                        None => {
-                            // fast path future call
-                            self.done = true;
-                            None
-                        }
-                    },
-                }
-            }
-
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                match &self.patterns {
-                    Patterns::Single(_) => (1, Some(1)),
-                    Patterns::List(patterns) => (patterns.len(), Some(patterns.len())),
-                }
-            }
-        }
-
-        PatternIter {
-            patterns: &self.patterns,
-            list_idx: 0,
-            done: false,
-        }
+        patterns.iter().map(String::as_str)
     }
 
     /// Joins two resources.
@@ -1243,16 +1202,24 @@ mod tests {
         let resource = ResourceDef::new("/root");
         assert_eq!(resource.pattern(), Some("/root"));
         let mut patterns = resource.pattern_iter();
+        assert_eq!(patterns.len(), 1);
         assert_eq!(patterns.size_hint(), (1, Some(1)));
         assert_eq!(patterns.next(), Some("/root"));
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(patterns.size_hint(), (0, Some(0)));
         assert_eq!(patterns.next(), None);
 
         let resource = ResourceDef::new(["/first", "/second"]);
         assert_eq!(resource.pattern(), Some("/first"));
         let mut patterns = resource.pattern_iter();
+        assert_eq!(patterns.len(), 2);
         assert_eq!(patterns.size_hint(), (2, Some(2)));
         assert_eq!(patterns.next(), Some("/first"));
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns.size_hint(), (1, Some(1)));
         assert_eq!(patterns.next(), Some("/second"));
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(patterns.size_hint(), (0, Some(0)));
         assert_eq!(patterns.next(), None);
         assert_eq!(patterns.next(), None);
     }
@@ -1261,6 +1228,7 @@ mod tests {
     fn empty_pattern_sets_never_match() {
         let empty = ResourceDef::new(Vec::<&str>::new());
         assert_eq!(empty.pattern(), None);
+        assert_eq!(empty.pattern_iter().len(), 0);
         assert_eq!(empty.pattern_iter().next(), None);
         assert!(!empty.is_match("/root"));
         assert_eq!(empty.find_match("/root"), None);
