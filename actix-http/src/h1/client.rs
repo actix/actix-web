@@ -276,7 +276,10 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                 )?;
             }
             Message::Chunk(Some(bytes)) => {
-                self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                // The chunked encoder treats an empty slice as EOF.
+                if !bytes.is_empty() {
+                    self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                }
             }
             Message::Chunk(None) => {
                 self.inner.encoder.encode_eof(dst)?;
@@ -291,6 +294,28 @@ mod tests {
     use bytes::BytesMut;
 
     use super::*;
+    use crate::RequestHead;
+
+    #[tokio::test(flavor = "local")]
+    async fn empty_chunk_does_not_end_chunked_request() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::new();
+        let mut head = RequestHead::default();
+        head.method = Method::POST;
+
+        codec
+            .encode(Message::Item((head.into(), BodySize::Stream)), &mut buf)
+            .unwrap();
+        buf.clear();
+
+        for chunk in [Bytes::from("ab"), Bytes::new(), Bytes::from("cd")] {
+            codec.encode(Message::Chunk(Some(chunk)), &mut buf).unwrap();
+        }
+
+        codec.encode(Message::Chunk(None), &mut buf).unwrap();
+
+        assert_eq!(buf, "2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n");
+    }
 
     fn codec_after_request(method: Method) -> ClientCodec {
         let mut codec = ClientCodec::default();
