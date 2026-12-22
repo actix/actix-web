@@ -23,8 +23,9 @@ use crate::{
 
 /// Middleware for setting default response headers.
 ///
-/// If a header is missing from the response, the middleware adds all default values for that header
-/// in the order they were configured. Existing response headers are left unchanged.
+/// If a header is missing from the response, the middleware adds its default values in the order they
+/// were configured. For `Content-Type`, only the first default applies. Existing response headers are
+/// left unchanged.
 ///
 /// # Examples
 /// ```
@@ -64,12 +65,16 @@ impl DefaultHeaders {
         // standard header terminology `insert` or `append` for this method would make the behavior
         // of this middleware less obvious since it only adds the headers if they are not present
 
-        match header.try_into_pair() {
-            Ok((key, value)) => Rc::get_mut(&mut self.inner)
-                .expect("All default headers must be added before cloning")
-                .headers
-                .append(key, value),
-            Err(err) => panic!("Invalid header: {}", err.into()),
+        let (key, value) = header
+            .try_into_pair()
+            .unwrap_or_else(|err| panic!("Invalid header: {}", err.into()));
+
+        let headers = &mut Rc::get_mut(&mut self.inner)
+            .expect("All default headers must be added before cloning")
+            .headers;
+
+        if key != CONTENT_TYPE || !headers.contains_key(CONTENT_TYPE) {
+            headers.append(key, value);
         }
 
         self
@@ -97,9 +102,7 @@ impl DefaultHeaders {
         ))
     }
 
-    /// Adds a default *Content-Type* header if response does not contain one.
-    ///
-    /// Default is `application/octet-stream`.
+    /// Sets the default `Content-Type` to `application/octet-stream` unless a default is already set.
     pub fn add_content_type(self) -> Self {
         #[allow(clippy::declare_interior_mutable_const)]
         const HV_MIME: HeaderValue = HeaderValue::from_static("application/octet-stream");
@@ -258,19 +261,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn adding_content_type() {
-        let mw = DefaultHeaders::new()
-            .add_content_type()
-            .new_transform(test::ok_service())
-            .await
-            .unwrap();
+    async fn content_type_keeps_first_default() {
+        let html = || DefaultHeaders::new().add((CONTENT_TYPE, "text/html"));
+        let binary = || DefaultHeaders::new().add_content_type();
 
-        let req = TestRequest::default().to_srv_request();
-        let resp = mw.call(req).await.unwrap();
-        assert_eq!(
-            resp.headers().get(CONTENT_TYPE).unwrap(),
-            "application/octet-stream"
-        );
+        for (defaults, expected) in [
+            (binary(), "application/octet-stream"),
+            (html().add_content_type(), "text/html"),
+            (html().add((CONTENT_TYPE, "text/plain")), "text/html"),
+            (binary().add_content_type(), "application/octet-stream"),
+            (
+                binary().add((CONTENT_TYPE, "text/html")),
+                "application/octet-stream",
+            ),
+        ] {
+            let mw = defaults.new_transform(test::ok_service()).await.unwrap();
+            let req = TestRequest::default().to_srv_request();
+            let resp = mw.call(req).await.unwrap();
+
+            assert_eq!(
+                resp.headers().get_all(CONTENT_TYPE).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
     }
 
     #[test]
