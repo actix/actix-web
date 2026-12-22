@@ -235,6 +235,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_resets_reused_request_head() {
+        let mut req = Request::new();
+        req.head_mut().method = Method::POST;
+        *req.uri_mut() = "/admin?x=1".parse().unwrap();
+        req.head_mut().version = Version::HTTP_10;
+        req.head_mut().peer_addr = Some("10.0.0.1:1".parse().unwrap());
+        drop(req);
+
+        let req = Request::new();
+        assert_eq!(
+            (req.method(), req.uri(), req.version(), req.peer_addr()),
+            (&Method::GET, &Uri::default(), Version::HTTP_11, None),
+        );
+    }
+
+    #[test]
     fn test_basics() {
         let msg = Message::new();
         let mut req = Request::from(msg);

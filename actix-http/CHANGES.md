@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
 - Reset reused response heads to HTTP/1.1 so new responses do not inherit the previous response's version or keep-alive default.
 - Disable keep-alive when `ServiceConfigBuilder::keep_alive()` receives `KeepAlive::Timeout(Duration::ZERO)`, matching `ServiceConfig::new()`.
 - Prevent a panic when a writer calls the sender while formatting `h1::Payload` with `Debug`.
