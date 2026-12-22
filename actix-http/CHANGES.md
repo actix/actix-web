@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject unterminated quoted strings when parsing `header::QualityItem` so they cannot hide a quality parameter.
 - Omit `Content-Length` and `Transfer-Encoding` from all HTTP/1 informational (1xx) responses, including `103 Early Hints`.
 - Preserve the explicit connection type when creating a `ResponseBuilder` from a borrowed `ResponseHead`.
 - Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
