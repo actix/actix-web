@@ -38,6 +38,10 @@ impl Default for RequestHead {
 
 impl Head for RequestHead {
     fn clear(&mut self) {
+        self.method = Method::default();
+        self.uri = Uri::default();
+        self.version = Version::HTTP_11;
+        self.peer_addr = None;
         self.flags = Flags::empty();
         self.headers.clear();
     }
