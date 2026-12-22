@@ -75,6 +75,10 @@ impl ResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
+    ///
     /// # Examples
     /// ```
     /// use actix_http::{ResponseBuilder, header};
@@ -101,6 +105,10 @@ impl ResponseBuilder {
     }
 
     /// Append a header, keeping any that were set with an equivalent field name.
+    ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
     ///
     /// # Examples
     /// ```
@@ -161,7 +169,9 @@ impl ResponseBuilder {
         self
     }
 
-    /// Force-close connection, even if it is marked as keep-alive.
+    /// Close the HTTP/1 connection after sending this response, even if keep-alive is enabled.
+    ///
+    /// Setting `Connection: close` in the response headers does not close the connection.
     #[inline]
     pub fn force_close(&mut self) -> &mut Self {
         if let Some(parts) = self.inner() {

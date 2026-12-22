@@ -16,7 +16,7 @@ use futures_util::{future::lazy, StreamExt as _};
 use memchr::memmem;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    time::{sleep, timeout},
+    time::sleep,
 };
 use tokio_test::{assert_pending, assert_ready, assert_ready_err, assert_ready_ok};
 
@@ -532,6 +532,67 @@ async fn pipelining_ok_then_ok() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn empty_response_does_not_close_for_pipelined_request_payload() {
+    lazy(|cx| {
+        let mut buf = TestBuffer::new(
+            "\
+            GET /first HTTP/1.1\r\n\
+            Host: localhost\r\n\r\n\
+            POST /second HTTP/1.1\r\n\
+            Host: localhost\r\n\
+            Content-Length: 4\r\n\r\n\
+            ab",
+        );
+
+        let cfg = ServiceConfig::new(
+            KeepAlive::Os,
+            Duration::from_millis(1),
+            Duration::ZERO,
+            false,
+            None,
+        );
+
+        // the first request is still pending when the second request and part of its body are
+        // decoded, so the unread payload belongs to the queued second request
+        let services = HttpFlow::new(YieldService, ExpectHandler, None);
+
+        let h1 = Dispatcher::<_, _, _, _, UpgradeHandler>::new(
+            buf.clone(),
+            services,
+            cfg,
+            None,
+            OnConnectData::default(),
+        );
+        let mut h1 = pin!(h1);
+
+        for _ in 0..4 {
+            let _ = h1.as_mut().poll(cx);
+        }
+
+        buf.extend_read_buf("cd");
+
+        for _ in 0..8 {
+            let _ = h1.as_mut().poll(cx);
+        }
+
+        let res = buf.take_write_buf().to_vec();
+        let res = String::from_utf8_lossy(&res);
+
+        let first_head = res.split("\r\n\r\n").next().unwrap();
+        assert!(
+            !first_head.contains("connection: close"),
+            "first response must not close the connection:\n{res}"
+        );
+        assert_eq!(
+            res.matches("HTTP/1.1 200 OK").count(),
+            2,
+            "both pipelined requests must get a response:\n{res}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
 async fn early_response_with_payload_lingers_before_closing() {
     lazy(|cx| {
         let buf = TestSeqBuffer::new(http_msg(
@@ -669,8 +730,14 @@ async fn buffered_upload_ignored_by_handler_should_not_shutdown_immediately() {
     .await;
 }
 
-#[tokio::test(flavor = "local")]
-async fn lingering_timeout_uses_graceful_shutdown() {
+/// Creates a dispatcher that responds before the client finishes sending the request body.
+///
+/// The first poll sends the response and enters linger. The next poll starts the disconnect timer
+/// using the cached clock, which lets tests control whether the deadline has already passed.
+fn lingering_dispatcher() -> (
+    TestSeqBuffer,
+    impl Future<Output = Result<(), DispatchError>>,
+) {
     let buf = TestSeqBuffer::new(
         "\
             POST / HTTP/1.1\r\n\
@@ -699,10 +766,26 @@ async fn lingering_timeout_uses_graceful_shutdown() {
         OnConnectData::default(),
     );
 
-    assert!(matches!(
-        timeout(Duration::from_millis(100), h1).await,
-        Ok(Ok(()))
-    ));
+    (buf, h1)
+}
+
+#[tokio::test(flavor = "local", start_paused = true)]
+async fn lingering_timeout_uses_graceful_shutdown() {
+    let (buf, h1) = lingering_dispatcher();
+    let mut task = tokio_test::task::spawn(h1);
+
+    assert_pending!(task.poll());
+    assert!(
+        task.is_woken(),
+        "entering linger should wake the dispatcher"
+    );
+
+    assert_pending!(task.poll());
+    assert!(!task.is_woken(), "the timer should wait for its deadline");
+
+    sleep(Duration::from_millis(10)).await;
+    assert!(task.is_woken(), "the timer should wake the dispatcher");
+    assert_ready_ok!(task.poll());
 
     let mut res = buf.take_write_buf().to_vec();
     stabilize_date_header(&mut res);
@@ -725,6 +808,28 @@ async fn lingering_timeout_uses_graceful_shutdown() {
         String::from_utf8_lossy(res),
         String::from_utf8_lossy(exp)
     );
+}
+
+#[tokio::test(flavor = "local", start_paused = true)]
+async fn lingering_timeout_already_elapsed_when_set() {
+    let (_buf, h1) = lingering_dispatcher();
+    let mut task = tokio_test::task::spawn(h1);
+
+    assert_pending!(task.poll());
+    assert!(
+        task.is_woken(),
+        "entering linger should wake the dispatcher"
+    );
+
+    // The next poll sets the timer from the cached clock. Let its deadline pass first.
+    sleep(Duration::from_millis(10)).await;
+
+    assert_pending!(task.poll());
+    assert!(
+        task.is_woken(),
+        "an expired timer should wake the dispatcher"
+    );
+    assert_ready_ok!(task.poll());
 }
 
 #[tokio::test(flavor = "local")]
@@ -1167,7 +1272,7 @@ async fn handler_drop_payload() {
         );
 
         if let DispatcherStateProj::Normal { inner } = h1.as_mut().project().inner.project() {
-            assert!(inner.state.is_none());
+            assert!(inner.state.has_no_active_request());
         }
     })
     .await;
@@ -1428,7 +1533,7 @@ async fn allow_half_closed() {
     else {
         panic!("End dispatcher state should be Normal");
     };
-    assert!(inner.state.is_none());
+    assert!(inner.state.has_no_active_request());
 }
 
 #[tokio::test(flavor = "local")]

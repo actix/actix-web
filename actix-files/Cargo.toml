@@ -31,7 +31,8 @@ mime = "0.3.9"
 mime_guess = "2.0.1"
 percent-encoding = "2.1"
 pin-project-lite = "0.2.7"
-v_htmlescape = "0.17"
+v_htmlescape = "1.1"
+v_html5escape = "1.1"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
@@ -40,6 +41,7 @@ winapi-util = "0.1"
 actix-test = "0.1"
 actix-web = "4"
 filetime = "0.2"
+static_assertions = "1"
 tempfile = "3.2"
 tokio = { version = "1.51", features = ["macros", "rt"] }
 tracing = "0.1.30"

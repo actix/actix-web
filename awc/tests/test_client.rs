@@ -235,10 +235,12 @@ async fn response_timeout() {
 #[tokio::test(flavor = "local")]
 async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
     use futures_util::StreamExt as _;
+    use tokio_util::future::FutureExt as _;
 
     let srv = actix_test::start(|| {
         App::new().default_service(web::to(|| async {
             let first = stream::iter([Ok::<_, Error>(Bytes::from_static(b"a"))]);
+
             HttpResponse::Ok().streaming(first.chain(stream::pending()))
         }))
     });
@@ -248,9 +250,12 @@ async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
         .finish();
 
     let mut res = client.get(srv.url("/")).send().await.unwrap();
+
     assert_eq!(res.next().await.unwrap().unwrap(), "a");
 
-    let chunk = actix_rt::time::timeout(Duration::from_secs(2), res.next())
+    let chunk = res
+        .next()
+        .timeout(Duration::from_secs(2))
         .await
         .expect("the body idle timeout should wake the reader");
 
@@ -258,6 +263,7 @@ async fn client_body_idle_timeout_returns_one_error_then_ends_the_stream() {
         chunk,
         Some(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
     ));
+
     assert!(res.next().await.is_none());
 }
 
@@ -694,6 +700,53 @@ async fn client_streaming_explicit() {
     assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
 }
 
+// https://github.com/actix/actix-web/issues/2109
+#[tokio::test(flavor = "local")]
+async fn send_stream_returns_early_response() {
+    use actix_rt::net::TcpListener;
+    use futures_util::StreamExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let srv = actix_rt::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+
+        // Read the first chunk, including its trailing CRLF, before closing the connection.
+        let mut request = Vec::new();
+
+        while !request.ends_with(b"\0\r\n") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+
+        socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+    });
+
+    // Make the first chunk large enough to flush, then wait for the server to close.
+    let chunk = || Ok::<_, Infallible>(Bytes::from_static(&[0; 16 * 1024]));
+    let first = stream::iter([chunk()]);
+
+    let rest = stream::once(async move {
+        srv.await.unwrap();
+
+        stream::iter((0..128).map(move |_| chunk()))
+    });
+
+    let res = awc::Client::default()
+        .post(format!("http://{addr}/"))
+        .send_stream(first.chain(rest.flatten()))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test(flavor = "local")]
 async fn body_streaming_implicit() {
     let srv = actix_test::start(|| {
@@ -800,9 +853,9 @@ async fn client_unread_response() {
     let mut res = req.send().await.unwrap();
     assert!(res.status().is_success());
 
-    // awc does not read all bytes unless content-length is specified
+    // with no content-length or chunked encoding, the body runs until the server closes
     let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(b""));
+    assert_eq!(bytes, Bytes::from_static(b"welcome!"));
 }
 
 #[tokio::test(flavor = "local")]

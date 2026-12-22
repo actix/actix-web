@@ -492,24 +492,7 @@ impl HttpMessage for ServiceRequest {
 
 impl fmt::Debug for ServiceRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "\nServiceRequest {:?} {}:{}",
-            self.head().version,
-            self.head().method,
-            self.path()
-        )?;
-        if !self.query_string().is_empty() {
-            writeln!(f, "  query: ?{:?}", self.query_string())?;
-        }
-        if !self.match_info().is_empty() {
-            writeln!(f, "  params: {:?}", self.match_info())?;
-        }
-        writeln!(f, "  headers:")?;
-        for (key, val) in self.headers().iter() {
-            writeln!(f, "    {:?}: {:?}", key, val)?;
-        }
-        Ok(())
+        self.req.fmt_debug(f, "ServiceRequest")
     }
 }
 
@@ -880,6 +863,24 @@ mod tests {
         let req = TestRequest::with_uri("/test").to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
+    }
+
+    #[test]
+    fn service_request_debug_redacts_sensitive_headers() {
+        let req = TestRequest::get()
+            .insert_header((http::header::AUTHORIZATION, "Bearer test-auth"))
+            .insert_header((http::header::PROXY_AUTHORIZATION, "Basic test-proxy"))
+            .insert_header((http::header::COOKIE, "session=test-cookie"))
+            .insert_header((http::header::ACCEPT, "text/plain"))
+            .to_srv_request();
+
+        let debug = format!("{req:?}");
+
+        assert!(!debug.contains("test-auth"));
+        assert!(!debug.contains("test-proxy"));
+        assert!(!debug.contains("test-cookie"));
+        assert_eq!(debug.matches("*redacted*").count(), 3);
+        assert!(debug.contains("text/plain"));
     }
 
     #[test]

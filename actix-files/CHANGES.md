@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Stop `ChunkedReadFile` from panicking when polled again after a read error.
+- Apply `Files::path_filter()` to default directory listings. [#3207]
+- Apply `Files::path_filter()` to index files before serving them for directory requests.
+- Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.
+
+[#3207]: https://github.com/actix/actix-web/issues/3207
+
 ## 0.7.10
 
 - Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)

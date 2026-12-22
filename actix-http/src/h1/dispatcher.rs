@@ -59,7 +59,7 @@ bitflags! {
         /// Set if in shutdown procedure.
         const SHUTDOWN         = 0b0000_1000;
 
-        /// Set if read-half is disconnected.
+        /// Stop reading from the socket. At EOF, buffered requests can still be decoded.
         const READ_DISCONNECT  = 0b0001_0000;
 
         /// Set if write-half is disconnected.
@@ -189,7 +189,7 @@ pin_project! {
         // Encoded response heads and buffered body chunks, in wire order.
         //
         // Includes small fixed-length chunks and chunks from chunked or close-delimited bodies.
-        // Encoding a chunk can grow this buffer beyond `h1_write_buffer_size`.
+        // Encoding one head or chunk can grow this buffer beyond `h1_write_buffer_size`.
         // These bytes are written before any pending bytes in `write_body`.
         write_buf: BytesMut,
 
@@ -252,7 +252,9 @@ pin_project! {
         X: Service<Request, Response = Request>,
         B: MessageBody,
     {
-        None,
+        /// No service call or response body is in progress. The dispatcher can still have
+        /// requests in the queue, undecoded input, or response bytes waiting to be written.
+        NoActiveRequest,
         ExpectCall { #[pin] fut: X::Future },
         ServiceCall { #[pin] fut: S::Future },
         SendPayload { #[pin] body: B },
@@ -266,8 +268,8 @@ where
     X: Service<Request, Response = Request>,
     B: MessageBody,
 {
-    pub(super) fn is_none(&self) -> bool {
-        matches!(self, State::None)
+    pub(super) fn has_no_active_request(&self) -> bool {
+        matches!(self, State::NoActiveRequest)
     }
 }
 
@@ -279,7 +281,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::None => write!(f, "State::None"),
+            Self::NoActiveRequest => write!(f, "State::NoActiveRequest"),
             Self::ExpectCall { .. } => f.debug_struct("State::ExpectCall").finish_non_exhaustive(),
             Self::ServiceCall { .. } => {
                 f.debug_struct("State::ServiceCall").finish_non_exhaustive()
@@ -335,7 +337,7 @@ where
                     config: config.clone(),
                     error: None,
 
-                    state: State::None,
+                    state: State::NoActiveRequest,
                     payload: None,
                     payload_drainable: false,
                     messages: VecDeque::new(),
@@ -377,8 +379,12 @@ where
     U: Service<(Request, Framed<T, Codec>), Response = ()>,
     U::Error: fmt::Display,
 {
-    fn can_read(&self, cx: &mut Context<'_>) -> bool {
-        if self.flags.contains(Flags::READ_DISCONNECT) {
+    fn pipeline_needs_flush(&self) -> bool {
+        self.state.has_no_active_request() && self.write_buf.len() >= self.h1_write_buffer_size
+    }
+
+    fn can_decode(&self, cx: &mut Context<'_>) -> bool {
+        if self.error.is_some() {
             false
         } else if let Some(ref info) = self.payload {
             matches!(
@@ -588,6 +594,8 @@ where
             (
                 this.flags.contains(Flags::DRAINING),
                 !is_upgrade
+                    // with a pipelined request queued, `payload` is not this response's payload
+                    && this.messages.is_empty()
                     && should_close_for_unread_payload(
                         this.payload.as_ref(),
                         *this.payload_drainable,
@@ -615,7 +623,7 @@ where
                     this.flags.insert(Flags::FINISHED);
                 }
 
-                this.state.set(State::None);
+                this.state.set(State::NoActiveRequest);
             }
             _ => self
                 .as_mut()
@@ -639,6 +647,8 @@ where
             (
                 this.flags.contains(Flags::DRAINING),
                 !is_upgrade
+                    // with a pipelined request queued, `payload` is not this response's payload
+                    && this.messages.is_empty()
                     && should_close_for_unread_payload(
                         this.payload.as_ref(),
                         *this.payload_drainable,
@@ -666,7 +676,7 @@ where
                     this.flags.insert(Flags::FINISHED);
                 }
 
-                this.state.set(State::None);
+                this.state.set(State::NoActiveRequest);
             }
             _ => self
                 .as_mut()
@@ -695,7 +705,7 @@ where
         'res: loop {
             let mut this = self.as_mut().project();
             match this.state.as_mut().project() {
-                StateProj::None if this.flags.contains(Flags::DRAINING) => {
+                StateProj::NoActiveRequest if this.flags.contains(Flags::DRAINING) => {
                     this.messages.clear();
                     this.flags.remove(Flags::KEEP_ALIVE);
 
@@ -706,8 +716,18 @@ where
                     return Ok(PollResponse::DoNothing);
                 }
 
-                // no future is in InnerDispatcher state; pop next message
-                StateProj::None => match this.messages.pop_front() {
+                // For a response without a body, encoding the status line and headers returns
+                // us to State::NoActiveRequest. This skips the watermark check in the payload loop.
+                // Check here before taking another request from the queue so that a series of
+                // empty responses cannot keep growing the write buffer while writes are blocked.
+                StateProj::NoActiveRequest
+                    if this.write_buf.len() >= *this.h1_write_buffer_size =>
+                {
+                    return Ok(PollResponse::DrainWriteBuf);
+                }
+
+                // The dispatcher can now start the next queued request.
+                StateProj::NoActiveRequest => match this.messages.pop_front() {
                     // handle request message
                     Some(DispatcherMessage::Item(req)) => {
                         // Handle `EXPECT: 100-Continue` header
@@ -724,9 +744,8 @@ where
 
                     // handle error message
                     Some(DispatcherMessage::Error(res)) => {
-                        // send_response would update InnerDispatcher state to SendPayload or None
-                        // (If response body is empty)
-                        // continue loop to poll it
+                        // This error response has an empty body. The next iteration checks
+                        // the watermark before taking another message from the queue.
                         self.as_mut().send_error_response(res, BoxBody::new(()))?;
                     }
 
@@ -809,9 +828,7 @@ where
                                 );
                                 let not_pipelined = this.messages.is_empty();
 
-                                // payload stream finished.
-                                // set state to None and handle next message
-                                this.state.set(State::None);
+                                this.state.set(State::NoActiveRequest);
 
                                 if not_pipelined && close_for_unread_payload {
                                     if this.config.client_disconnect_deadline().is_some() {
@@ -862,8 +879,8 @@ where
     ///
     /// # Return values
     ///
-    /// - `Ok(None)`: The error payload stream finished and state is reset to `State::None`; the
-    ///   caller must continue the response loop to process the next message.
+    /// - `Ok(None)`: The error payload stream finished. The caller must continue the response loop
+    ///   in `State::NoActiveRequest` to check the watermark and process queued messages.
     /// - `Ok(Some(PollResponse::DoNothing))`: The error payload stream returned `Poll::Pending`.
     /// - `Ok(Some(PollResponse::DrainWriteBuf))`: The write buffer reached its limit or a direct
     ///   body chunk is queued, so the caller must drain buffered output to the I/O stream.
@@ -912,9 +929,7 @@ where
                     );
                     let not_pipelined = this.messages.is_empty();
 
-                    // payload stream finished.
-                    // set state to None and handle next message
-                    this.state.set(State::None);
+                    this.state.set(State::NoActiveRequest);
 
                     if not_pipelined && close_for_unread_payload {
                         if this.config.client_disconnect_deadline().is_some() {
@@ -950,9 +965,9 @@ where
     ///
     /// # Return values
     ///
-    /// - `Ok(None)`: The expect service completed and transitioned state (to `State::ServiceCall`
-    ///   after writing `100 Continue`, or to `State::SendErrorPayload` / `State::None` on error);
-    ///   the caller must continue the response loop to poll the new state.
+    /// - `Ok(None)`: The expect service completed. On success, the dispatcher writes `100 Continue`
+    ///   and enters `State::ServiceCall`. On error, it enters `State::SendErrorPayload` if there is
+    ///   a body or `State::NoActiveRequest` otherwise. The caller must poll the new state.
     /// - `Ok(Some(PollResponse::DoNothing))`: The expect service returned `Poll::Pending`.
     /// - `Err(err)`: Encoding the error response head failed.
     #[cold]
@@ -1076,19 +1091,19 @@ where
         }
     }
 
-    /// Process one incoming request.
+    /// Process buffered requests until the write buffer fills or more input is needed.
     ///
     /// Returns true if any meaningful work was done.
     fn poll_request(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Result<bool, DispatchError> {
-        if self.flags.contains(Flags::DRAINING) && self.state.is_none() {
+        if self.flags.contains(Flags::DRAINING) && self.state.has_no_active_request() {
             return Ok(false);
         }
 
         let pipeline_queue_full = self.messages.len() >= MAX_PIPELINED_MESSAGES;
-        let can_not_read = !self.can_read(cx);
+        let can_decode = self.can_decode(cx);
 
         // limit amount of non-processed requests
-        if pipeline_queue_full || can_not_read {
+        if pipeline_queue_full || !can_decode {
             return Ok(false);
         }
 
@@ -1138,9 +1153,21 @@ where
                                 }
                             }
 
-                            // handle request early when no future in InnerDispatcher state.
-                            if this.state.is_none() {
+                            // If no request is active and the queue is empty, we can handle
+                            // this request immediately without adding it to the queue.
+                            //
+                            // A blocked write can leave earlier requests in the queue after
+                            // the active request finishes. We must handle those requests first.
+                            if this.state.has_no_active_request() && this.messages.is_empty() {
                                 self.as_mut().handle_request(req, cx)?;
+
+                                // The service can return an empty response on its first poll.
+                                // If encoding it reached the watermark, stop decoding so that
+                                // poll_response can request a flush before we add more output.
+                                if self.pipeline_needs_flush() {
+                                    break;
+                                }
+
                                 this = self.as_mut().project();
                             } else {
                                 this.messages.push_back(DispatcherMessage::Item(req));
@@ -1290,8 +1317,8 @@ where
                 "keep-alive flag should be set when timer is active",
             );
             debug_assert!(
-                this.state.is_none(),
-                "dispatcher should not be in keep-alive phase if state is not none: {:?}",
+                this.state.has_no_active_request(),
+                "keep-alive timer is active while processing a request: {:?}",
                 this.state,
             );
 
@@ -1380,11 +1407,11 @@ where
         Ok(())
     }
 
-    /// Returns true when I/O stream can be disconnected after write to it.
+    /// Reads available bytes into the read buffer. Returns `true` on EOF. A connection reset also
+    /// returns `true` if this call read any bytes before the reset.
     ///
-    /// It covers these conditions:
-    /// - `std::io::ErrorKind::ConnectionReset` after partial read;
-    /// - all data read done.
+    /// At EOF, the read buffer can still contain several pipelined requests. The caller stops
+    /// reading from the socket and lets `poll_request` continue decoding the buffered bytes.
     #[inline(always)] // TODO: bench this inline
     fn read_available(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Result<bool, DispatchError> {
         let this = self.project();
@@ -1554,8 +1581,26 @@ where
                             .map_err(DispatchError::from)
                     }
                 } else {
-                    // read from I/O stream and fill read buffer
-                    let should_disconnect = inner.as_mut().read_available(cx)?;
+                    // A previous poll may have blocked while flushing response headers. If the
+                    // buffer is still at or above the watermark, retry the write before reading
+                    // or decoding more requests. Otherwise each poll could add another response.
+                    if inner.pipeline_needs_flush() {
+                        ready!(inner.as_mut().poll_flush(cx))?;
+                    }
+
+                    if inner.state.has_no_active_request()
+                        && inner.messages.len() >= MAX_PIPELINED_MESSAGES
+                    {
+                        // Let poll_response make room in the queue first. Since we skip the
+                        // socket read, arrange another poll ourselves to retry it.
+                        cx.waker().wake_by_ref();
+                    } else if inner.as_mut().read_available(cx)? {
+                        inner
+                            .as_mut()
+                            .project()
+                            .flags
+                            .insert(Flags::READ_DISCONNECT);
+                    }
 
                     // after reading something from stream, clear keep-alive timer
                     if !inner.read_buf.is_empty() && inner.flags.contains(Flags::KEEP_ALIVE) {
@@ -1578,19 +1623,21 @@ where
 
                     inner.as_mut().poll_request(cx)?;
 
-                    if should_disconnect {
-                        // I/O stream should to be closed
-                        let inner = inner.as_mut().project();
-                        inner.flags.insert(Flags::READ_DISCONNECT);
-                        if let Some(mut payload) = inner.payload.take() {
-                            payload.set_error(PayloadError::Incomplete(None));
-                            payload.feed_eof();
+                    let drain_pending = loop {
+                        // At EOF, the rest of the request body may already be in the read buffer.
+                        // If decoding paused at the write watermark, let it resume after the flush
+                        // before deciding that the body is incomplete.
+                        if inner.flags.contains(Flags::READ_DISCONNECT)
+                            && !inner.pipeline_needs_flush()
+                        {
+                            if let Some(mut payload) = inner.as_mut().project().payload.take() {
+                                payload.set_error(PayloadError::Incomplete(None));
+                                payload.feed_eof();
+                            }
                         }
-                    };
 
-                    loop {
-                        // poll response to populate write buffer
-                        // drain indicates whether write buffer should be emptied before next run
+                        // DrainWriteBuf means we paused work to make room for more output.
+                        // DoNothing can also leave bytes to flush, but needs no immediate retry.
                         let drain = match inner.as_mut().poll_response(cx)? {
                             PollResponse::DrainWriteBuf => true,
 
@@ -1624,22 +1671,27 @@ where
                             }
                         };
 
-                        // we didn't get WouldBlock from write operation, so data get written to
-                        // kernel completely (macOS) and we have to write again otherwise response
-                        // can get stuck
-                        //
-                        // TODO: want to find a reference for this behavior
-                        // see introduced commit: 3872d3ba
                         let flush_was_ready = inner.as_mut().poll_flush(cx)?.is_ready();
 
-                        // this assert seems to always be true but not willing to commit to it until
-                        // we understand what Nikolay meant when writing the above comment
-                        // debug_assert!(flush_was_ready);
-
+                        // A successful flush does not guarantee another poll. If poll_response
+                        // requested a drain, resume work in this poll or the pipeline can stall.
                         if !flush_was_ready || !drain {
-                            break;
+                            break drain;
                         }
-                    }
+
+                        // One socket read can contain several requests. If an empty response
+                        // fills the write buffer to its watermark, poll_request stops before
+                        // decoding the next request. Finish any active or queued responses
+                        // first, then resume decoding here. The client may be waiting for our
+                        // responses or may have closed its write half, so we cannot rely on
+                        // more input to wake the dispatcher.
+                        if inner.state.has_no_active_request()
+                            && inner.messages.is_empty()
+                            && !inner.read_buf.is_empty()
+                        {
+                            inner.as_mut().poll_request(cx)?;
+                        }
+                    };
 
                     // client is gone
                     if inner.flags.contains(Flags::WRITE_DISCONNECT) {
@@ -1648,25 +1700,33 @@ where
                     }
 
                     let inner_p = inner.as_mut().project();
-                    let state_is_none = inner_p.state.is_none();
 
-                    // If the read-half is closed, we start the shutdown procedure if either is
-                    // true:
+                    // A blocked drain can leave entire requests in the read buffer with no
+                    // active service call or queued message. Use the drain result here because
+                    // a partial write can reduce the buffer below the watermark before blocking.
                     //
-                    // - state is [`State::None`], which means that we're done with request
-                    //   processing, so if the client closed its writer-side it means that it won't
-                    //   send more requests.
-                    // - The user requested to not allow half-closures
+                    // Do not require an empty read buffer. The decoder leaves a partial request
+                    // head in the buffer until more bytes arrive. At EOF, no more bytes can
+                    // arrive, so waiting for the buffer to empty would stall shutdown.
+                    //
+                    // RFC 9112 §8 makes an error response optional for an incomplete request.
+                    // We finish responding to the complete requests and close without sending
+                    // a 400 for the partial head.
+                    let idle = !drain_pending
+                        && inner_p.state.has_no_active_request()
+                        && inner_p.messages.is_empty();
+
+                    // Shutdown only flushes output we have already produced. If half-closures
+                    // are allowed, wait until all requests are processed before starting it.
                     if inner_p.flags.contains(Flags::READ_DISCONNECT)
-                        && (!inner_p.config.h1_allow_half_closed() || state_is_none)
+                        && (!inner_p.config.h1_allow_half_closed() || idle)
                     {
                         trace!("read half closed; start shutdown");
                         inner_p.flags.insert(Flags::SHUTDOWN);
                     }
 
                     // keep-alive and stream errors
-                    if state_is_none && inner_p.write_buf.is_empty() && inner_p.write_body.is_none()
-                    {
+                    if idle && inner_p.write_buf.is_empty() && inner_p.write_body.is_none() {
                         if let Some(err) = inner_p.error.take() {
                             error!("stream error: {}", &err);
                             return Poll::Ready(Err(err));

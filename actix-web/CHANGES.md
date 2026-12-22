@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+- Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
+- Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
 - Mark `dev::AppConfig` and its getters as `#[must_use]`.
+- Add `ContentDisposition::inline()`.
+- Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
+- `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
 
 ## 4.24.2
 

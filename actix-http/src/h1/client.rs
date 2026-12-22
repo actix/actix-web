@@ -19,6 +19,7 @@ bitflags! {
     #[derive(Debug, Clone, Copy)]
     struct Flags: u8 {
         const HEAD               = 0b0000_0001;
+        const CONNECT            = 0b0000_0010;
         const KEEP_ALIVE_ENABLED = 0b0000_1000;
         const STREAM             = 0b0001_0000;
     }
@@ -144,10 +145,21 @@ impl Decoder for ClientCodec {
                 };
             }
 
-            if !self.inner.flags.contains(Flags::HEAD) {
+            if self.inner.flags.contains(Flags::CONNECT) && req.status.is_success() {
+                // RFC 9112 §6.3: the tunnel starts right after the headers. Its bytes are
+                // not a body, and the connection cannot go back to the pool.
+                self.inner.payload = None;
+                self.inner.conn_type = ConnectionType::Close;
+            } else if !self.inner.flags.contains(Flags::HEAD) {
                 match payload {
                     PayloadType::None => self.inner.payload = None,
-                    PayloadType::Payload(pl) => self.inner.payload = Some(pl),
+                    PayloadType::Payload(pl) => {
+                        // a body that ends at connection close leaves nothing to reuse
+                        if pl.is_close_delimited() {
+                            self.inner.conn_type = ConnectionType::Close;
+                        }
+                        self.inner.payload = Some(pl);
+                    }
                     PayloadType::Stream(pl) => {
                         self.inner.payload = Some(pl);
                         self.inner.flags.insert(Flags::STREAM);
@@ -235,6 +247,9 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                 inner
                     .flags
                     .set(Flags::HEAD, head.as_ref().method == Method::HEAD);
+                inner
+                    .flags
+                    .set(Flags::CONNECT, head.as_ref().method == Method::CONNECT);
 
                 // connection status
                 inner.conn_type = match head.as_ref().connection_type() {
@@ -277,6 +292,22 @@ mod tests {
 
     use super::*;
 
+    fn codec_after_request(method: Method) -> ClientCodec {
+        let mut codec = ClientCodec::default();
+        let mut head = crate::RequestHead::default();
+        head.method = method;
+
+        codec
+            .encode(
+                Message::Item((RequestHeadType::Owned(head), BodySize::None)),
+                &mut BytesMut::new(),
+            )
+            .unwrap();
+        assert!(codec.keep_alive());
+
+        codec
+    }
+
     fn payload_after(response: &[u8]) -> (ClientPayloadCodec, BytesMut) {
         let mut codec = ClientCodec::default();
         let mut buf = BytesMut::from(response);
@@ -308,11 +339,88 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn response_head_eof_after_blank_line_is_complete() {
         let mut codec = ClientCodec::default();
-        let mut buf = BytesMut::from("HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\n\r\n");
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: /new\r\nContent-Length: 0\r\n\r\n",
+        );
 
         let head = codec.decode_eof(&mut buf).unwrap().unwrap();
         assert_eq!(head.status, http::StatusCode::MOVED_PERMANENTLY);
         assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http11_response_without_length_reads_until_close() {
+        let mut codec = codec_after_request(Method::GET);
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Payload);
+
+        let mut codec = codec.into_payload_codec();
+        assert!(!codec.keep_alive());
+
+        for part in [b"hel".as_slice(), b"lo"] {
+            assert!(codec.decode(&mut buf).unwrap().is_none());
+            buf.extend_from_slice(part);
+
+            let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+            assert_eq!(&chunk[..], part);
+        }
+
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+        assert!(codec.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn http10_response_closes_unless_keep_alive_is_explicit() {
+        for (connection, keep_alive) in [("", false), ("Connection: keep-alive\r\n", true)] {
+            let mut codec = codec_after_request(Method::GET);
+            let mut buf = BytesMut::from(
+                format!("HTTP/1.0 200 OK\r\n{connection}Content-Length: 0\r\n\r\n").as_str(),
+            );
+
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), MessageType::None);
+            assert_eq!(codec.keep_alive(), keep_alive, "{connection:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn connect_success_starts_tunnel_after_headers() {
+        let mut codec = codec_after_request(Method::CONNECT);
+        let mut buf = BytesMut::from("HTTP/1.1 200 Connection Established\r\n\r\ntunnel");
+
+        let head = codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(head.status, http::StatusCode::OK);
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert!(!codec.keep_alive());
+        assert_eq!(&buf[..], b"tunnel");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn connect_failure_keeps_body_framing() {
+        let mut codec = codec_after_request(Method::CONNECT);
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 4\r\n\r\ndeny",
+        );
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Payload);
+        assert!(codec.keep_alive());
+
+        let mut codec = codec.into_payload_codec();
+        let chunk = codec.decode(&mut buf).unwrap().unwrap().unwrap();
+        assert_eq!(&chunk[..], b"deny");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn head_response_without_length_keeps_connection() {
+        let mut codec = codec_after_request(Method::HEAD);
+        let mut buf = BytesMut::from("HTTP/1.1 200 OK\r\n\r\n");
+
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert!(codec.keep_alive());
     }
 
     #[tokio::test(flavor = "local")]

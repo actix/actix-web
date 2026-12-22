@@ -7,7 +7,8 @@ use std::{
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use v_htmlescape::escape_fmt;
+
+use crate::PathFilter;
 
 /// A directory; responds with the generated directory listing.
 #[derive(Debug)]
@@ -43,7 +44,7 @@ impl Directory {
 }
 
 pub(crate) type DirectoryRenderer =
-    dyn Fn(&Directory, &HttpRequest) -> Result<ServiceResponse, io::Error>;
+    dyn Fn(&Directory, &HttpRequest, Option<&PathFilter>) -> Result<ServiceResponse, io::Error>;
 
 // Leave only RFC 3986 unreserved characters unencoded within each path segment.
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -53,9 +54,17 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// Returns a percent encoded file URL path escaped for an HTML attribute.
+///
+/// ```plain
+/// " => &quot;
+/// & => &amp;
+/// ' => &#x27;
+/// < => &lt;
+/// > => &gt;
+/// ```
 macro_rules! encode_file_url {
     ($path:ident) => {
-        escape_fmt(
+        v_html5escape::escape_fmt(
             &$path
                 .split('/')
                 .map(|segment| utf8_percent_encode(segment, PATH_SEGMENT).to_string())
@@ -63,8 +72,6 @@ macro_rules! encode_file_url {
                 .join("/"),
         )
         .to_string()
-        // Slashes are safe in a quoted attribute. Keep path separators literal.
-        .replace("&#x2f;", "/")
     };
 }
 
@@ -80,13 +87,14 @@ macro_rules! encode_file_url {
 /// ```
 macro_rules! encode_file_name {
     ($entry:ident) => {
-        escape_fmt(&$entry.file_name().to_string_lossy())
+        v_htmlescape::escape_fmt(&$entry.file_name().to_string_lossy())
     };
 }
 
 pub(crate) fn directory_listing(
     dir: &Directory,
     req: &HttpRequest,
+    path_filter: Option<&PathFilter>,
 ) -> Result<ServiceResponse, io::Error> {
     let index_of = format!("Index of {}", req.path());
     let mut body = String::new();
@@ -95,7 +103,19 @@ pub(crate) fn directory_listing(
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
             let entry = entry.unwrap();
-            let p = match entry.path().strip_prefix(&dir.path) {
+            let entry_path = entry.path();
+
+            if let Some(filter) = path_filter {
+                let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
+                    continue;
+                };
+
+                if !filter(relative_path, req.head()) {
+                    continue;
+                }
+            }
+
+            let p = match entry_path.strip_prefix(&dir.path) {
                 Ok(p) if cfg!(windows) => base.join(p).to_string_lossy().replace('\\', "/"),
                 Ok(p) => base.join(p).to_string_lossy().into_owned(),
                 Err(_) => continue,
