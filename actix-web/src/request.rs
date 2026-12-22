@@ -736,9 +736,15 @@ impl FromRequest for HttpRequest {
 
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_debug(f, "HttpRequest")
+    }
+}
+
+impl HttpRequest {
+    pub(crate) fn fmt_debug(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         writeln!(
             f,
-            "\nHttpRequest {:?} {}:{}",
+            "\n{name} {:?} {}:{}",
             self.inner.head.version,
             self.inner.head.method,
             self.path()
