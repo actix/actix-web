@@ -4,6 +4,7 @@
 
 - Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Check all guards, including the HTTP method, when a `Route` is used as a default service.
+- Parse the `bytes` unit in `Range` headers case-insensitively.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
