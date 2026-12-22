@@ -18,6 +18,8 @@ use crate::{
 
 /// A request handler with [guards](guard).
 ///
+/// All guards must match before the handler runs, even when the route is used as a default service.
+///
 /// Route uses a builder-like pattern for configuration. If handler is not set, a `404 Not Found`
 /// handler is used.
 pub struct Route {
@@ -137,6 +139,17 @@ impl RouteService {
         }
         true
     }
+
+    pub(crate) fn call_matched(
+        &self,
+        mut req: ServiceRequest,
+    ) -> <Self as Service<ServiceRequest>>::Future {
+        if let Some(data) = &self.app_data {
+            req.add_data_container(Rc::clone(data));
+        }
+
+        self.service.call(req)
+    }
 }
 
 impl Service<ServiceRequest> for RouteService {
@@ -147,11 +160,12 @@ impl Service<ServiceRequest> for RouteService {
     actix_service::forward_ready!(service);
 
     fn call(&self, mut req: ServiceRequest) -> Self::Future {
-        if let Some(data) = &self.app_data {
-            req.add_data_container(Rc::clone(data));
+        // A route used as a default service has not yet had its guards checked.
+        if self.check(&mut req) {
+            self.call_matched(req)
+        } else {
+            Box::pin(crate::app_service::default_handler(req))
         }
-
-        self.service.call(req)
     }
 }
 
