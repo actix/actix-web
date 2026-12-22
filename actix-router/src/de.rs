@@ -280,7 +280,7 @@ struct Key<'de> {
     key: &'de str,
 }
 
-impl<'de> Deserializer<'de> for Key<'de> {
+impl<'de> Deserializer<'de> for Key<'_> {
     type Error = de::value::Error;
 
     fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -524,7 +524,10 @@ impl<'de> de::EnumAccess<'de> for ValueEnum<'de> {
     where
         V: de::DeserializeSeed<'de>,
     {
-        Ok((seed.deserialize(Key { key: self.value })?, UnitVariant))
+        let decoded = decode_value(self.value);
+        let key = decoded.as_deref().unwrap_or(self.value);
+
+        Ok((seed.deserialize(Key { key })?, UnitVariant))
     }
 }
 
@@ -794,6 +797,38 @@ mod tests {
         let i: Result<Test3, de::value::Error> =
             de::Deserialize::deserialize(PathDeserializer::new(&path));
         assert!(i.unwrap_err().to_string().contains("unknown variant"));
+    }
+
+    #[test]
+    fn captured_enum_variants_are_percent_decoded() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        enum Language {
+            #[serde(rename = "c++")]
+            Cpp,
+            #[serde(rename = "a b")]
+            Ab,
+        }
+
+        #[derive(Deserialize)]
+        struct Params {
+            val: Language,
+        }
+
+        let resource = ResourceDef::new("/{val}");
+
+        for (raw, decoded, expected) in [
+            ("/c++", "c++", Language::Cpp),
+            ("/c%2B%2B", "c++", Language::Cpp),
+            ("/a%20b", "a b", Language::Ab),
+        ] {
+            let mut path = Path::new(raw);
+            assert!(resource.capture_match_info(&mut path));
+
+            assert_eq!(path.load::<(String,)>().unwrap().0, decoded);
+            assert_eq!(path.load::<(Language,)>().unwrap().0, expected);
+            assert_eq!(path.load::<Params>().unwrap().val, expected);
+            assert_eq!(path.load::<Language>().unwrap(), expected);
+        }
     }
 
     #[test]
