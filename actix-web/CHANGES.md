@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve lone `%` signs and unknown format specifiers as literal text in `middleware::Logger` access logs.
 - Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
 - Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
 - Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.
