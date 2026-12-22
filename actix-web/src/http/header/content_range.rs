@@ -55,6 +55,18 @@ crate::http::header::common_header! {
             [b"bytes 499-0/500"],
             None::<ContentRange>);
 
+        crate::http::header::common_header_test!(test_end_past_length,
+            [b"bytes 0-600/500"],
+            None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_end_equal_to_length,
+            [b"bytes 500-500/500"],
+            None::<ContentRange>);
+
+        crate::http::header::common_header_test!(test_unsatisfied_unknown_length,
+            [b"bytes */*"],
+            None::<ContentRange>);
+
         crate::http::header::common_header_test!(test_blank,
             [b""],
             None::<ContentRange>);
@@ -146,15 +158,22 @@ impl FromStr for ContentRangeSpec {
                 };
 
                 let range = if range == "*" {
+                    if instance_length.is_none() {
+                        return Err(ParseError::Header);
+                    }
+
                     None
                 } else {
                     let (first_byte, last_byte) =
                         range.split_once('-').ok_or(ParseError::Header)?;
                     let first_byte = parse_byte_pos(first_byte)?;
                     let last_byte = parse_byte_pos(last_byte)?;
-                    if last_byte < first_byte {
+
+                    if last_byte < first_byte || instance_length.is_some_and(|len| last_byte >= len)
+                    {
                         return Err(ParseError::Header);
                     }
+
                     Some((first_byte, last_byte))
                 };
 

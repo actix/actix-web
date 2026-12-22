@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
+- Make `ResourceDef::pattern_iter()` return an `ExactSizeIterator` and fix its size hint after iteration starts.
 
 ## 0.5.9
 

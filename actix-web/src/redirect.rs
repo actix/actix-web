@@ -2,8 +2,13 @@
 
 use std::{borrow::Cow, future::ready};
 
+use actix_router::Patterns;
+
 use crate::{
-    dev::{fn_service, AppService, HttpServiceFactory, ResourceDef, ServiceRequest},
+    dev::{
+        ensure_leading_slash, fn_service, AppService, HttpServiceFactory, ResourceDef,
+        ServiceRequest,
+    },
     http::{header::LOCATION, StatusCode},
     HttpRequest, HttpResponse, Responder,
 };
@@ -148,7 +153,9 @@ impl Redirect {
 impl HttpServiceFactory for Redirect {
     fn register(self, config: &mut AppService) {
         let redirect = self.clone();
-        let rdef = ResourceDef::new(self.from.into_owned());
+        let from = Patterns::Single(self.from.into_owned());
+        let rdef = ResourceDef::new(ensure_leading_slash(from));
+
         let redirect_factory = fn_service(move |mut req: ServiceRequest| {
             let res = redirect.clone().respond_to(req.parts_mut().0);
             ready(Ok(req.into_response(res.map_into_boxed_body())))
@@ -180,7 +187,25 @@ impl Responder for Redirect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{dev::Service, test, App};
+    use crate::{dev::Service, test, web, App};
+
+    #[tokio::test(flavor = "local")]
+    async fn redirect_from_without_leading_slash() {
+        let svc = test::init_service(
+            App::new()
+                .service(web::redirect("old", "/new"))
+                .service(web::scope("/api").service(web::redirect("old", "/api/new"))),
+        )
+        .await;
+
+        for (path, target) in [("/old", "/new"), ("/api/old", "/api/new")] {
+            let req = test::TestRequest::get().uri(path).to_request();
+            let res = test::call_service(&svc, req).await;
+
+            assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
+            assert_eq!(res.headers().get(LOCATION).unwrap(), target);
+        }
+    }
 
     #[tokio::test(flavor = "local")]
     async fn absolute_redirects() {

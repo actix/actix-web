@@ -222,7 +222,7 @@ impl WebsocketsRequest {
         self
     }
 
-    /// Set HTTP basic authorization header
+    /// Sets the `Authorization` header for HTTP Basic authentication, replacing any existing values.
     pub fn basic_auth<U>(self, username: U, password: Option<&str>) -> Self
     where
         U: fmt::Display,
@@ -231,18 +231,18 @@ impl WebsocketsRequest {
             Some(password) => format!("{}:{}", username, password),
             None => format!("{}:", username),
         };
-        self.header(
+        self.set_header(
             AUTHORIZATION,
             format!("Basic {}", BASE64_STANDARD.encode(auth)),
         )
     }
 
-    /// Set HTTP bearer authentication header
+    /// Sets the `Authorization` header with a bearer token, replacing any existing values.
     pub fn bearer_auth<T>(self, token: T) -> Self
     where
         T: fmt::Display,
     {
-        self.header(AUTHORIZATION, format!("Bearer {}", token))
+        self.set_header(AUTHORIZATION, format!("Bearer {}", token))
     }
 
     /// Returns whether headers should be sent in Camel-Case.
@@ -488,6 +488,18 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn repeated_default_headers() {
+        let req = Client::builder()
+            .add_default_header(("x-test", "first"))
+            .add_default_header(("x-test", "second"))
+            .finish()
+            .ws("/");
+
+        let values = req.head.headers.get_all("x-test").collect::<Vec<_>>();
+        assert_eq!(values, ["first", "second"]);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_header_override() {
         let req = Client::builder()
             .add_default_header((header::CONTENT_TYPE, "111"))
@@ -548,6 +560,27 @@ mod tests {
 
         #[allow(clippy::let_underscore_future)]
         let _ = req.connect();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn auth_replaces_existing_authorization() {
+        let req = Client::builder()
+            .bearer_auth("default")
+            .finish()
+            .ws("/")
+            .bearer_auth("override");
+
+        assert_eq!(
+            req.head.headers.get_all(AUTHORIZATION).as_slice(),
+            ["Bearer override"]
+        );
+
+        let req = req.basic_auth("u", Some("p"));
+
+        assert_eq!(
+            req.head.headers.get_all(AUTHORIZATION).as_slice(),
+            ["Basic dTpw"]
+        );
     }
 
     #[tokio::test(flavor = "local")]

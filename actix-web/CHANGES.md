@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
+- Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
+- Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.
 - Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Check all guards, including the HTTP method, when a `Route` is used as a default service.
 - Parse the `bytes` unit in `Range` headers case-insensitively.
@@ -13,6 +16,7 @@
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
+- `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 - Make `guard::Host()` ignore ASCII case when matching host names.
 
 ## 4.24.2
