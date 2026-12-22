@@ -355,6 +355,10 @@ impl Files {
     /// If the filter rejects a request path, the service calls [`Files::default_handler()`] if set.
     /// Otherwise, it returns `404 Not Found`.
     ///
+    /// With [`Files::index_file()`], the filter also checks the index file path relative to the
+    /// serving root. The service skips rejected index files and checks any remaining roots before
+    /// showing a directory listing, if enabled.
+    ///
     /// The default listing from [`Files::show_files_listing()`] also applies the filter to each
     /// visible entry. It passes the path relative to the serving root and the request head for the
     /// listing. Entry paths can contain non-UTF-8 names. If your filter requires UTF-8, return
