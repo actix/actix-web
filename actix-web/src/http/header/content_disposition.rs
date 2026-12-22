@@ -597,7 +597,9 @@ impl fmt::Display for DispositionParam {
             Lazy::new(|| Regex::new("[\x00-\x08\x10-\x1F\x7F\"\\\\]").unwrap());
 
         match self {
-            DispositionParam::Name(ref value) => write!(f, "name={}", value),
+            DispositionParam::Name(ref value) => {
+                write!(f, "name={}", header::display_parameter_value(value))
+            }
 
             DispositionParam::Filename(ref value) => {
                 write!(f, "filename=\"{}\"", RE.replace_all(value, "\\$0").as_ref())
@@ -1043,6 +1045,34 @@ mod tests {
             "attachment; filename=\"colourful.csv\"".to_owned(),
             display_rendered
         );
+    }
+
+    #[test]
+    fn test_form_data_name_round_trip() {
+        for (name, encoded) in [
+            ("a;b", r#""a;b""#),
+            ("", r#""""#),
+            ("\"q\"", r#""\"q\"""#),
+            (" x", r#"" x""#),
+            ("x ", r#""x ""#),
+            ("a b", r#""a b""#),
+            (r"a\b", r#""a\\b""#),
+            ("field", "field"),
+        ] {
+            let cd = ContentDisposition {
+                disposition: DispositionType::FormData,
+                parameters: vec![
+                    DispositionParam::Name(name.to_owned()),
+                    DispositionParam::Filename("f.txt".to_owned()),
+                ],
+            };
+
+            let value = cd.clone().try_into_value().unwrap();
+            let expected = format!(r#"form-data; name={encoded}; filename="f.txt""#);
+
+            assert_eq!(value, expected);
+            assert_eq!(ContentDisposition::from_raw(&value).unwrap(), cd);
+        }
     }
 
     #[test]
