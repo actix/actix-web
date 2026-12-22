@@ -495,7 +495,7 @@ impl Guard for HeaderGuard {
         ctx.head()
             .headers
             .get_all(&self.0)
-            .any(|value| value == &self.1)
+            .any(|value| value == self.1)
     }
 
     #[cfg(feature = "experimental-introspection")]
