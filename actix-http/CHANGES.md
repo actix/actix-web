@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Honor the last connection type set on a response so that `upgrade()` overrides `keep_alive()`.
 - Fix `RequestHead::set_connection_type()` so the last call takes effect.
 - Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
 - Reset reused response heads to HTTP/1.1 so new responses do not inherit the previous response's version or keep-alive default.

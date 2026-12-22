@@ -363,6 +363,17 @@ mod tests {
     }
 
     #[test]
+    fn test_upgrade_after_keep_alive() {
+        let resp = Response::build(StatusCode::SWITCHING_PROTOCOLS)
+            .keep_alive()
+            .upgrade("websocket")
+            .finish();
+
+        assert_eq!(resp.head().connection_type(), ConnectionType::Upgrade);
+        assert!(resp.upgrade());
+    }
+
+    #[test]
     fn test_force_close() {
         let resp = Response::build(StatusCode::OK).force_close().finish();
         assert!(!resp.keep_alive());
