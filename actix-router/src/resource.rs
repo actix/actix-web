@@ -479,10 +479,12 @@ impl ResourceDef {
             }
 
             fn size_hint(&self) -> (usize, Option<usize>) {
-                match &self.patterns {
-                    Patterns::Single(_) => (1, Some(1)),
-                    Patterns::List(patterns) => (patterns.len(), Some(patterns.len())),
-                }
+                let remaining = match self.patterns {
+                    Patterns::Single(_) => usize::from(!self.done),
+                    Patterns::List(patterns) => patterns.len() - self.list_idx,
+                };
+
+                (remaining, Some(remaining))
             }
         }
 
@@ -1245,6 +1247,7 @@ mod tests {
         let mut patterns = resource.pattern_iter();
         assert_eq!(patterns.size_hint(), (1, Some(1)));
         assert_eq!(patterns.next(), Some("/root"));
+        assert_eq!(patterns.size_hint(), (0, Some(0)));
         assert_eq!(patterns.next(), None);
 
         let resource = ResourceDef::new(["/first", "/second"]);
@@ -1252,7 +1255,9 @@ mod tests {
         let mut patterns = resource.pattern_iter();
         assert_eq!(patterns.size_hint(), (2, Some(2)));
         assert_eq!(patterns.next(), Some("/first"));
+        assert_eq!(patterns.size_hint(), (1, Some(1)));
         assert_eq!(patterns.next(), Some("/second"));
+        assert_eq!(patterns.size_hint(), (0, Some(0)));
         assert_eq!(patterns.next(), None);
         assert_eq!(patterns.next(), None);
     }

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
+- Fix `ResourceDef::pattern_iter()` so its size hint reports the number of remaining patterns.
 
 ## 0.5.9
 
