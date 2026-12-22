@@ -3,6 +3,11 @@ use std::{future::ready, io};
 use actix_codec::Framed;
 use actix_http::{body::BodySize, h1, ws, Error, HttpService, Request, Response};
 use actix_http_test::test_server;
+use awc::{
+    error::{SendRequestError, WsClientError},
+    http::header::InvalidHeaderValue,
+    Client,
+};
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 
@@ -16,6 +21,21 @@ async fn ws_service(req: ws::Frame) -> Result<ws::Message, io::Error> {
         ws::Frame::Close(reason) => Ok(ws::Message::Close(reason)),
         _ => Ok(ws::Message::Close(None)),
     }
+}
+
+#[tokio::test(flavor = "local")]
+async fn invalid_protocol_returns_http_error() {
+    let result = Client::new()
+        .ws("ws://127.0.0.1:1/")
+        .protocols(["chat\n"])
+        .connect()
+        .await;
+
+    assert!(matches!(
+        result,
+        Err(WsClientError::SendRequest(SendRequestError::Http(err)))
+            if err.is::<InvalidHeaderValue>()
+    ));
 }
 
 #[tokio::test(flavor = "local")]
