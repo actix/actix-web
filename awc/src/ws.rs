@@ -488,6 +488,18 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn repeated_default_headers() {
+        let req = Client::builder()
+            .add_default_header(("x-test", "first"))
+            .add_default_header(("x-test", "second"))
+            .finish()
+            .ws("/");
+
+        let values = req.head.headers.get_all("x-test").collect::<Vec<_>>();
+        assert_eq!(values, ["first", "second"]);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_header_override() {
         let req = Client::builder()
             .add_default_header((header::CONTENT_TYPE, "111"))

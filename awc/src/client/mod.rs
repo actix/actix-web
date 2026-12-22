@@ -209,9 +209,11 @@ impl Client {
         <Uri as TryFrom<U>>::Error: Into<HttpError>,
     {
         let mut req = ws::WebsocketsRequest::new(url, self.0.clone());
+
         for (key, value) in self.0.default_headers.iter() {
-            req.head.headers.insert(key.clone(), value.clone());
+            req.head.headers.append(key.clone(), value.clone());
         }
+
         req
     }
 
