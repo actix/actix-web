@@ -910,6 +910,14 @@ mod tests {
     }
 
     #[test]
+    fn into_response_preserves_error() {
+        let res = HttpResponse::from_error(crate::error::ErrorBadRequest("error"));
+        let res = TestRequest::default().to_srv_request().into_response(res);
+        assert_eq!(res.status(), http::StatusCode::BAD_REQUEST);
+        assert!(res.response().error().is_some());
+    }
+
+    #[test]
     fn test_take_error() {
         let res = HttpResponse::from_error(crate::error::ErrorBadRequest("error"));
         let mut res = TestRequest::default().to_srv_response(res);
