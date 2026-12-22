@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Make `ResponseBuilder` panic on reuse after a header error instead of returning the rejected response.
 - Honor the last connection type set on a response so that `upgrade()` overrides `keep_alive()`.
 - Fix `RequestHead::set_connection_type()` so the last call takes effect.
 - Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
