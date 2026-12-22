@@ -38,6 +38,7 @@ impl Responder for StringResponder {
     }
 }
 
+// Divan retains all responses until the sample ends. Use one batch per sample to limit peak memory.
 const BATCH_SIZE: usize = 100_000;
 
 #[divan::bench(sample_size = 1)]
