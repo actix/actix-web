@@ -226,11 +226,11 @@ impl ResponseBuilder {
     ///
     /// This `ResponseBuilder` will be left in a useless state.
     pub fn message_body<B>(&mut self, body: B) -> Result<Response<B>, Error> {
+        let head = self.head.take().expect("Cannot reuse response builder");
+
         if let Some(err) = self.err.take() {
             return Err(http_error(err));
         }
-
-        let head = self.head.take().expect("Cannot reuse response builder");
 
         Ok(Response {
             head,
@@ -348,6 +348,17 @@ mod tests {
             .insert_header(("X-TEST", "value"))
             .finish();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    #[should_panic(expected = "Cannot reuse response builder")]
+    fn finish_after_header_error_consumes_builder() {
+        let mut builder = Response::build(StatusCode::CREATED);
+        builder.insert_header(("bad name", "v"));
+
+        assert_eq!(builder.finish().status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        builder.finish();
     }
 
     #[test]
