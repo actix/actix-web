@@ -4,6 +4,7 @@
 
 - Preserve existing `Set-Cookie` headers when `TestResponse::finish()` adds cookies.
 - Add `ConnectRequest::append_header()` so middleware can append headers to HTTP and WebSocket requests.
+- Fix `WebsocketsRequest::basic_auth()` and `WebsocketsRequest::bearer_auth()` to replace existing `Authorization` values.
 - Return an error from `WebsocketsRequest::connect()` instead of panicking if the WebSocket protocols form an invalid header value.
 - Deprecate `ClientBuilder::no_default_headers()`. It has no effect.
 - Preserve all values of repeated default headers in `Client::ws()` handshakes.
