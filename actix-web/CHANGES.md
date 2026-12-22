@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.
 - Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
 - Check all guards, including the HTTP method, when a `Route` is used as a default service.
 - Parse the `bytes` unit in `Range` headers case-insensitively.
