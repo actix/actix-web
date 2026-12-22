@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `guard::Acceptable` now compares structured syntax suffixes such as `+json` and `+xml` when it checks for an exact media type match.
 - Preserve lone `%` signs and unknown format specifiers as literal text in `middleware::Logger` access logs.
 - Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
 - Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
