@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix `guard::Header()` to match any value of a repeated header.
 - Preserve repeated values configured with `DefaultHeaders::add()` when the response lacks that header. For `Content-Type`, keep only the first default.
 - Fix `guard::Acceptable` treating `Accept: application/*+xml` as `application/*`.
 - Skip empty parameters in `ContentDisposition::from_raw()` so an extra semicolon does not hide the next parameter.
