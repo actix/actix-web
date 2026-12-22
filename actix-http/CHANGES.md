@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
 - Pause HTTP/1 payload decoding when `h1::Payload::unread_data()` brings the buffer to 32 KiB or more.
 - Make `ResponseBuilder` panic on reuse after a header error instead of returning the rejected response.
 - Honor the last connection type set on a response so that `upgrade()` overrides `keep_alive()`.
