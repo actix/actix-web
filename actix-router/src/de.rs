@@ -7,6 +7,7 @@ use serde::{
 
 use crate::{
     path::{Path, PathIter},
+    quoter::bytes_to_string_lossy,
     Quoter, ResourcePath,
 };
 
@@ -15,13 +16,17 @@ thread_local! {
 }
 
 /// Percent-decodes a path value, or returns `None` if it has nothing to decode.
-fn decode_value(value: &str) -> Option<String> {
+fn decode_bytes(value: &str) -> Option<Vec<u8>> {
     // values without '%' are returned unchanged, so skip the thread-local quoter
     if !value.contains('%') {
         return None;
     }
 
-    FULL_QUOTER.with(|q| q.requote_str_lossy(value))
+    FULL_QUOTER.with(|q| q.requote(value.as_bytes()))
+}
+
+fn decode_value(value: &str) -> Option<String> {
+    decode_bytes(value).map(bytes_to_string_lossy)
 }
 
 macro_rules! unsupported_type {
@@ -358,15 +363,10 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        let bytes = self.value.as_bytes();
-
-        if self.value.contains('%') {
-            if let Some(decoded) = FULL_QUOTER.with(|q| q.requote(bytes)) {
-                return visitor.visit_byte_buf(decoded);
-            }
+        match decode_bytes(self.value) {
+            Some(bytes) => visitor.visit_byte_buf(bytes),
+            None => visitor.visit_borrowed_bytes(self.value.as_bytes()),
         }
-
-        visitor.visit_borrowed_bytes(bytes)
     }
 
     fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
