@@ -318,17 +318,13 @@ impl HttpResponseBuilder {
     ///
     /// `HttpResponseBuilder` can not be used after this call.
     pub fn message_body<B>(&mut self, body: B) -> Result<HttpResponse<B>, Error> {
+        let res = self.res.take().expect("Cannot reuse response builder");
+
         if let Some(err) = self.error.take() {
             return Err(http_error_into_error(err));
         }
 
-        let res = self
-            .res
-            .take()
-            .expect("Cannot reuse response builder")
-            .set_body(body);
-
-        Ok(HttpResponse::from(res))
+        Ok(HttpResponse::from(res.set_body(body)))
     }
 
     /// Set a streaming body and build the `HttpResponse`.
@@ -466,6 +462,17 @@ mod tests {
             .insert_header(("X-TEST", "value"))
             .finish();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    #[should_panic(expected = "Cannot reuse response builder")]
+    fn finish_after_header_error_consumes_builder() {
+        let mut builder = HttpResponse::Created();
+        builder.insert_header(("x-test", "bad\nvalue"));
+
+        assert_eq!(builder.finish().status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        builder.finish();
     }
 
     #[test]
