@@ -331,7 +331,7 @@ impl WebsocketsRequest {
         if let Some(protocols) = self.protocols.take() {
             self.head.headers.insert(
                 header::SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::try_from(protocols.as_str()).unwrap(),
+                HeaderValue::try_from(protocols.as_str()).map_err(HttpError::from)?,
             );
         }
 
