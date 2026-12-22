@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `Compress` middleware now marks a strong `ETag` as weak when it compresses a response, since the compressed bytes differ. Weak tags never match in `If-Match` or `If-Range`. [#4619]
+- `Compress` middleware now sends the same `Vary` and `ETag` headers on 304 responses as on the matching compressed 200 responses. [#4619]
 - Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
 - Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
 - Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.
@@ -18,6 +20,8 @@
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 - Make `guard::Host()` ignore ASCII case when matching host names.
+
+[#4619]: https://github.com/actix/actix-web/issues/4619
 
 ## 4.24.2
 

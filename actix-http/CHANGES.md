@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mark a strong `ETag` as weak when `encoding::Encoder` compresses a response, and update `ETag` and `Vary` on the matching 304 responses. [#4619]
 - Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
 - Pause HTTP/1 payload decoding when `h1::Payload::unread_data()` brings the buffer to 32 KiB or more.
 - Make `ResponseBuilder` panic on reuse after a header error instead of returning the rejected response.
@@ -18,6 +19,8 @@
 - `ClientCodec::keep_alive()` reports `false` for an HTTP/1.0 response unless it sends `Connection: keep-alive`.
 - Keep a non-101 HTTP/1 client response empty when it has `Content-Length: 0` and a WebSocket upgrade advertisement.
 - Start no HTTP/1 response body after a 2xx reply to a `CONNECT` request, and do not reuse that connection.
+
+[#4619]: https://github.com/actix/actix-web/issues/4619
 
 ## 3.23.3
 
