@@ -38,6 +38,12 @@ type CompressPredicateFn = Arc<dyn Fn(Option<&HeaderValue>) -> bool + Send + Syn
 /// Payloads are not compressed if the header is not sent. The `compress-*` [feature flags] are also
 /// considered in this selection process.
 ///
+/// # Conditional Requests
+/// Compressing a payload changes its bytes, so `Compress` marks a strong `ETag` on a compressed
+/// response as weak (`"abc"` becomes `W/"abc"`). Weak tags still work with `If-None-Match` but never
+/// match in `If-Match` or `If-Range`, which [require a strong comparison][RFC 9110 §8.8.3.2]. The
+/// `ETag` and `Vary` headers of a 304 Not Modified response are updated in the same way.
+///
 /// # Pre-compressed Payload
 /// If you are serving some data that is already using a compressed representation (e.g., a gzip
 /// compressed HTML file from disk) you can signal this to `Compress` by setting an appropriate
@@ -78,6 +84,7 @@ type CompressPredicateFn = Arc<dyn Fn(Option<&HeaderValue>) -> bool + Send + Syn
 /// ```
 ///
 /// [feature flags]: ../index.html#crate-features
+/// [RFC 9110 §8.8.3.2]: https://www.rfc-editor.org/info/rfc9110#section-8.8.3.2
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Compress {
@@ -347,7 +354,9 @@ mod tests {
     use static_assertions::assert_impl_all;
 
     use super::*;
-    use crate::{http::header::ContentType, middleware::DefaultHeaders, test, web, App};
+    use crate::{
+        http::header::ContentType, middleware::DefaultHeaders, test, web, App, HttpRequest,
+    };
 
     const HTML_DATA_PART: &str = "<html><h1>hello world</h1></html";
     const HTML_DATA: &str = const_str::repeat!(HTML_DATA_PART, 100);
@@ -557,6 +566,71 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
         assert!(test::read_body(res).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn updates_etag_and_vary_when_compressing() {
+        // responds with the `ETag`, `Content-Type`, and `Content-Encoding` headers of the request
+        async fn echo_headers(req: HttpRequest) -> HttpResponse {
+            let mut res = HttpResponse::Ok();
+
+            for name in [header::ETAG, header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+                if let Some(val) = req.headers().get(&name) {
+                    res.insert_header((name, val.clone()));
+                }
+            }
+
+            match req.path() {
+                "/not-modified" => res.status(StatusCode::NOT_MODIFIED).finish(),
+                _ => res.body(TEXT_DATA),
+            }
+        }
+
+        let app = test::init_service(
+            App::new()
+                .wrap(Compress::default())
+                .default_service(web::to(echo_headers)),
+        )
+        .await;
+
+        const TEXT: (&str, &str) = ("content-type", "text/plain");
+        const JPEG: (&str, &str) = ("content-type", "image/jpeg");
+        const BROTLI: (&str, &str) = ("content-encoding", "br");
+        const STRONG: (&str, &str) = ("etag", "\"a\"");
+        const WEAK: (&str, &str) = ("etag", "W/\"a\"");
+
+        for (accept_encoding, headers, expected_etag, expected_vary) in [
+            // compressed
+            ("gzip", &[STRONG, TEXT][..], Some(WEAK.1), true),
+            ("gzip", &[STRONG], Some(WEAK.1), true),
+            ("gzip", &[WEAK, TEXT], Some(WEAK.1), true),
+            ("gzip", &[TEXT], None, true),
+            // not compressed
+            ("identity", &[STRONG, TEXT], Some(STRONG.1), false),
+            ("gzip", &[STRONG, JPEG], Some(STRONG.1), false),
+            ("gzip", &[STRONG, TEXT, BROTLI], Some(STRONG.1), false),
+        ] {
+            // a 304 response has the same `ETag` and `Vary` headers as the 200 response
+            for path in ["/", "/not-modified"] {
+                let req = headers
+                    .iter()
+                    .fold(test::TestRequest::with_uri(path), |req, hdr| {
+                        req.insert_header(*hdr)
+                    })
+                    .insert_header((header::ACCEPT_ENCODING, accept_encoding))
+                    .to_request();
+                let res = test::call_service(&app, req).await;
+
+                let case = format!("{path}, accept-encoding: {accept_encoding}, {headers:?}");
+                let get = |name| res.headers().get(name).map(|val| val.to_str().unwrap());
+                assert_eq!(get(header::ETAG), expected_etag, "{case}");
+                assert_eq!(
+                    get(header::VARY),
+                    expected_vary.then_some("accept-encoding"),
+                    "{case}"
+                );
+            }
+        }
     }
 
     #[tokio::test(flavor = "local")]

@@ -79,23 +79,38 @@ impl<B: MessageBody> Encoder<B> {
     /// - The response status is 101 Switching Protocols, 204 No Content, or 206 Partial Content.
     /// - `encoding` is [`ContentEncoding::Identity`] or its codec feature is disabled.
     ///
-    /// Otherwise, sets `Content-Encoding`, appends `accept-encoding` to `Vary`, and enables chunked
-    /// transfer encoding in the response head. Existing `Content-Length` headers are not removed.
+    /// Otherwise, sets `Content-Encoding`, appends `accept-encoding` to `Vary`, marks a strong `ETag`
+    /// as weak, and enables chunked transfer encoding in the response head. Existing `Content-Length`
+    /// headers are not removed.
+    ///
+    /// An empty 304 Not Modified response gets the same `Vary` and `ETag` changes, unless one of the
+    /// other conditions above applies, so that these headers match those of the compressed response.
     ///
     /// The caller must select `encoding`; this method does not negotiate `Accept-Encoding`.
     pub fn response(encoding: ContentEncoding, head: &mut ResponseHead, body: B) -> Self {
-        // no need to compress empty bodies
-        match body.size() {
-            BodySize::None => return Self::none(),
-            BodySize::Sized(0) => return Self::empty(),
-            _ => {}
-        }
-
         let should_encode = !(head.headers().contains_key(&CONTENT_ENCODING)
             || head.status == StatusCode::SWITCHING_PROTOCOLS
             || head.status == StatusCode::NO_CONTENT
             || head.status == StatusCode::PARTIAL_CONTENT
             || encoding == ContentEncoding::Identity);
+
+        // no need to compress empty bodies
+        let size = body.size();
+        if matches!(size, BodySize::None | BodySize::Sized(0)) {
+            // see https://www.rfc-editor.org/info/rfc9110/#section-15.4.5
+            if head.status == StatusCode::NOT_MODIFIED
+                && should_encode
+                && ContentEncoder::is_enabled(encoding)
+            {
+                update_vary_and_etag(head);
+            }
+
+            return if size == BodySize::None {
+                Self::none()
+            } else {
+                Self::empty()
+            };
+        }
 
         let body = match body.try_into_bytes() {
             Ok(body) => EncoderBody::Full { body },
@@ -314,10 +329,28 @@ where
 fn update_head(encoding: ContentEncoding, head: &mut ResponseHead) {
     head.headers_mut()
         .insert(header::CONTENT_ENCODING, encoding.to_header_value());
-    head.headers_mut()
-        .append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    update_vary_and_etag(head);
 
     head.no_chunking(false);
+}
+
+/// Adds `accept-encoding` to `Vary` and marks a strong `ETag` as weak.
+///
+/// A strong `ETag` identifies the exact bytes of the body, which are different once it is encoded.
+fn update_vary_and_etag(head: &mut ResponseHead) {
+    let headers = head.headers_mut();
+
+    headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+
+    let weak_etag = headers
+        .get(header::ETAG)
+        .map(HeaderValue::as_bytes)
+        .filter(|etag| etag.starts_with(b"\""))
+        .and_then(|etag| HeaderValue::from_bytes(&[b"W/", etag].concat()).ok());
+
+    if let Some(weak_etag) = weak_etag {
+        headers.insert(header::ETAG, weak_etag);
+    }
 }
 
 enum ContentEncoder {
@@ -337,6 +370,16 @@ enum ContentEncoder {
 }
 
 impl ContentEncoder {
+    /// Returns true if the codec feature for `encoding` is enabled.
+    const fn is_enabled(encoding: ContentEncoding) -> bool {
+        match encoding {
+            ContentEncoding::Deflate | ContentEncoding::Gzip => cfg!(feature = "compress-gzip"),
+            ContentEncoding::Brotli => cfg!(feature = "compress-brotli"),
+            ContentEncoding::Zstd => cfg!(feature = "compress-zstd"),
+            ContentEncoding::Identity => false,
+        }
+    }
+
     #[inline(never)]
     fn select(encoding: ContentEncoding) -> Option<Self> {
         match encoding {
