@@ -468,7 +468,7 @@ pub fn Query() -> impl Guard {
     MethodGuard(HttpMethod::from_bytes(b"QUERY").unwrap())
 }
 
-/// Creates a guard that matches if request contains given header name and value.
+/// Creates a guard that matches if any value of the named request header exactly matches `value`.
 ///
 /// # Examples
 /// The handler below will be called when the request contains an `x-guarded` header with value
@@ -492,11 +492,10 @@ struct HeaderGuard(header::HeaderName, header::HeaderValue);
 
 impl Guard for HeaderGuard {
     fn check(&self, ctx: &GuardContext<'_>) -> bool {
-        if let Some(val) = ctx.head().headers.get(&self.0) {
-            return val == self.1;
-        }
-
-        false
+        ctx.head()
+            .headers
+            .get_all(&self.0)
+            .any(|value| value == self.1)
     }
 
     #[cfg(feature = "experimental-introspection")]
@@ -537,6 +536,19 @@ mod tests {
 
         let hdr = Header("content-type", "other");
         assert!(!hdr.check(&req.guard_ctx()));
+    }
+
+    #[test]
+    fn header_matches_any_repeated_value() {
+        let req = TestRequest::default()
+            .append_header(("x-guarded", "a"))
+            .append_header(("x-guarded", "secret"))
+            .to_srv_request();
+
+        let ctx = req.guard_ctx();
+        assert!(Header("x-guarded", "a").check(&ctx));
+        assert!(Header("x-guarded", "secret").check(&ctx));
+        assert!(!Header("x-guarded", "other").check(&ctx));
     }
 
     #[test]
