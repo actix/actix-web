@@ -11,6 +11,7 @@
 - Add `ContentDisposition::inline()`.
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
+- Make `guard::Host()` ignore ASCII case when matching host names.
 
 ## 4.24.2
 
