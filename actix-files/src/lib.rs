@@ -2100,6 +2100,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn index_file_applies_path_filter() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("index.html"), "home").unwrap();
+        fs::create_dir(root.path().join("docs")).unwrap();
+        fs::write(root.path().join("docs/index.html"), "index").unwrap();
+
+        let files = Files::new("/", root.path())
+            .index_file("index.html")
+            .path_filter(|path, _| path != Path::new("docs/index.html"));
+        let app = test::init_service(App::new().service(files)).await;
+
+        let res = test::call_service(&app, TestRequest::with_uri("/").to_request()).await;
+        assert_eq!(test::read_body(res).await, "home");
+
+        for uri in ["/docs/index.html", "/docs/"] {
+            let res = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
+            let status = res.status();
+            let body = test::read_body(res).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_path_filter() {
         // prevent searching subdirectories
         let st = Files::new("/", ".")

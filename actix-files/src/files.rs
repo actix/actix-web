@@ -360,6 +360,10 @@ impl Files {
     /// listing. Entry paths can contain non-UTF-8 names. If your filter requires UTF-8, return
     /// `false` when [`Path::to_str()`] returns `None`. The listing omits rejected entries.
     ///
+    /// If [`Files::index_file()`] is set, the service also checks the index file path relative to
+    /// the serving root. The service treats a rejected index file as missing, so it can still show a
+    /// directory listing if [`Files::show_files_listing()`] is enabled.
+    ///
     /// Custom renderers set with [`Files::files_listing_renderer()`] must filter their own entries.
     ///
     /// # Examples

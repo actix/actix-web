@@ -321,6 +321,21 @@ impl Service<ServiceRequest> for FilesService {
                     match &this.index {
                         Some(index) => {
                             let named_path = path.join(index);
+
+                            let index_allowed = this.path_filter.as_ref().is_none_or(|filter| {
+                                named_path
+                                    .strip_prefix(directory)
+                                    .is_ok_and(|relative| filter(relative, req.head()))
+                            });
+
+                            if !index_allowed {
+                                if this.show_index && first_index_listing.is_none() {
+                                    first_index_listing = Some((directory.to_path_buf(), path));
+                                }
+
+                                continue;
+                            }
+
                             if this.try_compressed {
                                 if let Some((named_file, encoding)) =
                                     find_compressed(&req, &named_path, &this, directory).await
