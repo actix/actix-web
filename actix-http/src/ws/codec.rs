@@ -128,6 +128,9 @@ impl Encoder<Message> for Codec {
 
     fn encode(&mut self, item: Message, dst: &mut BytesMut) -> Result<(), Self::Error> {
         match item {
+            Message::Text(_) | Message::Binary(_) if self.flags.contains(Flags::W_CONTINUATION) => {
+                return Err(ProtocolError::ContinuationStarted);
+            }
             Message::Text(txt) => Parser::write_message(
                 dst,
                 txt,
