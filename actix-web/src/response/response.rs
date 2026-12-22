@@ -417,12 +417,8 @@ impl<'a> Iterator for CookieIter<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Cookie<'a>> {
-        for v in self.iter.by_ref() {
-            if let Ok(c) = Cookie::parse_encoded(v.to_str().ok()?) {
-                return Some(c);
-            }
-        }
-        None
+        self.iter
+            .find_map(|header| Cookie::parse_encoded(header.to_str().ok()?).ok())
     }
 }
 
@@ -453,6 +449,16 @@ mod tests {
 #[cfg(feature = "cookies")]
 mod cookie_tests {
     use super::*;
+
+    #[test]
+    fn cookies_skip_non_ascii_header() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("a", "é")).unwrap();
+        res.add_cookie(&Cookie::new("b", "1")).unwrap();
+
+        assert_eq!(res.headers().get_all(header::SET_COOKIE).count(), 2);
+        assert_eq!(res.cookies().collect::<Vec<_>>(), [Cookie::new("b", "1")]);
+    }
 
     #[test]
     fn removal_cookies() {
