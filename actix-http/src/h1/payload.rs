@@ -290,6 +290,7 @@ impl Inner {
     fn unread_data(&mut self, data: Bytes) {
         self.len += data.len() as u128;
         self.items.push_front(data);
+        self.need_read = self.len < MAX_BUFFER_SIZE;
     }
 }
 
@@ -420,6 +421,18 @@ mod tests {
         for _ in 0..4096 {
             payload.next().await.unwrap().unwrap();
         }
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
+
+        payload.next().await.unwrap().unwrap();
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Read);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn unread_data_applies_backpressure() {
+        let (sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        payload.unread_data(Bytes::from(vec![0; 40_000]));
         assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
 
         payload.next().await.unwrap().unwrap();
