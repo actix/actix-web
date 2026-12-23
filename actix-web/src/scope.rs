@@ -396,7 +396,6 @@ where
         // update default resource if needed
         let default = self.default.unwrap_or_else(|| config.default_service());
 
-        // register nested services
         let mut cfg = config.clone_config();
 
         // Update the prefix for the nested scope
@@ -407,25 +406,23 @@ where
             cfg.update_prefix(&self.rdef);
         }
 
-        self.services
-            .into_iter()
-            .for_each(|mut srv| srv.register(&mut cfg));
-
         let mut rmap = ResourceMap::new(ResourceDef::root_prefix(&self.rdef));
 
-        #[cfg(feature = "experimental-introspection")]
-        let origin_scope = cfg.current_prefix.clone();
-
-        // external resources
+        // Register externals before nested services so introspection and URL generation
+        // resolve duplicate names in the same order.
         for mut rdef in mem::take(&mut self.external) {
             #[cfg(feature = "experimental-introspection")]
             {
                 cfg.introspector
                     .borrow_mut()
-                    .register_external(&rdef, &origin_scope);
+                    .register_external(&rdef, &cfg.current_prefix);
             }
             rmap.add(&mut rdef, None);
         }
+
+        self.services
+            .into_iter()
+            .for_each(|mut srv| srv.register(&mut cfg));
 
         // complete scope pipeline creation
         *self.factory_ref.borrow_mut() = Some(ScopeFactory {

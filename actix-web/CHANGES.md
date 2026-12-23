@@ -29,6 +29,7 @@
 - Make `guard::Host()` ignore ASCII case when matching host names.
 - Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
 - `TestRequest::to_srv_response()` now preserves the response's error.
+- Fix `IntrospectionTree::report_externals_as_json()` to match `HttpRequest::url_for()` when nested scopes register the same external resource name.
 
 [#3758]: https://github.com/actix/actix-web/issues/3758
 
