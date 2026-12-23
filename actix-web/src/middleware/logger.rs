@@ -293,17 +293,21 @@ impl Logger {
     ) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
 
-        let ft = inner.format.0.iter_mut().find(
-            |ft| matches!(ft, FormatText::CustomRequest(unit_label, _) if label == unit_label),
-        );
+        let replacement = CustomRequestFn {
+            inner_fn: Rc::new(f),
+        };
+        let mut found = false;
 
-        if let Some(FormatText::CustomRequest(_, request_fn)) = ft {
-            // replace into None or previously registered fn using same label
-            request_fn.replace(CustomRequestFn {
-                inner_fn: Rc::new(f),
-            });
-        } else {
-            // non-printed request replacement function diagnostic
+        for unit in &mut inner.format.0 {
+            if let FormatText::CustomRequest(unit_label, request_fn) = unit {
+                if unit_label == label {
+                    *request_fn = Some(replacement.clone());
+                    found = true;
+                }
+            }
+        }
+
+        if !found {
             debug!(
                 "Attempted to register custom request logging function for nonexistent label: {}",
                 label
@@ -344,15 +348,21 @@ impl Logger {
     ) -> Self {
         let inner = Rc::get_mut(&mut self.0).unwrap();
 
-        let ft = inner.format.0.iter_mut().find(
-            |ft| matches!(ft, FormatText::CustomResponse(unit_label, _) if label == unit_label),
-        );
+        let replacement = CustomResponseFn {
+            inner_fn: Rc::new(f),
+        };
+        let mut found = false;
 
-        if let Some(FormatText::CustomResponse(_, res_fn)) = ft {
-            *res_fn = Some(CustomResponseFn {
-                inner_fn: Rc::new(f),
-            });
-        } else {
+        for unit in &mut inner.format.0 {
+            if let FormatText::CustomResponse(unit_label, res_fn) = unit {
+                if unit_label == label {
+                    *res_fn = Some(replacement.clone());
+                    found = true;
+                }
+            }
+        }
+
+        if !found {
             debug!(
                 "Attempted to register custom response logging function for non-existent label: {}",
                 label
@@ -1274,6 +1284,15 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_repeated_custom_labels() {
+        let logger = Logger::new("%{U}xi|%{U}xi %{S}xo|%{S}xo")
+            .custom_request_replace("U", |_| "joe".to_owned())
+            .custom_response_replace("S", |_| "ok".to_owned());
+
+        assert_eq!(render_units(logger.0.format.clone(), "/"), "joe|joe ok|ok");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_closure_logger_in_middleware() {
         let captured = "custom log replacement";
 
@@ -1476,7 +1495,10 @@ mod tests {
     }
 
     fn render_format(format_str: &str, uri: &str) -> String {
-        let mut format = Format::new(format_str);
+        render_units(Format::new(format_str), uri)
+    }
+
+    fn render_units(mut format: Format, uri: &str) -> String {
         let req = TestRequest::default().uri(uri).to_srv_request();
 
         let now = OffsetDateTime::now_utc();
