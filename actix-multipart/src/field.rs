@@ -278,7 +278,7 @@ pub(crate) struct InnerField {
     /// True if request payload has been exhausted.
     eof: bool,
 
-    /// Field data's stated size according to it's Content-Length header.
+    /// Remaining bytes for a length-delimited field, or `None` to read up to the boundary.
     length: Option<u64>,
 }
 
@@ -287,9 +287,9 @@ impl InnerField {
         payload: PayloadRef,
         boundary: String,
         boundary_search: BoundarySearch,
-        headers: &HeaderMap,
+        content_length: Option<&header::HeaderValue>,
     ) -> Result<Rc<RefCell<InnerField>>, PayloadError> {
-        Self::new(payload, boundary, boundary_search, headers)
+        Self::new(payload, boundary, boundary_search, content_length)
             .map(|this| Rc::new(RefCell::new(this)))
     }
 
@@ -297,9 +297,9 @@ impl InnerField {
         payload: PayloadRef,
         boundary: String,
         boundary_search: BoundarySearch,
-        headers: &HeaderMap,
+        content_length: Option<&header::HeaderValue>,
     ) -> Result<InnerField, PayloadError> {
-        let len = if let Some(len) = headers.get(&header::CONTENT_LENGTH) {
+        let len = if let Some(len) = content_length {
             match len.to_str().ok().and_then(|len| len.parse::<u64>().ok()) {
                 Some(len) => Some(len),
                 None => return Err(PayloadError::Incomplete(None)),
@@ -348,7 +348,7 @@ impl InnerField {
         }
     }
 
-    /// Reads field data up to the next multipart boundary when the field has no `Content-Length`.
+    /// Reads field data up to the next multipart boundary.
     ///
     /// This is called to read the field contents, starting just after its header block and blank
     /// line. The multipart reader has already consumed the opening boundary and headers.

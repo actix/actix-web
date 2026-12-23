@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ignore per-part `Content-Length` in `multipart/form-data` so an incorrect length cannot truncate a field or consume the next part.
 - Fix a stall when the multipart payload stream yields consecutive empty chunks.
 - Fix `Multipart` losing the body of a part with no headers and the headers of the next part.
 - Leave all limits unchanged when `form::Limits::try_consume_limits()` rejects a chunk.
