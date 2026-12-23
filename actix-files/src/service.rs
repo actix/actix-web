@@ -302,9 +302,17 @@ impl Service<ServiceRequest> for FilesService {
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
                     {
+                        // Start with one slash so browsers keep the current host. Browsers
+                        // also treat a leading backslash as a slash in HTTP URLs.
+                        let path = req.path().trim_start_matches('/');
+                        let (prefix, path) = match path.strip_prefix('\\') {
+                            Some(rest) => ("/%5C", rest),
+                            None => ("/", path),
+                        };
+
                         let redirect_to = match req.uri().query() {
-                            Some(query) => format!("{}/?{query}", req.path()),
-                            None => format!("{}/", req.path()),
+                            Some(query) => format!("{prefix}{path}/?{query}"),
+                            None => format!("{prefix}{path}/"),
                         };
 
                         let response = if this.with_permanent_redirect {
