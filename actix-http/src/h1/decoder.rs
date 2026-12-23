@@ -9,7 +9,11 @@ use http::{
 use tracing::{debug, error, trace};
 
 use super::chunked::{ChunkedLimits, ChunkedState};
-use crate::{error::ParseError, header::HeaderMap, ConnectionType, Request, ResponseHead};
+use crate::{
+    error::ParseError,
+    header::{list_elements, HeaderMap},
+    ConnectionType, Request, ResponseHead,
+};
 
 pub(crate) const MAX_BUFFER_SIZE: usize = 131_072;
 const MAX_HEADERS: usize = 96;
@@ -192,26 +196,9 @@ pub(crate) trait MessageType: Sized {
                     }
 
                     header::EXPECT if version == Version::HTTP_11 => {
-                        let mut quoted = false;
-                        let mut escaped = false;
                         expect = expect
-                            || value
-                                .as_bytes()
-                                .split(|&byte| {
-                                    if escaped {
-                                        escaped = false;
-                                    } else if quoted && byte == b'\\' {
-                                        escaped = true;
-                                    } else if byte == b'"' {
-                                        quoted = !quoted;
-                                    } else {
-                                        return byte == b',' && !quoted;
-                                    }
-                                    false
-                                })
-                                .any(|item| {
-                                    item.trim_ascii().eq_ignore_ascii_case(b"100-continue")
-                                });
+                            || list_elements(value.as_bytes())
+                                .any(|item| item.eq_ignore_ascii_case(b"100-continue"));
                     }
 
                     _ => {}
@@ -989,6 +976,7 @@ mod tests {
     fn test_expect_100_continue() {
         for (value, expected) in [
             ("100-custom, 100-Continue", true),
+            (", \t100-continue, ,", true),
             ("100-custom", false),
             (r#"custom="foo, 100-continue, bar""#, false),
             (r#"custom="foo\", 100-continue, bar""#, false),
