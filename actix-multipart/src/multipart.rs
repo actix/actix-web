@@ -493,7 +493,7 @@ impl Inner {
                     )
                 });
 
-            let form_field_name = if self.content_type.subtype() == mime::FORM_DATA {
+            let (form_field_name, length) = if self.content_type.subtype() == mime::FORM_DATA {
                 // According to RFC 7578 §4.2, which relates to "multipart/form-data" requests
                 // specifically, fields must have a Content-Disposition header, its disposition
                 // type must be set as "form-data", and it must have a name parameter.
@@ -506,9 +506,10 @@ impl Inner {
                     return Poll::Ready(Some(Err(Error::ContentDispositionNameMissing)));
                 };
 
-                Some(field_name.to_owned())
+                // RFC 7578 §4.8 requires us to ignore a form part's Content-Length.
+                (Some(field_name.to_owned()), None)
             } else {
-                None
+                (None, field_headers.get(&header::CONTENT_LENGTH))
             };
 
             // TODO: check out other multipart/* RFCs for specific requirements
@@ -531,7 +532,7 @@ impl Inner {
                 self.payload.clone(),
                 self.boundary.clone(),
                 BoundarySearch::new(&self.boundary, field_content_type.as_ref()),
-                &field_headers,
+                length,
             )?;
 
             self.item = Item::Field(Rc::clone(&field_inner));
@@ -817,6 +818,34 @@ mod tests {
         drop(field);
 
         assert!(multipart.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn form_data_ignores_part_content_length() {
+        let headers = create_header("multipart/form-data; boundary=abc");
+
+        // The first length cuts "hello" short. The second includes the entire next part.
+        for length in [3, 63] {
+            let body = format!(
+                "--abc\r\n\
+                 Content-Disposition: form-data; name=\"a\"\r\n\
+                 Content-Length: {length}\r\n\r\n\
+                 hello\r\n\
+                 --abc\r\n\
+                 Content-Disposition: form-data; name=\"b\"\r\n\r\n\
+                 world\r\n\
+                 --abc--\r\n"
+            );
+            let mut multipart = Multipart::new(&headers, stream::iter([Ok(Bytes::from(body))]));
+
+            for (name, value) in [("a", "hello"), ("b", "world")] {
+                let mut field = multipart.next().await.unwrap().unwrap();
+                assert_eq!(field.name(), Some(name));
+                assert_eq!(get_whole_field(&mut field).await, value, "length {length}");
+            }
+
+            assert!(multipart.next().await.is_none());
+        }
     }
 
     #[tokio::test(flavor = "local")]
