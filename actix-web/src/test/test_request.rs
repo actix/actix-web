@@ -349,7 +349,9 @@ impl TestRequest {
 
     /// Finalizes request creation and returns `ServiceResponse` instance.
     pub fn to_srv_response<B>(self, res: HttpResponse<B>) -> ServiceResponse<B> {
-        self.to_srv_request().into_response(res)
+        // `ServiceRequest::into_response` would drop the response's error
+        let (req, _payload) = self.to_srv_request().into_parts();
+        ServiceResponse::new(req, res)
     }
 
     /// Finalizes request creation and returns `HttpRequest` instance.
