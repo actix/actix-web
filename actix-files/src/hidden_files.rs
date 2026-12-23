@@ -103,6 +103,23 @@ mod tests {
     use crate::Files;
 
     #[tokio::test(flavor = "local")]
+    async fn hidden_files_policy_for_root_created_after_startup() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let root = std::path::Path::new(dir.path().file_name().unwrap()).join("static");
+        let srv = test::init_service(App::new().service(Files::new("/", &root))).await;
+
+        fs::create_dir_all(root.join(".well-known")).unwrap();
+        fs::write(root.join(".well-known/token"), "token").unwrap();
+        fs::write(root.join("public.txt"), "public").unwrap();
+
+        for uri in ["/public.txt", "/.well-known/token"] {
+            let req = TestRequest::with_uri(uri).to_request();
+            let resp = test::call_service(&srv, req).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_hidden_files_policy() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

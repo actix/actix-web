@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     fmt, io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -61,8 +62,24 @@ impl fmt::Debug for FilesService {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum ServingRoot {
+    Canonical(PathBuf),
+    Unresolved(PathBuf),
+}
+
+impl ServingRoot {
+    fn resolve(&self) -> io::Result<Cow<'_, Path>> {
+        match self {
+            Self::Canonical(path) => Ok(Cow::Borrowed(path)),
+            // The directory may have been created after startup.
+            Self::Unresolved(path) => path.canonicalize().map(Cow::Owned),
+        }
+    }
+}
+
 pub struct FilesServiceInner {
-    pub(crate) directories: Vec<PathBuf>,
+    pub(crate) directories: Vec<ServingRoot>,
     pub(crate) index: Option<String>,
     pub(crate) show_index: bool,
     pub(crate) redirect_to_slash: bool,
@@ -271,10 +288,18 @@ impl Service<ServiceRequest> for FilesService {
             let mut first_index_listing = None;
             let mut found_unrenderable_dir = false;
 
-            for directory in &this.directories {
-                // full file path
-                let path = directory.join(&path_on_disk);
+            for root in &this.directories {
+                let directory = match root.resolve() {
+                    Ok(directory) => directory,
+                    Err(err) if is_path_miss(&err) => {
+                        last_miss = Some(err);
+                        continue;
+                    }
+                    Err(err) => return this.handle_err(err, req).await,
+                };
 
+                let directory = directory.as_ref();
+                let path = directory.join(&path_on_disk);
                 let resolved = this.canonicalize_path(directory, &path);
                 let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
 
