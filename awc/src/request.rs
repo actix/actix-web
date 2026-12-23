@@ -249,7 +249,9 @@ impl ClientRequest {
         self.insert_header((header::AUTHORIZATION, format!("Bearer {}", token)))
     }
 
-    /// Sets a cookie for this request.
+    /// Adds a cookie to this request.
+    ///
+    /// When the request is frozen or sent, these cookies follow any existing `Cookie` header values.
     ///
     /// ```no_run
     /// use awc::{cookie::Cookie, Client};
@@ -451,9 +453,21 @@ impl ClientRequest {
                 .join("; ");
 
             if !cookie.is_empty() {
-                self.head
-                    .headers
-                    .insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+                let mut value = Vec::new();
+                let mut sensitive = false;
+
+                for existing in self.head.headers.get_all(header::COOKIE) {
+                    sensitive |= existing.is_sensitive();
+                    if !existing.is_empty() {
+                        value.extend_from_slice(existing.as_bytes());
+                        value.extend_from_slice(b"; ");
+                    }
+                }
+
+                value.extend_from_slice(cookie.as_bytes());
+                let mut value = HeaderValue::try_from(value).map_err(HttpError::from)?;
+                value.set_sensitive(sensitive);
+                self.head.headers.insert(header::COOKIE, value);
             }
         }
 
@@ -607,6 +621,38 @@ mod tests {
                 .unwrap(),
             "222"
         );
+    }
+
+    #[cfg(feature = "cookies")]
+    #[tokio::test(flavor = "local")]
+    async fn cookie_preserves_explicit_header() {
+        let req = Client::new()
+            .get("http://localhost/")
+            .insert_header((header::COOKIE, "a=1"))
+            .cookie(Cookie::new("b", "2"))
+            .freeze()
+            .unwrap();
+
+        assert_eq!(req.headers().get(header::COOKIE).unwrap(), "a=1; b=2");
+    }
+
+    #[cfg(feature = "cookies")]
+    #[tokio::test(flavor = "local")]
+    async fn cookie_preserves_default_header() {
+        let mut session = HeaderValue::from_static("session=s");
+        session.set_sensitive(true);
+
+        let req = Client::builder()
+            .add_default_header((header::COOKIE, session))
+            .finish()
+            .get("http://localhost/")
+            .cookie(Cookie::new("b", "2"))
+            .freeze()
+            .unwrap();
+
+        let value = req.headers().get(header::COOKIE).unwrap();
+        assert_eq!(value, "session=s; b=2");
+        assert!(value.is_sensitive());
     }
 
     #[tokio::test(flavor = "local")]
