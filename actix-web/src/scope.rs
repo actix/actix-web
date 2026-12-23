@@ -776,12 +776,33 @@ mod tests {
             .to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "GET");
 
         let req = TestRequest::with_uri("/app/path1")
             .method(Method::GET)
             .to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        let req = TestRequest::get().uri("/app/missing").to_request();
+        let resp = srv.call(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert!(!resp.headers().contains_key(header::ALLOW));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_scope_guard_preserves_allowed_methods_from_matching_paths() {
+        let srv = init_service(
+            App::new()
+                .route("/app/items", web::post().to(HttpResponse::Ok))
+                .service(web::scope("/app").guard(guard::Get())),
+        )
+        .await;
+
+        let req = TestRequest::get().uri("/app/items").to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "POST");
     }
 
     #[tokio::test(flavor = "local")]

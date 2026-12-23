@@ -399,6 +399,11 @@ pub(crate) struct MethodGuard(HttpMethod);
 
 impl Guard for MethodGuard {
     fn check(&self, ctx: &GuardContext<'_>) -> bool {
+        // Only a method mismatch contributes to the fallback response's Allow header.
+        if ctx.head().method == self.0 {
+            return true;
+        }
+
         let mut extensions = ctx.req_data_mut();
         let methods = extensions.get_or_insert_with(|| RegisteredMethods(Vec::new()));
 
@@ -406,7 +411,7 @@ impl Guard for MethodGuard {
             methods.0.push(self.0.clone());
         }
 
-        ctx.head().method == self.0
+        false
     }
 
     #[cfg(feature = "experimental-introspection")]
