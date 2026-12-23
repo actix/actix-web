@@ -27,7 +27,7 @@ use h2::{
 use http::{
     header::{HeaderValue, CONNECTION, CONTENT_LENGTH, HOST, TRANSFER_ENCODING},
     request::Request,
-    Method, Version,
+    Method, StatusCode, Version,
 };
 use log::trace;
 
@@ -174,10 +174,14 @@ where
     } else if eof {
         body.into()
     } else {
-        let length = parts
-            .headers
-            .get(CONTENT_LENGTH)
-            .and_then(|len| len.to_str().ok()?.parse().ok());
+        let length = match parts.status {
+            // these never have a body, even with a `Content-Length`
+            StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED => Some(0),
+            _ => parts
+                .headers
+                .get(CONTENT_LENGTH)
+                .and_then(|len| len.to_str().ok()?.parse().ok()),
+        };
 
         response_payload(body, length, upload, rejected)
     };
@@ -208,7 +212,8 @@ fn poll_upload(
 /// the server does not need the rest of the upload.
 ///
 /// A server can send a complete response and then reset the stream with `NO_ERROR` to stop the
-/// upload. That reset ends the response body, unless the body is shorter than its `length`.
+/// upload. That reset ends the response body only if all of its `length` was received. Without a
+/// length it stays an error, because `h2` does not report whether the response had ended.
 /// See <https://www.rfc-editor.org/info/rfc9113#section-8.1>.
 fn response_payload(
     body: RecvStream,
@@ -227,8 +232,7 @@ fn response_payload(
                     return Poll::Ready(Some(Ok(bytes)));
                 }
                 Poll::Ready(Some(Err(PayloadError::Http2Payload(err))))
-                    if err.reason() == Some(Reason::NO_ERROR)
-                        && length.is_none_or(|length| length == received) =>
+                    if err.reason() == Some(Reason::NO_ERROR) && length == Some(received) =>
                 {
                     body = None;
                     upload = None;
@@ -373,20 +377,21 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn no_error_reset_ends_a_complete_response() {
-        for length in [None, Some(5)] {
-            let items = read_reset_response(length, b"hello").await;
+        let items = read_reset_response(Some(5), b"hello").await;
 
-            assert_eq!(items.len(), 1, "{items:?}");
-            assert_eq!(items[0].as_ref().unwrap(), "hello");
-        }
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].as_ref().unwrap(), "hello");
     }
 
     #[tokio::test(flavor = "local")]
-    async fn no_error_reset_does_not_hide_a_short_response() {
-        let items = read_reset_response(Some(10), b"hello").await;
+    async fn no_error_reset_does_not_hide_an_incomplete_response() {
+        // without a length, nothing shows that the response is complete
+        for length in [None, Some(10)] {
+            let items = read_reset_response(length, b"hello").await;
 
-        assert_eq!(items.len(), 2, "{items:?}");
-        assert_eq!(items[0].as_ref().unwrap(), "hello");
-        assert!(items[1].is_err());
+            assert_eq!(items.len(), 2, "{items:?}");
+            assert_eq!(items[0].as_ref().unwrap(), "hello");
+            assert!(items[1].is_err());
+        }
     }
 }

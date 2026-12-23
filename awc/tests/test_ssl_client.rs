@@ -450,3 +450,34 @@ async fn h2_request_body_error_after_the_response_body_is_returned() {
     assert!(err.to_string().contains("body failed"), "{err}");
     assert!(res.next().await.is_none());
 }
+
+#[tokio::test(flavor = "local")]
+async fn h2_no_content_during_upload_has_an_empty_body() {
+    // responds without reading the body, which resets the stream
+    let srv = test_server(|| {
+        HttpService::build()
+            .h2(|_req: Request| async {
+                Ok::<_, Infallible>(Response::new(StatusCode::NO_CONTENT))
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let mut res = h2_client()
+        .post(srv.surl("/"))
+        .send_body(vec![0; 4 * 1024 * 1024])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client did not return")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let body = res
+        .body()
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("response body stalled")
+        .unwrap();
+    assert!(body.is_empty());
+}

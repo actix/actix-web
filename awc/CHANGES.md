@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Read HTTP/2 responses during uploads. Dropping a response before its body ends now cancels an unfinished upload.
-- Keep an HTTP/2 response body when the server stops the upload with a `NO_ERROR` reset.
+- Keep a complete HTTP/2 response body with a `Content-Length` when the server stops the upload with a `NO_ERROR` reset.
 
 ## 3.12.0
 
