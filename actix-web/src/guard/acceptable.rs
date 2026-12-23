@@ -6,7 +6,11 @@ use crate::http::header::{Accept, Quality};
 /// An exception is that matching `*/*` must be explicitly enabled because most browsers send this
 /// as part of their `Accept` header for almost every request.
 ///
-/// The most specific media range that matches the target type decides the outcome. The guard fails
+/// A pattern such as `image/*` matches if the client accepts any image subtype. For example,
+/// `Accept: image/png` passes the guard, as does `Accept: image/*, image/png;q=0` because the client
+/// still accepts other image formats.
+///
+/// For a concrete type, the most specific matching media range decides the outcome. The guard fails
 /// when that range has a quality value of 0, so `Acceptable::new(mime::APPLICATION_JSON)` rejects
 /// `Accept: application/*, application/json;q=0`.
 ///
@@ -17,7 +21,7 @@ use crate::http::header::{Accept, Quality};
 /// web::resource("/images")
 ///     .guard(Acceptable::new(mime::IMAGE_STAR))
 ///     .default_service(web::to(|| async {
-///         HttpResponse::Ok().body("only called when images responses are acceptable")
+///         HttpResponse::Ok().body("only called when image responses are acceptable")
 ///     }));
 /// ```
 #[derive(Debug, Clone)]
@@ -72,6 +76,9 @@ impl Guard for Acceptable {
 
         let target_type = self.mime.type_();
         let target_subtype = self.mime.subtype();
+        let wildcard_subtype = target_type != mime::STAR
+            && target_subtype == mime::STAR
+            && self.mime.suffix().is_none();
 
         // The most specific matching media range decides the outcome, so that, for example,
         // `application/json;q=0` takes precedence over `application/*` (RFC 9110 §12.5.1).
@@ -79,6 +86,16 @@ impl Guard for Acceptable {
         let mut has_acceptable_suffix = false;
 
         for item in &accept.0 {
+            // A rejected subtype does not rule out other subtypes of the same type.
+            if wildcard_subtype
+                && item.item.type_() == target_type
+                && item.item.subtype() != mime::STAR
+                && item.item.suffix() != Some(mime::STAR)
+                && item.quality > Quality::ZERO
+            {
+                return true;
+            }
+
             if self.match_structured_suffix
                 && self.mime.suffix().is_none()
                 && target_subtype != mime::STAR
@@ -160,6 +177,31 @@ mod tests {
             .insert_header((header::ACCEPT, "text/html, application/json"))
             .to_srv_request();
         assert!(Acceptable::new(mime::APPLICATION_JSON).check(&req.guard_ctx()));
+    }
+
+    #[test]
+    fn test_acceptable_wildcard_subtype() {
+        let guard = Acceptable::new(mime::IMAGE_STAR);
+
+        for (accept, expected) in [
+            ("image/png", true),
+            ("image/webp", true),
+            ("image/svg+xml", true),
+            ("image/*", true),
+            ("image/avif,image/webp,*/*;q=0.8", true),
+            ("image/*;q=0, image/png;q=0.5", true),
+            ("image/png;q=0, image/*", true),
+            ("image/png;q=0", false),
+            ("image/*+xml", false),
+            ("text/html", false),
+            ("*/*", false),
+        ] {
+            let req = TestRequest::default()
+                .insert_header((header::ACCEPT, accept))
+                .to_srv_request();
+
+            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
+        }
     }
 
     #[test]
