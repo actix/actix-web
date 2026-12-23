@@ -94,12 +94,16 @@ pub trait HttpMessage: Sized {
         let mut last = None;
 
         for value in self.headers().get_all(header::TRANSFER_ENCODING) {
-            last = Some(value.to_str().map_err(|_| ParseError::Header)?);
+            let value = value.to_str().map_err(|_| ParseError::Header)?;
+
+            last = value
+                .rsplit(',')
+                .map(str::trim)
+                .find(|coding| !coding.is_empty())
+                .or(last);
         }
 
-        Ok(last
-            .and_then(|value| value.rsplit(',').next())
-            .is_some_and(|token| token.trim().eq_ignore_ascii_case("chunked")))
+        Ok(last.is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")))
     }
 }
 
@@ -245,6 +249,32 @@ mod tests {
             ))
             .finish();
         assert!(req.chunked().is_err());
+    }
+
+    #[test]
+    fn test_chunked_empty_list_elements() {
+        for (value, expected) in [
+            ("chunked,", true),
+            (", gzip, , ChUnKeD, \t, ", true),
+            ("chunked, gzip, ", false),
+            (", ,", false),
+        ] {
+            let req = TestRequest::default()
+                .insert_header((header::TRANSFER_ENCODING, value))
+                .finish();
+
+            assert_eq!(req.chunked().unwrap(), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn test_chunked_empty_final_header() {
+        let req = TestRequest::default()
+            .append_header((header::TRANSFER_ENCODING, "gzip, chunked"))
+            .append_header((header::TRANSFER_ENCODING, " , "))
+            .finish();
+
+        assert!(req.chunked().unwrap());
     }
 
     #[test]
