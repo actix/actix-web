@@ -47,6 +47,7 @@ actix-utils = "3"
 actix-web = { version = "4.23.1", default-features = false }
 
 derive_more = { version = "2", features = ["display", "error", "from"] }
+encoding_rs = "0.8"
 err-report = "0.1"
 futures-core = { version = "0.3.17", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
