@@ -89,20 +89,17 @@ pub trait HttpMessage: Sized {
         Ok(None)
     }
 
-    /// Check if request has chunked transfer encoding.
+    /// Check whether the final transfer coding is `chunked`.
     fn chunked(&self) -> Result<bool, ParseError> {
-        if let Some(encodings) = self.headers().get(header::TRANSFER_ENCODING) {
-            if let Ok(s) = encodings.to_str() {
-                Ok(s.rsplit(',')
-                    .next()
-                    .map(|token| token.trim().eq_ignore_ascii_case("chunked"))
-                    .unwrap_or(false))
-            } else {
-                Err(ParseError::Header)
-            }
-        } else {
-            Ok(false)
+        let mut last = None;
+
+        for value in self.headers().get_all(header::TRANSFER_ENCODING) {
+            last = Some(value.to_str().map_err(|_| ParseError::Header)?);
         }
+
+        Ok(last
+            .and_then(|value| value.rsplit(',').next())
+            .is_some_and(|token| token.trim().eq_ignore_ascii_case("chunked")))
     }
 }
 
@@ -248,5 +245,26 @@ mod tests {
             ))
             .finish();
         assert!(req.chunked().is_err());
+    }
+
+    #[test]
+    fn test_chunked_multiple_transfer_encoding_headers() {
+        let results = [("gzip", "chunked"), ("chunked", "gzip")].map(|(first, second)| {
+            TestRequest::default()
+                .append_header((header::TRANSFER_ENCODING, first))
+                .append_header((header::TRANSFER_ENCODING, second))
+                .finish()
+                .chunked()
+                .unwrap()
+        });
+
+        assert_eq!(results, [true, false]);
+
+        let req = TestRequest::default()
+            .append_header((header::TRANSFER_ENCODING, Bytes::from_static(b"\xff")))
+            .append_header((header::TRANSFER_ENCODING, "chunked"))
+            .finish();
+
+        assert!(matches!(req.chunked(), Err(ParseError::Header)));
     }
 }
