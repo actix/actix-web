@@ -1023,19 +1023,19 @@ impl ResourceDef {
             }
         }
 
-        let (re, names) = compile(&re, pattern);
+        let (re, names) = compile(&re, pattern, &segments);
 
         (PatternType::Dynamic(re, names), segments)
     }
 }
 
-/// A pattern's compiled regex and the names of its capture groups.
+/// A pattern's compiled regex and the names of its dynamic segments.
 struct Compiled {
     regex: Regex,
     names: Vec<&'static str>,
 }
 
-/// Names of a dynamic pattern's capture groups. While any definition holds them, new definitions
+/// Names of a pattern's dynamic segments. While any definition holds them, new definitions
 /// of the same pattern reuse its compiled regex.
 #[derive(Clone)]
 struct Names(Arc<Compiled>);
@@ -1056,7 +1056,7 @@ impl fmt::Debug for Names {
 
 /// Compiles a pattern's regex once while any definition uses it and hands out clones, which share
 /// the compiled program, since every worker builds the same routing table.
-fn compile(re: &str, pattern: &str) -> (Regex, Names) {
+fn compile(re: &str, pattern: &str, segments: &[PatternSegment]) -> (Regex, Names) {
     static COMPILED: OnceLock<Mutex<HashMap<String, Weak<Compiled>>>> = OnceLock::new();
 
     let mut compiled = COMPILED
@@ -1073,10 +1073,14 @@ fn compile(re: &str, pattern: &str) -> (Regex, Names) {
         Err(err) => panic!("Wrong path pattern: \"{}\" {}", pattern, err),
     };
 
-    // `Box::leak(Box::new(name))` is an intentional memory leak, once per compiled pattern.
-    let names = regex
-        .capture_names()
-        .filter_map(|name| name.map(|name| Box::leak(Box::new(name.to_owned())).as_str()))
+    // Custom regexes can contain named groups. Only route parameters belong in the path.
+    // Leak each parameter name once per compiled pattern.
+    let names = segments
+        .iter()
+        .filter_map(|segment| match segment {
+            PatternSegment::Var(name) => Some(Box::leak(Box::new(name.clone())).as_str()),
+            PatternSegment::Const(_) => None,
+        })
         .collect();
 
     // drop entries for patterns no definition uses, whenever the map's size reaches a power of two
@@ -1326,6 +1330,37 @@ mod tests {
         assert!(!re.is_match("/XXXXXX"));
 
         assert_captures!(re, "/012345" => "", id = "012345");
+    }
+
+    #[test]
+    fn inner_named_group_is_not_a_path_parameter() {
+        let resource = ResourceDef::new("/{id:(?P<sub>x)?y}");
+
+        for input in ["/y", "/xy"] {
+            assert!(resource.is_match(input));
+            assert_eq!(resource.find_match(input), Some(input.len()));
+
+            let mut path = Path::new(input);
+            assert!(resource.capture_match_info(&mut path));
+            assert_eq!(path.get("id"), Some(&input[1..]));
+            assert_eq!(path.get("sub"), None);
+        }
+    }
+
+    #[test]
+    fn inner_named_group_in_pattern_set() {
+        let resource = ResourceDef::new(["/other", "/{id:(?P<sub>x)?y}/{name}"]);
+
+        assert_captures!(resource, "/y/ann" => "", id = "y", name = "ann");
+    }
+
+    #[test]
+    fn inner_named_group_at_segment_limit() {
+        let resource = ResourceDef::new(
+            "/{a}/{b}/{c}/{d}/{e}/{f}/{g}/{h}/{i}/{j}/{k}/{l}/{m}/{n}/{o}/{z:(?P<w>q)}",
+        );
+
+        assert_captures!(resource, "/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/q" => "", z = "q");
     }
 
     #[test]
