@@ -9,7 +9,6 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use futures_core::ready;
 use pin_project_lite::pin_project;
 
 use super::{BodySize, BoxBody};
@@ -477,27 +476,24 @@ pin_project! {
     pub(crate) struct MessageBodyMapErr<B, F> {
         #[pin]
         body: B,
-        mapper: Option<F>,
+        mapper: F,
     }
 }
 
 impl<B, F, E> MessageBodyMapErr<B, F>
 where
     B: MessageBody,
-    F: FnOnce(B::Error) -> E,
+    F: FnMut(B::Error) -> E,
 {
     pub(crate) fn new(body: B, mapper: F) -> Self {
-        Self {
-            body,
-            mapper: Some(mapper),
-        }
+        Self { body, mapper }
     }
 }
 
 impl<B, F, E> MessageBody for MessageBodyMapErr<B, F>
 where
     B: MessageBody,
-    F: FnOnce(B::Error) -> E,
+    F: FnMut(B::Error) -> E,
     E: Into<Box<dyn StdError>>,
 {
     type Error = E;
@@ -508,20 +504,12 @@ where
     }
 
     fn poll_next(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Bytes, Self::Error>>> {
-        let this = self.as_mut().project();
+        let this = self.project();
 
-        match ready!(this.body.poll_next(cx)) {
-            Some(Err(err)) => {
-                let f = self.as_mut().project().mapper.take().unwrap();
-                let mapped_err = (f)(err);
-                Poll::Ready(Some(Err(mapped_err)))
-            }
-            Some(Ok(val)) => Poll::Ready(Some(Ok(val))),
-            None => Poll::Ready(None),
-        }
+        this.body.poll_next(cx).map_err(this.mapper)
     }
 
     #[inline]
