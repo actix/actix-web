@@ -1,18 +1,20 @@
 use std::{
     cell::{Ref, RefMut},
+    convert::Infallible,
     fmt,
 };
 
 use actix_http::{
     body::{BoxBody, EitherBody, MessageBody},
     header::HeaderMap,
-    Extensions, Response, ResponseHead, StatusCode,
+    Extensions, Response, ResponseBuilder, ResponseHead, StatusCode,
 };
 #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
 use actix_http::{
     error::HttpError,
     header::{self, HeaderValue},
 };
+use bytes::{Bytes, BytesMut};
 #[cfg(feature = "cookies")]
 use cookie::Cookie;
 #[cfg(all(feature = "cookies-0_18", not(feature = "cookies")))]
@@ -357,6 +359,115 @@ impl From<Error> for HttpResponse {
     }
 }
 
+impl<I, E> From<Result<I, E>> for HttpResponse
+where
+    I: Into<HttpResponse>,
+    E: Into<Error>,
+{
+    fn from(res: Result<I, E>) -> Self {
+        match res {
+            Ok(val) => val.into(),
+            Err(err) => HttpResponse::from_error(err),
+        }
+    }
+}
+
+impl From<ResponseBuilder> for HttpResponse<EitherBody<()>> {
+    fn from(builder: ResponseBuilder) -> Self {
+        HttpResponse {
+            res: Response::from(builder),
+            error: None,
+        }
+    }
+}
+
+impl From<Infallible> for HttpResponse {
+    fn from(val: Infallible) -> Self {
+        match val {}
+    }
+}
+
+impl From<&'static str> for HttpResponse<&'static str> {
+    fn from(val: &'static str) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<&'static [u8]> for HttpResponse<&'static [u8]> {
+    fn from(val: &'static [u8]) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<String> for HttpResponse<String> {
+    fn from(val: String) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<&String> for HttpResponse<String> {
+    fn from(val: &String) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<Vec<u8>> for HttpResponse<Vec<u8>> {
+    fn from(val: Vec<u8>) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<&Vec<u8>> for HttpResponse<Vec<u8>> {
+    fn from(val: &Vec<u8>) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<Bytes> for HttpResponse<Bytes> {
+    fn from(val: Bytes) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<BytesMut> for HttpResponse<BytesMut> {
+    fn from(val: BytesMut) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
+impl From<bytestring::ByteString> for HttpResponse<bytestring::ByteString> {
+    fn from(val: bytestring::ByteString) -> Self {
+        HttpResponse {
+            res: Response::from(val),
+            error: None,
+        }
+    }
+}
+
 impl<B> From<HttpResponse<B>> for Response<B> {
     fn from(res: HttpResponse<B>) -> Self {
         // this impl will always be called as part of dispatcher
@@ -433,7 +544,7 @@ mod tests {
     use static_assertions::assert_impl_all;
 
     use super::*;
-    use crate::http::header::COOKIE;
+    use crate::http::header::{CONTENT_TYPE, COOKIE};
 
     assert_impl_all!(HttpResponse: Responder);
     assert_impl_all!(HttpResponse<String>: Responder);
@@ -448,6 +559,53 @@ mod tests {
             .finish();
         let dbg = format!("{:?}", resp);
         assert!(dbg.contains("HttpResponse"));
+    }
+
+    #[test]
+    fn from_body_types() {
+        fn assert_ok<B>(res: impl Into<HttpResponse<B>>, content_type: &str) {
+            let res = res.into();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                res.headers().get(CONTENT_TYPE).unwrap().to_str().unwrap(),
+                content_type
+            );
+            assert!(res.error().is_none());
+        }
+
+        let text = "text/plain; charset=utf-8";
+        assert_ok("test", text);
+        let string = "test".to_owned();
+        assert_ok(&string, text);
+        assert_ok(string, text);
+        assert_ok(bytestring::ByteString::from_static("test"), text);
+
+        let binary = "application/octet-stream";
+        assert_ok(b"test".as_ref(), binary);
+        let vec = b"test".to_vec();
+        assert_ok(&vec, binary);
+        assert_ok(vec, binary);
+        assert_ok(Bytes::from_static(b"test"), binary);
+        assert_ok(BytesMut::from("test"), binary);
+    }
+
+    #[test]
+    fn from_response_builder() {
+        let res = HttpResponse::from(Response::build(StatusCode::ACCEPTED));
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        assert!(res.error().is_none());
+    }
+
+    #[test]
+    fn from_result() {
+        let res = HttpResponse::from(Ok::<_, Error>(HttpResponse::Accepted()));
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        assert!(res.error().is_none());
+
+        let err = crate::error::ErrorBadRequest("error");
+        let res = HttpResponse::from(Err::<HttpResponse, _>(err));
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(res.error().is_some());
     }
 }
 

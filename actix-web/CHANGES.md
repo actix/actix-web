@@ -29,6 +29,8 @@
 - Make `guard::Host()` ignore ASCII case when matching host names.
 - Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
 - `TestRequest::to_srv_response()` now preserves the response's error.
+- Implement `From` for `HttpResponse` for the same types as `actix_http::Response`: string and byte body types, `Result`, `actix_http::ResponseBuilder`, and `Infallible`.
+- `ServiceRequest::into_response()` now takes `impl Into<HttpResponse<B>>` instead of `impl Into<Response<B>>` and no longer drops the response's error.
 
 [#3758]: https://github.com/actix/actix-web/issues/3758
 
