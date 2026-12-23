@@ -481,3 +481,59 @@ async fn h2_no_content_during_upload_has_an_empty_body() {
         .unwrap();
     assert!(body.is_empty());
 }
+
+#[tokio::test(flavor = "local")]
+async fn h2_unread_response_does_not_block_other_uploads() {
+    const LEN: usize = 1024 * 1024;
+
+    // reads each request body and answers every chunk with one byte
+    let srv = test_server(|| {
+        HttpService::build()
+            // one upload can use the whole connection window
+            .h2_initial_window_size(65_535)
+            .h2_initial_connection_window_size(65_535)
+            .h2(|mut req: Request| async move {
+                let acks = req
+                    .take_payload()
+                    .map(|chunk| chunk.map(|_| Bytes::from_static(b"x")));
+                Ok::<_, Infallible>(Response::ok().set_body(BodyStream::new(acks)))
+            })
+            .openssl(tls_config())
+            .map_err(|_| ())
+    })
+    .await;
+
+    let client = h2_client();
+    let mut held = client
+        .post(srv.surl("/"))
+        .send_body(vec![0; LEN])
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("client did not return")
+        .unwrap();
+
+    // hold the response before it is read, then twice after reading resumed the upload
+    for reads in 0..3 {
+        async {
+            let mut res = client
+                .post(srv.surl("/"))
+                .send_body(vec![0; LEN])
+                .await
+                .unwrap();
+            res.body().await.unwrap();
+        }
+        .timeout(Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|_| panic!("upload stalled after {reads} reads"));
+
+        // the upload advances only once no response chunk is ready
+        while futures_util::poll!(held.next()).is_ready() {}
+        held.next().await.unwrap().unwrap();
+    }
+
+    held.body()
+        .timeout(Duration::from_secs(15))
+        .await
+        .expect("held upload did not resume")
+        .unwrap();
+}

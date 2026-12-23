@@ -4,9 +4,11 @@
 //! first, the returned payload also drives the rest of the upload.
 
 use std::{
+    cell::RefCell,
     future::Future,
     io,
     pin::{pin, Pin},
+    rc::Rc,
     task::{Context, Poll},
 };
 
@@ -38,8 +40,21 @@ use super::{
 };
 use crate::BoxError;
 
-/// Body upload that is still in progress. Fails only if the body itself fails.
-type Upload = LocalBoxFuture<'static, Result<(), SendRequestError>>;
+/// Body upload that is still in progress.
+struct Upload {
+    /// Fails only if the body itself fails.
+    fut: LocalBoxFuture<'static, Result<(), SendRequestError>>,
+    send: Rc<RefCell<SendStream<Bytes>>>,
+}
+
+impl Upload {
+    /// Returns unused send capacity to the connection, which shares it between all of its streams.
+    ///
+    /// Call this whenever the upload may not be polled for a while. The next poll reserves again.
+    fn release_capacity(&self) {
+        self.send.borrow_mut().reserve_capacity(0);
+    }
+}
 
 /// Sends a request and returns the response head and payload as soon as the head is available.
 ///
@@ -136,7 +151,14 @@ where
         Ok((response, send)) => {
             io.on_release(false);
 
-            let upload = (!eof).then(|| Box::pin(send_body(body, send)) as Upload);
+            let upload = (!eof).then(|| {
+                let send = Rc::new(RefCell::new(send));
+
+                Upload {
+                    fut: Box::pin(send_body(body, Rc::clone(&send))),
+                    send,
+                }
+            });
             (response, upload)
         }
         Err(err) => {
@@ -160,6 +182,10 @@ where
 
     let (parts, body) = res.into_parts();
     let rejected = parts.status.is_client_error() || parts.status.is_server_error();
+
+    if let Some(upload) = &upload {
+        upload.release_capacity();
+    }
 
     if head_req || body.is_end_stream() {
         if !rejected {
@@ -197,8 +223,8 @@ fn poll_upload(
     upload: &mut Option<Upload>,
     cx: &mut Context<'_>,
 ) -> Poll<Result<(), SendRequestError>> {
-    if let Some(fut) = upload {
-        let res = ready!(fut.as_mut().poll(cx));
+    if let Some(pending) = upload {
+        let res = ready!(pending.fut.as_mut().poll(cx));
         *upload = None;
         return Poll::Ready(res);
     }
@@ -229,6 +255,11 @@ fn response_payload(
             match Pin::new(payload).poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
                     received += bytes.len() as u64;
+
+                    if let Some(upload) = &upload {
+                        upload.release_capacity();
+                    }
+
                     return Poll::Ready(Some(Ok(bytes)));
                 }
                 Poll::Ready(Some(Err(PayloadError::Http2Payload(err))))
@@ -273,7 +304,7 @@ fn response_payload(
 ///
 /// Returns early without an error if the server resets the stream or the connection fails, because
 /// the response future reports that, or a response that arrived before it.
-async fn send_body<B>(body: B, mut send: SendStream<Bytes>) -> Result<(), SendRequestError>
+async fn send_body<B>(body: B, send: Rc<RefCell<SendStream<Bytes>>>) -> Result<(), SendRequestError>
 where
     B: MessageBody,
     B::Error: Into<BoxError>,
@@ -283,7 +314,7 @@ where
     loop {
         let chunk = poll_fn(|cx| {
             // the body can stay pending for as long as it likes, so watch for a reset here too
-            if send.poll_reset(cx).is_ready() {
+            if send.borrow_mut().poll_reset(cx).is_ready() {
                 return Poll::Ready(None);
             }
 
@@ -295,26 +326,36 @@ where
             Some(Some(Ok(chunk))) => chunk,
             Some(Some(Err(err))) => {
                 // the response handle keeps the stream open, so dropping `send` is not enough
-                send.send_reset(Reason::CANCEL);
+                send.borrow_mut().send_reset(Reason::CANCEL);
                 return Err(SendRequestError::Body(err.into()));
             }
             Some(None) => {
-                let _ = send.send_data(Bytes::new(), true);
+                let _ = send.borrow_mut().send_data(Bytes::new(), true);
                 return Ok(());
             }
             None => return Ok(()),
         };
 
         while !chunk.is_empty() {
-            send.reserve_capacity(chunk.len());
+            let cap = poll_fn(|cx| {
+                let mut send = send.borrow_mut();
 
-            let Some(Ok(cap)) = poll_fn(|cx| send.poll_capacity(cx)).await else {
-                return Ok(());
+                // reserve on every poll because the capacity may have been released since the last
+                send.reserve_capacity(chunk.len());
+                send.poll_capacity(cx)
+            })
+            .await;
+
+            let cap = match cap {
+                // capacity that was announced and then released
+                Some(Ok(0)) => continue,
+                Some(Ok(cap)) => cap,
+                _ => return Ok(()),
             };
 
             let bytes = chunk.split_to(cap.min(chunk.len()));
 
-            if send.send_data(bytes, false).is_err() {
+            if send.borrow_mut().send_data(bytes, false).is_err() {
                 return Ok(());
             }
         }
