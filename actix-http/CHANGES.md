@@ -18,6 +18,7 @@
 - Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
 - Reset reused response heads to HTTP/1.1 so new responses do not inherit the previous response's version or keep-alive default.
 - Disable keep-alive when `ServiceConfigBuilder::keep_alive()` receives `KeepAlive::Timeout(Duration::ZERO)`, matching `ServiceConfig::new()`.
+- End `h1::Payload` after it returns the error from a dropped sender.
 - Prevent a panic when a writer calls the sender while formatting `h1::Payload` with `Debug`.
 - Raise the default incoming WebSocket frame payload limit in `ws::Codec` from 64 KiB to 1 MiB.
 - Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
