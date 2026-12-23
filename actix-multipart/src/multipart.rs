@@ -969,6 +969,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn empty_chunks_wake_multipart() {
+        let (body, headers) = crate::test::create_form_data_payload_and_headers_with_boundary(
+            "x",
+            "a",
+            None,
+            None,
+            Bytes::from_static(b"hello"),
+        );
+
+        for empties in [0, 15, 16, 30, 31, 40] {
+            let mut chunks = vec![Ok(body.slice(..10))];
+            chunks.extend((0..empties).map(|_| Ok(Bytes::new())));
+            chunks.push(Ok(body.slice(10..)));
+
+            let mut multipart = Multipart::new(&headers, stream::iter(chunks));
+            let mut field = loop {
+                let (waker, wakes) = futures_test::task::new_count_waker();
+                let mut cx = Context::from_waker(&waker);
+
+                if let Poll::Ready(field) = Pin::new(&mut multipart).poll_next(&mut cx) {
+                    break field.unwrap().unwrap();
+                }
+
+                // The input is always ready, so only the parser can schedule the next poll.
+                assert!(wakes.get() > 0, "missing wake with {empties} empty chunks");
+            };
+
+            assert_eq!(field.name(), Some("a"));
+            assert_eq!(field.bytes(5).await.unwrap().unwrap(), "hello");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_multipart() {
         let (sender, payload) = create_stream();
         let (bytes, headers) = create_double_request_with_header();
