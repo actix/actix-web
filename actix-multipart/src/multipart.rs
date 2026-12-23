@@ -11,7 +11,7 @@ use actix_web::{
     dev,
     error::{ParseError, PayloadError},
     http::header::{self, ContentDisposition, HeaderMap, HeaderName, HeaderValue},
-    web::{self, Bytes},
+    web::{self, Buf as _, Bytes},
     HttpRequest,
 };
 use futures_core::stream::Stream;
@@ -257,6 +257,12 @@ struct Inner {
 
 impl Inner {
     fn read_field_headers(payload: &mut PayloadBuffer) -> Result<Option<HeaderMap>, Error> {
+        // The boundary line already consumed its CRLF. A blank line here means no headers.
+        if payload.buf.starts_with(b"\r\n") {
+            payload.buf.advance(2);
+            return Ok(Some(HeaderMap::new()));
+        }
+
         match payload.read_until(b"\r\n\r\n")? {
             None => {
                 if payload.eof {
@@ -738,6 +744,47 @@ mod tests {
         let mut multipart = Multipart::new(&headers, payload);
         let res = multipart.next().await.unwrap();
         assert_matches!(res, Err(Error::Incomplete));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn headerless_part_preserves_next_part() {
+        let bytes = Bytes::from_static(
+            b"--abc\r\n\r\nhello\r\n\
+            --abc\r\nContent-Type: text/plain\r\n\r\nworld\r\n\
+            --abc--\r\n",
+        );
+        let headers = create_header("multipart/mixed; boundary=abc");
+        let mut multipart = Multipart::new(&headers, stream::once(async { Ok(bytes) }));
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert!(field.headers().is_empty());
+        assert_eq!(get_whole_field(&mut field).await, "hello");
+        drop(field);
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert_eq!(field.content_type(), Some(&mime::TEXT_PLAIN));
+        assert_eq!(get_whole_field(&mut field).await, "world");
+        drop(field);
+
+        assert!(multipart.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn headerless_part_with_split_blank_line() {
+        let headers = create_header("multipart/mixed; boundary=abc");
+        let payload = stream::iter([
+            Ok(Bytes::from_static(b"--abc\r\n\r")),
+            Ok(Bytes::from_static(b"\nhello\r\n--abc--\r\n")),
+        ])
+        .interleave_pending();
+        let mut multipart = Multipart::new(&headers, payload);
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert!(field.headers().is_empty());
+        assert_eq!(get_whole_field(&mut field).await, "hello");
+        drop(field);
+
+        assert!(multipart.next().await.is_none());
     }
 
     #[tokio::test(flavor = "local")]
