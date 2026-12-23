@@ -485,20 +485,17 @@ impl Inner {
 
             let field_content_disposition = field_headers
                 .get(&header::CONTENT_DISPOSITION)
-                .and_then(|cd| ContentDisposition::from_raw(cd).ok())
-                .filter(|content_disposition| {
-                    matches!(
-                        content_disposition.disposition,
-                        header::DispositionType::FormData,
-                    )
-                });
+                .and_then(|cd| ContentDisposition::from_raw(cd).ok());
 
             let form_field_name = if self.content_type.subtype() == mime::FORM_DATA {
                 // According to RFC 7578 §4.2, which relates to "multipart/form-data" requests
                 // specifically, fields must have a Content-Disposition header, its disposition
                 // type must be set as "form-data", and it must have a name parameter.
 
-                let Some(cd) = &field_content_disposition else {
+                let Some(cd) = field_content_disposition
+                    .as_ref()
+                    .filter(|cd| cd.is_form_data())
+                else {
                     return Poll::Ready(Some(Err(Error::ContentDispositionMissing)));
                 };
 
@@ -1191,6 +1188,43 @@ mod tests {
         let mut multipart = Multipart::new(&headers, payload);
         let res = multipart.next().await.unwrap();
         res.unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn mixed_preserves_content_disposition() {
+        let headers = create_header("multipart/mixed; boundary=abc");
+
+        for (disposition, expected) in [
+            ("attachment", DispositionType::Attachment),
+            ("inline", DispositionType::Inline),
+        ] {
+            let body = format!(
+                "--abc\r\nContent-Disposition: {disposition}; name=\"a\"; filename=\"a.txt\"\r\n\
+                 \r\nhello\r\n--abc--\r\n"
+            );
+            let mut multipart = Multipart::new(&headers, stream::iter([Ok(Bytes::from(body))]));
+            let field = multipart.next().await.unwrap().unwrap();
+
+            assert!(field.headers().contains_key(header::CONTENT_DISPOSITION));
+            let cd = field.content_disposition().unwrap();
+            assert_eq!(cd.disposition, expected);
+            assert_eq!(cd.get_filename(), Some("a.txt"));
+            assert_eq!(field.name(), Some("a"));
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn form_data_rejects_attachment_disposition() {
+        let headers = create_header("multipart/form-data; boundary=abc");
+        let body = Bytes::from_static(
+            b"--abc\r\nContent-Disposition: attachment; name=\"a\"\r\n\r\nhello\r\n--abc--\r\n",
+        );
+        let mut multipart = Multipart::new(&headers, stream::iter([Ok(body)]));
+
+        assert_matches!(
+            multipart.next().await.unwrap(),
+            Err(Error::ContentDispositionMissing)
+        );
     }
 
     #[tokio::test(flavor = "local")]
