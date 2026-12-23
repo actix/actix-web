@@ -1961,6 +1961,52 @@ mod tests {
         assert!(body.contains("<a href=\"/nested/folder%20%26%20more\">folder &amp; more/</a>"));
     }
 
+    #[tokio::test(flavor = "local")]
+    async fn test_directory_listing_encoded_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let service = test::init_service(
+            App::new().service(Files::new("/", root.path()).show_files_listing()),
+        )
+        .await;
+
+        for (name, path, display) in [
+            ("mydir", "/mydir/", "mydir"),
+            ("my dir", "/my%20dir/", "my dir"),
+            ("猫", "/%E7%8C%AB/", "猫"),
+            ("100%", "/100%25/", "100%"),
+            ("a&b", "/a%26b/", "a&amp;b"),
+            ("%20", "/%2520/", "%20"),
+        ] {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("file.txt"), "hello").unwrap();
+
+            let req = TestRequest::with_uri(path).to_request();
+            let resp = test::call_service(&service, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let body = test::read_body(resp).await;
+            let body = str::from_utf8(&body).unwrap();
+            assert!(
+                body.contains(&format!("<title>Index of /{display}/</title>")),
+                "{body}"
+            );
+            assert!(
+                body.contains(&format!("<h1>Index of /{display}/</h1>")),
+                "{body}"
+            );
+
+            let (_, anchor) = body.split_once("<a href=\"").unwrap();
+            let (href, _) = anchor.split_once('"').unwrap();
+
+            let req = TestRequest::with_uri(href).to_request();
+            let resp = test::call_service(&service, req).await;
+            assert_eq!(resp.status(), StatusCode::OK, "GET {href}");
+            assert_eq!(href, format!("{path}file.txt"));
+            assert_eq!(test::read_body(resp).await, "hello");
+        }
+    }
+
     #[test]
     fn directory_public_api() {
         let dir = Directory {

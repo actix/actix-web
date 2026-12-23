@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix broken links in default directory listings when the request path contains percent-encoded characters. Show the decoded path in the page title and heading.
 - Stop `ChunkedReadFile` from panicking when polled again after a read error.
 - Apply `Files::path_filter()` to default directory listings. [#3207]
 - Apply `Files::path_filter()` to index files before serving them for directory requests.
