@@ -28,7 +28,7 @@
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 - Make `guard::Host()` ignore ASCII case when matching host names.
-- A matching method guard no longer contributes to the automatic `405 Method Not Allowed` response. A GET request to a missing path in a scope guarded by `guard::Get()` now returns `404 Not Found`.
+- Only method mismatches contribute to automatic `405 Method Not Allowed` responses and the `Allow` header. Without a method mismatch, the app now returns `404 Not Found` for missing paths in guarded scopes and for routes rejected by header or custom guards.
 - Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
 - `TestRequest::to_srv_response()` now preserves the response's error.
 - Fix `IntrospectionTree::report_externals_as_json()` to match `HttpRequest::url_for()` when nested scopes register the same external resource name.

@@ -552,7 +552,17 @@ async fn req(
     for &(k, v) in headers {
         r = r.insert_header((k, v));
     }
-    r.send().await.unwrap().status()
+
+    let response = r.send().await.unwrap();
+
+    if response.status() == StatusCode::NOT_FOUND {
+        assert!(
+            !response.headers().contains_key(http::header::ALLOW),
+            "path: {path}, headers: {headers:?}"
+        );
+    }
+
+    response.status()
 }
 
 #[actix_web::test]
@@ -561,8 +571,8 @@ async fn test_guard_obj_header() {
 
     for (headers, expected) in [
         (&[("x-ver", "1")][..], StatusCode::OK),
-        (&[("x-ver", "wrong")][..], StatusCode::METHOD_NOT_ALLOWED),
-        (&[][..], StatusCode::METHOD_NOT_ALLOWED),
+        (&[("x-ver", "wrong")][..], StatusCode::NOT_FOUND),
+        (&[][..], StatusCode::NOT_FOUND),
     ] {
         assert_eq!(
             req(&srv, http::Method::GET, "/test/guard_obj/header", headers).await,
@@ -608,7 +618,7 @@ async fn test_guard_obj_route_macro_and_coexistence() {
             &[("Accept", "text/plain"), ("x-secret", "allow")]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 
     assert_eq!(
@@ -619,7 +629,7 @@ async fn test_guard_obj_route_macro_and_coexistence() {
             &[("Accept", "image/*"), ("x-secret", "wrong")]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -630,7 +640,7 @@ async fn test_guard_obj_combinators_and_custom() {
     for path in ["/test/guard_obj/combo", "/test/guard_obj/multi_attr"] {
         for (headers, expected) in [
             (&[("x-a", "1"), ("x-b", "2")][..], StatusCode::OK),
-            (&[("x-a", "1")][..], StatusCode::METHOD_NOT_ALLOWED),
+            (&[("x-a", "1")][..], StatusCode::NOT_FOUND),
         ] {
             assert_eq!(
                 req(&srv, http::Method::GET, path, headers).await,
@@ -659,6 +669,6 @@ async fn test_guard_obj_combinators_and_custom() {
             &[]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 }
