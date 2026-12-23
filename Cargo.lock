@@ -160,6 +160,7 @@ dependencies = [
  "assert_matches",
  "awc",
  "derive_more",
+ "encoding_rs",
  "err-report",
  "futures-core",
  "futures-test",

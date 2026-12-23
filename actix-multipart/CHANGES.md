@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Decode `Text<T>` fields using the charset in the field's `Content-Type` header. Use UTF-8 when the charset is absent.
+- Add `TextError::UnsupportedCharset` (415) and `TextError::Decode` (400) for unsupported charsets and invalid non-UTF-8 data.
 - Fix a stall when the multipart payload stream yields consecutive empty chunks.
 - Fix `Multipart` losing the body of a part with no headers and the headers of the next part.
 - Leave all limits unchanged when `form::Limits::try_consume_limits()` rejects a chunk.
