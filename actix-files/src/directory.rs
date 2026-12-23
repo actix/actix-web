@@ -1,9 +1,4 @@
-use std::{
-    fmt::Write,
-    fs::DirEntry,
-    io,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write, fs::DirEntry, io, path::PathBuf};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -53,44 +48,6 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Returns a percent encoded file URL path escaped for an HTML attribute.
-///
-/// ```plain
-/// " => &quot;
-/// & => &amp;
-/// ' => &#x27;
-/// < => &lt;
-/// > => &gt;
-/// ```
-macro_rules! encode_file_url {
-    ($path:ident) => {
-        v_html5escape::escape_fmt(
-            &$path
-                .split('/')
-                .map(|segment| utf8_percent_encode(segment, PATH_SEGMENT).to_string())
-                .collect::<Vec<_>>()
-                .join("/"),
-        )
-        .to_string()
-    };
-}
-
-/// Returns HTML entity encoded formatter.
-///
-/// ```plain
-/// " => &quot;
-/// & => &amp;
-/// ' => &#x27;
-/// < => &lt;
-/// > => &gt;
-/// / => &#x2f;
-/// ```
-macro_rules! encode_file_name {
-    ($entry:ident) => {
-        v_htmlescape::escape_fmt(&$entry.file_name().to_string_lossy())
-    };
-}
-
 pub(crate) fn directory_listing(
     dir: &Directory,
     req: &HttpRequest,
@@ -98,14 +55,16 @@ pub(crate) fn directory_listing(
 ) -> Result<ServiceResponse, io::Error> {
     let index_of = format!("Index of {}", req.path());
     let mut body = String::new();
-    let base = Path::new(req.path());
+
+    // The request path is already URL-encoded. Only the entry name needs percent-encoding.
+    let base = v_html5escape::escape_fmt(req.path().trim_end_matches('/'));
 
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
             let entry = entry.unwrap();
-            let entry_path = entry.path();
 
             if let Some(filter) = path_filter {
+                let entry_path = entry.path();
                 let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
                     continue;
                 };
@@ -115,32 +74,20 @@ pub(crate) fn directory_listing(
                 }
             }
 
-            let p = match entry_path.strip_prefix(&dir.path) {
-                Ok(p) if cfg!(windows) => base.join(p).to_string_lossy().replace('\\', "/"),
-                Ok(p) => base.join(p).to_string_lossy().into_owned(),
-                Err(_) => continue,
+            let Ok(metadata) = entry.metadata() else {
+                continue;
             };
 
-            // if file is a directory, add '/' to the end of the name
-            if let Ok(metadata) = entry.metadata() {
-                if metadata.is_dir() {
-                    let _ = write!(
-                        body,
-                        "<li><a href=\"{}\">{}/</a></li>",
-                        encode_file_url!(p),
-                        encode_file_name!(entry),
-                    );
-                } else {
-                    let _ = write!(
-                        body,
-                        "<li><a href=\"{}\">{}</a></li>",
-                        encode_file_url!(p),
-                        encode_file_name!(entry),
-                    );
-                }
-            } else {
-                continue;
-            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let suffix = if metadata.is_dir() { "/" } else { "" };
+
+            let _ = write!(
+                body,
+                "<li><a href=\"{base}/{}\">{}{suffix}</a></li>",
+                utf8_percent_encode(&name, PATH_SEGMENT),
+                v_htmlescape::escape_fmt(&name),
+            );
         }
     }
 
