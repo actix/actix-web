@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prevent `header::HttpDate` from panicking when formatting or converting dates before 1970 or after 9999 to header values.
 - Prevent `BoxBody` from panicking when a streaming body returns more than one error.
 - Accept WebSocket handshakes when `websocket` appears on a later `Upgrade` header line.
 - Return `ProtocolError::InvalidLength` when `ws::Codec` encodes a Close, Ping, or Pong frame with a payload over 125 bytes.

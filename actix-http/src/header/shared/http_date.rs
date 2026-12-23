@@ -8,10 +8,26 @@ use crate::{
 };
 
 /// A timestamp with HTTP-style formatting and parsing.
+///
+/// For dates before 1970 or after 9999, [`try_into_value()`](TryIntoHeaderValue::try_into_value)
+/// returns an error and [`Display`](fmt::Display) prints `<invalid HTTP date>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HttpDate(SystemTime);
 
 impl_more::impl_newtype_from_into!(HttpDate [<=>] SystemTime);
+
+impl HttpDate {
+    fn checked_date(self) -> Option<httpdate::HttpDate> {
+        // httpdate panics before the Unix epoch and from 10000-01-01 00:00:00 UTC.
+        let elapsed = self.0.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+
+        if elapsed.as_secs() >= 253_402_300_800 {
+            return None;
+        }
+
+        Some(httpdate::HttpDate::from(self.0))
+    }
+}
 
 impl FromStr for HttpDate {
     type Err = ParseError;
@@ -26,7 +42,10 @@ impl FromStr for HttpDate {
 
 impl fmt::Display for HttpDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        httpdate::HttpDate::from(self.0).fmt(f)
+        match self.checked_date() {
+            Some(date) => date.fmt(f),
+            None => f.write_str("<invalid HTTP date>"),
+        }
     }
 }
 
@@ -34,11 +53,16 @@ impl TryIntoHeaderValue for HttpDate {
     type Error = InvalidHeaderValue;
 
     fn try_into_value(self) -> Result<HeaderValue, Self::Error> {
+        let Some(date) = self.checked_date() else {
+            // InvalidHeaderValue has no public constructor. A NUL byte always fails validation.
+            return HeaderValue::from_bytes(b"\0");
+        };
+
         let mut buf = BytesMut::with_capacity(DATE_VALUE_LENGTH);
         let mut wrt = MutWriter(&mut buf);
 
         // unwrap: date output is known to be well formed and of known length
-        write!(wrt, "{}", self).unwrap();
+        write!(wrt, "{date}").unwrap();
 
         HeaderValue::from_maybe_shared(buf.split().freeze())
     }
@@ -46,9 +70,40 @@ impl TryIntoHeaderValue for HttpDate {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn before_epoch() {
+        let date = HttpDate::from(UNIX_EPOCH - Duration::from_secs(1));
+
+        assert!(date.try_into_value().is_err());
+        assert_eq!(date.to_string(), "<invalid HTTP date>");
+    }
+
+    #[test]
+    fn year_10000() {
+        let date = HttpDate::from(UNIX_EPOCH + Duration::from_secs(253_402_300_800));
+
+        assert!(date.try_into_value().is_err());
+        assert_eq!(date.to_string(), "<invalid HTTP date>");
+    }
+
+    #[test]
+    fn supported_date_bounds() {
+        let last = UNIX_EPOCH + Duration::from_secs(253_402_300_799);
+
+        for (time, expected) in [
+            (UNIX_EPOCH, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (last, "Fri, 31 Dec 9999 23:59:59 GMT"),
+        ] {
+            let date = HttpDate::from(time);
+
+            assert_eq!(date.try_into_value().unwrap(), expected);
+            assert_eq!(date.to_string(), expected);
+        }
+    }
 
     #[test]
     fn date_header() {
