@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
 - Stop `ChunkedReadFile` from panicking when polled again after a read error.
 - Apply `Files::path_filter()` to default directory listings. [#3207]
 - Apply `Files::path_filter()` to index files before serving them for directory requests.

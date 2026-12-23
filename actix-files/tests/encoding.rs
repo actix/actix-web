@@ -163,3 +163,124 @@ async fn partial_range_response_encoding() {
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
     assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
 }
+
+#[tokio::test(flavor = "local")]
+async fn compressed_non_success_responses_omit_content_encoding() {
+    let br_len = std::fs::metadata("./tests/utf8.txt.br").unwrap().len();
+    let expected_unsatisfiable = format!("bytes */{br_len}");
+
+    let srv =
+        test::init_service(App::new().service(Files::new("/", "./tests").try_compressed())).await;
+
+    let req = TestRequest::with_uri("/utf8.txt")
+        .insert_header((header::ACCEPT_ENCODING, "br"))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_ENCODING),
+        Some(&HeaderValue::from_static("br"))
+    );
+    assert_eq!(
+        res.headers().get(header::VARY),
+        Some(&HeaderValue::from_static("accept-encoding"))
+    );
+    let etag = res.headers().get(header::ETAG).unwrap().clone();
+
+    // 304 keeps ETag and Vary, drops Content-Encoding and representation metadata.
+    let req = TestRequest::with_uri("/utf8.txt")
+        .insert_header((header::ACCEPT_ENCODING, "br"))
+        .insert_header((header::IF_NONE_MATCH, etag))
+        .to_request();
+    let res = test::call_service(&srv, req).await;
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert!(res.headers().contains_key(header::ETAG));
+    assert_eq!(
+        res.headers().get(header::VARY),
+        Some(&HeaderValue::from_static("accept-encoding"))
+    );
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_DISPOSITION,
+        header::CONTENT_ENCODING,
+        header::LAST_MODIFIED,
+        header::ACCEPT_RANGES,
+    ] {
+        assert!(!res.headers().contains_key(&name), "304 should omit {name}");
+    }
+    assert!(test::read_body(res).await.is_empty());
+
+    // 412 and 416 keep validators (ETag, Last-Modified) and drop body metadata; 400 drops all.
+    let error_cases = [
+        (
+            header::IF_MATCH,
+            HeaderValue::from_static("\"stale\""),
+            StatusCode::PRECONDITION_FAILED,
+            None,
+            true,
+        ),
+        (
+            header::RANGE,
+            HeaderValue::from_static("bytes=999999-"),
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            Some(expected_unsatisfiable.as_str()),
+            true,
+        ),
+        (
+            header::RANGE,
+            HeaderValue::from_bytes(b"bytes=0-\xff").unwrap(),
+            StatusCode::BAD_REQUEST,
+            None,
+            false,
+        ),
+    ];
+
+    for (req_header, req_value, expected_status, expected_content_range, expect_validators) in
+        error_cases
+    {
+        let req = TestRequest::with_uri("/utf8.txt")
+            .insert_header((header::ACCEPT_ENCODING, "br"))
+            .insert_header((req_header, req_value))
+            .to_request();
+        let res = test::call_service(&srv, req).await;
+
+        assert_eq!(res.status(), expected_status);
+        assert_eq!(
+            res.headers()
+                .get(header::CONTENT_RANGE)
+                .map(|val| val.to_str().unwrap()),
+            expected_content_range
+        );
+        if expect_validators {
+            assert!(
+                res.headers().contains_key(header::ETAG),
+                "{expected_status} should include ETag"
+            );
+            assert!(
+                res.headers().contains_key(header::LAST_MODIFIED),
+                "{expected_status} should include Last-Modified"
+            );
+        } else {
+            assert!(
+                !res.headers().contains_key(header::ETAG),
+                "{expected_status} should omit ETag"
+            );
+            assert!(
+                !res.headers().contains_key(header::LAST_MODIFIED),
+                "{expected_status} should omit Last-Modified"
+            );
+        }
+        for name in [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+        ] {
+            assert!(
+                !res.headers().contains_key(&name),
+                "{expected_status} should omit {name}"
+            );
+        }
+        assert!(test::read_body(res).await.is_empty());
+    }
+}
