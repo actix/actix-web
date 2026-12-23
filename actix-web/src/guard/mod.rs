@@ -28,6 +28,28 @@
 //! Guards can prevent resource definitions from overlapping which, when only considering paths,
 //! would result in inaccessible routes. See the [`Host`] guard for an example of virtual hosting.
 //!
+//! # The `Allow` header
+//!
+//! When a built-in method guard rejects a request, Actix Web records the method the guard expects.
+//! For example, [`Get()`] records `GET` for a `POST` request. Actix Web records each method at most
+//! once per request. A method guard records nothing if it matches or if an earlier guard prevents
+//! it from running.
+//!
+//! If any methods were recorded, the built-in default services return `405 Method Not Allowed` with
+//! an [`Allow`](crate::http::header::Allow) header that lists those methods.
+//!
+//! If no methods were recorded, the built-in default services omit `Allow`.
+//!
+//! - An app or scope returns `404 Not Found`. For example, a `GET` request can pass a scope's
+//!   [`Get()`] guard but match no path in that scope.
+//! - A matched resource returns `405 Method Not Allowed` if none of its routes match. This can
+//!   happen when a [`Header()`] guard rejects the request.
+//!
+//! [RFC 9110 §15.5.6] requires an `Allow` header on every `405` response. You can set the header
+//! explicitly in a custom [`Resource::default_service()`](crate::Resource::default_service).
+//!
+//! [RFC 9110 §15.5.6]: https://www.rfc-editor.org/info/rfc9110/#section-15.5.6
+//!
 //! # Examples
 //!
 //! In the following code, the `/guarded` resource has one defined route whose handler will only be
