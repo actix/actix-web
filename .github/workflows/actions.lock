@@ -39,7 +39,7 @@ workflows:
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'embarkstudios/cargo-deny-action@v2.1.5'
         - 'giraffate/clippy-action@v1.0.1'
-        - 'taiki-e/cache-cargo-install-action@v3.0.8'
+        - 'taiki-e/cache-cargo-install-action@v3.0.9'
         - 'taiki-e/install-action@v2.91.1'
         - 'useblacksmith/checkout@v1.8.3'
         - 'zizmorcore/zizmor-action@v0.9.2'
@@ -168,9 +168,9 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/cache-cargo-install-action@v3.0.8':
-        ref: 'v3.0.8'
-        commit: 'sha1-9ee83daaa7b96a6fab930949ecf1122bba04a389'
+    'taiki-e/cache-cargo-install-action@v3.0.9':
+        ref: 'v3.0.9'
+        commit: 'sha1-ff732f58f8cb7e73ed886cac63425e7da167a519'
         owner_id: 43724913
         repo_id: 588643148
         uses:
