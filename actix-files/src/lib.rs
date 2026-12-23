@@ -1962,17 +1962,20 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn test_directory_listing_encoded_parent_href() {
+    async fn test_directory_listing_encoded_parent() {
         let root = tempfile::tempdir().unwrap();
         let service = test::init_service(
             App::new().service(Files::new("/", root.path()).show_files_listing()),
         )
         .await;
 
-        for (name, path) in [
-            ("mydir", "/mydir/"),
-            ("my dir", "/my%20dir/"),
-            ("猫", "/%E7%8C%AB/"),
+        for (name, path, display) in [
+            ("mydir", "/mydir/", "mydir"),
+            ("my dir", "/my%20dir/", "my dir"),
+            ("猫", "/%E7%8C%AB/", "猫"),
+            ("100%", "/100%25/", "100%"),
+            ("a&b", "/a%26b/", "a&amp;b"),
+            ("%20", "/%2520/", "%20"),
         ] {
             let dir = root.path().join(name);
             fs::create_dir(&dir).unwrap();
@@ -1984,6 +1987,15 @@ mod tests {
 
             let body = test::read_body(resp).await;
             let body = str::from_utf8(&body).unwrap();
+            assert!(
+                body.contains(&format!("<title>Index of /{display}/</title>")),
+                "{body}"
+            );
+            assert!(
+                body.contains(&format!("<h1>Index of /{display}/</h1>")),
+                "{body}"
+            );
+
             let (_, anchor) = body.split_once("<a href=\"").unwrap();
             let (href, _) = anchor.split_once('"').unwrap();
 

@@ -1,7 +1,7 @@
 use std::{fmt::Write, fs::DirEntry, io, path::PathBuf};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 use crate::PathFilter;
 
@@ -53,7 +53,8 @@ pub(crate) fn directory_listing(
     req: &HttpRequest,
     path_filter: Option<&PathFilter>,
 ) -> Result<ServiceResponse, io::Error> {
-    let index_of = format!("Index of {}", req.path());
+    let display_path = percent_decode_str(req.path()).decode_utf8_lossy();
+    let index_of = format!("Index of {}", v_html5escape::escape_fmt(&display_path));
     let mut body = String::new();
 
     // The request path is already URL-encoded. Only the entry name needs percent-encoding.
