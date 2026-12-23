@@ -61,14 +61,12 @@ impl<T: ResourcePath> Path<T> {
         self.path.path()
     }
 
-    /// Returns unprocessed part of the path.
+    /// Returns the unprocessed part of the path.
     ///
-    /// Returns empty string if no more is to be processed.
+    /// Returns an empty string if the path is exhausted or the offset splits a UTF-8 character.
     #[inline]
     pub fn unprocessed(&self) -> &str {
-        // clamp skip to path length
-        let skip = self.skip.min(self.as_str().len());
-        &self.path.path()[skip..]
+        self.as_str().get(self.skip..).unwrap_or_default()
     }
 
     /// Returns unprocessed part of the path.
@@ -76,13 +74,7 @@ impl<T: ResourcePath> Path<T> {
     #[deprecated(since = "0.6.0", note = "Use `.as_str()` or `.unprocessed()`.")]
     #[inline]
     pub fn path(&self) -> &str {
-        let skip = self.skip;
-        let path = self.path.path();
-        if skip <= path.len() {
-            &path[skip..]
-        } else {
-            ""
-        }
+        self.unprocessed()
     }
 
     /// Set new path.
@@ -380,6 +372,28 @@ mod tests {
         let mut path = Path::new("/new");
         path.skip_bytes(100);
         assert_eq!(path.path(), "");
+    }
+
+    #[test]
+    #[expect(deprecated)]
+    fn deprecated_path_handles_skip_inside_utf8_character() {
+        let mut path = Path::new("/é");
+        path.skip(2);
+
+        assert_eq!(path.path(), "");
+    }
+
+    #[test]
+    fn skip_inside_utf8_character_returns_empty_path() {
+        let mut path = Path::new("/é/tail");
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "é/tail");
+
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "");
+
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "/tail");
     }
 
     #[test]
