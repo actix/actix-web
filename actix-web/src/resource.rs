@@ -43,11 +43,8 @@ use crate::{
 /// );
 /// ```
 ///
-/// If no matching route is found, an empty 405 response is returned which includes an
-/// [appropriate Allow header][RFC 9110 §15.5.6]. This default behavior can be overridden using
-/// [`default_service()`](Self::default_service).
-///
-/// [RFC 9110 §15.5.6]: https://www.rfc-editor.org/info/rfc9110/#section-15.5.6
+/// If no route matches, the resource returns `405 Method Not Allowed` by default. See
+/// [`default_service()`](Self::default_service) for details and how to override this behavior.
 pub struct Resource<T = ResourceEndpoint> {
     endpoint: T,
     rdef: Patterns,
@@ -333,8 +330,8 @@ where
     /// Unlike [`Scope`]s, a `Resource` does _not_ inherit its parent's default service. You can
     /// use a [`Route`] as default service.
     ///
-    /// If a custom default service is not registered, an empty `405 Method Not Allowed` response
-    /// with an appropriate Allow header will be sent instead.
+    /// The built-in default service returns `405 Method Not Allowed`. It includes an
+    /// [`Allow` header](crate::guard#the-allow-header) only if a method guard rejected the request.
     ///
     /// # Examples
     /// ```
