@@ -19,14 +19,14 @@ fn path(input: Input) -> String {
     }
 }
 
-#[divan::bench(args = [Input::Quoted, Input::Unquoted])]
+#[divan::bench(sample_size = 32, args = [Input::Quoted, Input::Unquoted])]
 fn actix_router_requote_path(b: Bencher<'_, '_>, input: Input) {
     let quoter = Quoter::new(b"", b"");
     let path = path(input);
     b.bench_local(|| quoter.requote(divan::black_box(path.as_bytes())));
 }
 
-#[divan::bench(args = [Input::Quoted, Input::Unquoted])]
+#[divan::bench(sample_size = 32, args = [Input::Quoted, Input::Unquoted])]
 fn actix_router_percent_decode_path(b: Bencher<'_, '_>, input: Input) {
     let path = path(input);
     b.bench_local(|| {

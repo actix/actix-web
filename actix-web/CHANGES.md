@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Clamp `Cache-Control` delta-seconds values above `u32::MAX` to `u32::MAX` when parsing `max-age`, `s-maxage`, `max-stale`, and `min-fresh`.
+- Fix `guard::Header()` to match any value of a repeated header.
+- Preserve repeated values configured with `DefaultHeaders::add()` when the response lacks that header. For `Content-Type`, keep only the first default.
+- Fix `guard::Acceptable` treating `Accept: application/*+xml` as `application/*`.
+- Skip empty parameters in `ContentDisposition::from_raw()` so an extra semicolon does not hide the next parameter.
+- Preserve existing `Cookie` headers when using `TestRequest::cookie()` or `TestRequest::cookie_0_18()`.
+- `guard::Acceptable` now compares structured syntax suffixes such as `+json` and `+xml` when it checks for an exact media type match.
+- Preserve lone `%` signs and unknown format specifiers as literal text in `middleware::Logger` access logs.
 - Reject `Content-Range` byte ranges that end at or beyond the complete length and unsatisfied ranges without a numeric length.
 - Fix `web::redirect()` and `Redirect::new()` matching when the source path omits the leading slash.
 - Calling `finish()`, `body()`, or `message_body()` a second time on an `HttpResponseBuilder` now panics even if the first call failed with a header error.
@@ -18,8 +26,12 @@
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
 - Make `guard::Host()` ignore ASCII case when matching host names.
+- Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
+- `TestRequest::to_srv_response()` now preserves the response's error.
 - Implement `From` for `HttpResponse` for the same types as `actix_http::Response`: string and byte body types, `Result`, `actix_http::ResponseBuilder`, and `Infallible`.
 - `ServiceRequest::into_response()` now takes `impl Into<HttpResponse<B>>` instead of `impl Into<Response<B>>` and no longer drops the response's error.
+
+[#3758]: https://github.com/actix/actix-web/issues/3758
 
 ## 4.24.2
 

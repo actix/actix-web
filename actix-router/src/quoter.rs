@@ -97,13 +97,14 @@ impl Quoter {
         decoded
     }
 
+    #[cfg(feature = "http")]
     pub(crate) fn requote_str_lossy(&self, val: &str) -> Option<String> {
         self.requote(val.as_bytes()).map(bytes_to_string_lossy)
     }
 }
 
 #[cold]
-fn bytes_to_string_lossy(data: Vec<u8>) -> String {
+pub(crate) fn bytes_to_string_lossy(data: Vec<u8>) -> String {
     String::from_utf8_lossy(&data).into_owned()
 }
 

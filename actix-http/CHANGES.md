@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Prevent `BoxBody` from panicking when a streaming body returns more than one error.
+- Accept WebSocket handshakes when `websocket` appears on a later `Upgrade` header line.
+- Return `ProtocolError::InvalidLength` when `ws::Codec` encodes a Close, Ping, or Pong frame with a payload over 125 bytes.
+- Reject new text and binary messages in `ws::Codec::encode()` until the current fragmented message is complete.
+- Return a 500 response from `ResponseBuilder::finish()` when `ResponseBuilder::upgrade()` receives an invalid header value.
+- Reject unterminated quoted strings when parsing `header::QualityItem` so they cannot hide a quality parameter.
+- Omit `Content-Length` and `Transfer-Encoding` from all HTTP/1 informational (1xx) responses, including `103 Early Hints`.
+- Preserve the explicit connection type when creating a `ResponseBuilder` from a borrowed `ResponseHead`.
 - Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
 - Pause HTTP/1 payload decoding when `h1::Payload::unread_data()` brings the buffer to 32 KiB or more.
 - Make `ResponseBuilder` panic on reuse after a header error instead of returning the rejected response.
@@ -10,6 +18,8 @@
 - Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
 - Reset reused response heads to HTTP/1.1 so new responses do not inherit the previous response's version or keep-alive default.
 - Disable keep-alive when `ServiceConfigBuilder::keep_alive()` receives `KeepAlive::Timeout(Duration::ZERO)`, matching `ServiceConfig::new()`.
+- End `h1::Payload` after it returns the error from a dropped sender.
+- Fix `HttpMessage::chunked()` to ignore empty list elements and check the final coding across all `Transfer-Encoding` header lines.
 - Prevent a panic when a writer calls the sender while formatting `h1::Payload` with `Debug`.
 - Raise the default incoming WebSocket frame payload limit in `ws::Codec` from 64 KiB to 1 MiB.
 - Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.

@@ -6,7 +6,7 @@ use actix_web::{
 };
 use divan::Bencher;
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_web_call_ok_service(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let service = ok_service();
@@ -19,7 +19,7 @@ async fn index(req: ServiceRequest) -> Result<ServiceResponse, Error> {
     Ok(req.into_response(HttpResponse::Ok().finish()))
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_web_dispatch_get_to_app_service(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let service = rt.block_on(init_service(

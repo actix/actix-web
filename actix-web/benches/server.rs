@@ -25,7 +25,7 @@ const STR: &str = "Hello World Hello World Hello World Hello World Hello World \
                    Hello World Hello World Hello World Hello World Hello World \
                    Hello World Hello World Hello World Hello World Hello World";
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_web_server_16_concurrent_gets(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
     let srv = rt.block_on(async {

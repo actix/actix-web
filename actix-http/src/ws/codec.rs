@@ -6,7 +6,7 @@ use bytestring::ByteString;
 use tokio_util::codec::{Decoder, Encoder};
 
 use super::{
-    frame::Parser,
+    frame::{Parser, MAX_CONTROL_FRAME_PAYLOAD},
     proto::{CloseReason, OpCode},
     ProtocolError,
 };
@@ -128,6 +128,9 @@ impl Encoder<Message> for Codec {
 
     fn encode(&mut self, item: Message, dst: &mut BytesMut) -> Result<(), Self::Error> {
         match item {
+            Message::Text(_) | Message::Binary(_) if self.flags.contains(Flags::W_CONTINUATION) => {
+                return Err(ProtocolError::ContinuationStarted);
+            }
             Message::Text(txt) => Parser::write_message(
                 dst,
                 txt,
@@ -142,6 +145,9 @@ impl Encoder<Message> for Codec {
                 true,
                 !self.flags.contains(Flags::SERVER),
             ),
+            Message::Ping(data) | Message::Pong(data) if data.len() > MAX_CONTROL_FRAME_PAYLOAD => {
+                return Err(ProtocolError::InvalidLength(data.len()));
+            }
             Message::Ping(txt) => Parser::write_message(
                 dst,
                 txt,
@@ -157,6 +163,14 @@ impl Encoder<Message> for Codec {
                 !self.flags.contains(Flags::SERVER),
             ),
             Message::Close(reason) => {
+                if let Some(reason) = &reason {
+                    // The payload includes the two-byte status code (RFC 6455 §5.5.1).
+                    let len = 2 + reason.description.as_ref().map_or(0, String::len);
+                    if len > MAX_CONTROL_FRAME_PAYLOAD {
+                        return Err(ProtocolError::InvalidLength(len));
+                    }
+                }
+
                 Parser::write_close(dst, reason, !self.flags.contains(Flags::SERVER))
             }
             Message::Continuation(cont) => match cont {
@@ -336,6 +350,48 @@ impl Decoder for Codec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ws::CloseCode;
+
+    #[test]
+    fn control_frames_round_trip_at_payload_limit() {
+        let reason = CloseReason::from((CloseCode::Normal, "x".repeat(123)));
+        let payload = Bytes::from(vec![0; 125]);
+
+        for (message, expected) in [
+            (
+                Message::Close(Some(reason.clone())),
+                Frame::Close(Some(reason)),
+            ),
+            (Message::Ping(payload.clone()), Frame::Ping(payload.clone())),
+            (Message::Pong(payload.clone()), Frame::Pong(payload)),
+        ] {
+            let mut buf = BytesMut::new();
+            Codec::new().encode(message, &mut buf).unwrap();
+
+            assert_eq!(
+                Codec::new().client_mode().decode(&mut buf).unwrap(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_control_frames_before_writing() {
+        for message in [
+            Message::Close(Some((CloseCode::Normal, "x".repeat(124)).into())),
+            Message::Close(Some((CloseCode::Normal, "é".repeat(62)).into())),
+            Message::Ping(Bytes::from(vec![0; 126])),
+            Message::Pong(Bytes::from(vec![0; 126])),
+        ] {
+            let mut buf = BytesMut::from(&b"pending"[..]);
+
+            assert!(matches!(
+                Codec::new().encode(message, &mut buf),
+                Err(ProtocolError::InvalidLength(126))
+            ));
+            assert_eq!(&buf[..], b"pending");
+        }
+    }
 
     #[test]
     fn oversized_frame_rejected_on_header_and_stream_recovers() {
