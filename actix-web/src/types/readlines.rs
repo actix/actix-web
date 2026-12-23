@@ -18,7 +18,11 @@ use crate::{
     HttpMessage,
 };
 
-/// Stream that reads request line by line.
+/// Reads a request body one line at a time.
+///
+/// Stop reading after [`ReadlinesError::LimitOverflow`]. The reader drops the rest of the current
+/// payload chunk, which may include subsequent lines. If the oversized line continues into the next
+/// chunk, the reader may return that fragment as a separate line.
 pub struct Readlines<T: HttpMessage> {
     stream: Payload<T::Stream>,
     buf: BytesMut,
