@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Clamp `Cache-Control` delta-seconds values above `u32::MAX` to `u32::MAX` when parsing `max-age`, `s-maxage`, `max-stale`, and `min-fresh`.
+- Reject empty lists when converting `CacheControl` and `ContentLanguage` to header values.
 - Fix `guard::Header()` to match any value of a repeated header.
 - Preserve repeated values configured with `DefaultHeaders::add()` when the response lacks that header. For `Content-Type`, keep only the first default.
 - Fix `guard::Acceptable` treating `Accept: application/*+xml` as `application/*`.

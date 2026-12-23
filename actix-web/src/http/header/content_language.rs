@@ -50,5 +50,10 @@ common_header! {
     test_parse_and_format {
         crate::http::header::common_header_test!(test1, [b"da"]);
         crate::http::header::common_header_test!(test2, [b"mi, en"]);
+
+        #[test]
+        fn reject_empty_list_on_encode() {
+            ContentLanguage(vec![]).try_into_value().unwrap_err();
+        }
     }
 }

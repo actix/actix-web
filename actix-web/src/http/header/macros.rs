@@ -178,6 +178,12 @@ macro_rules! common_header {
             #[inline]
             fn try_into_value(self) -> Result<$crate::http::header::HeaderValue, Self::Error> {
                 use ::core::fmt::Write;
+
+                if self.0.is_empty() {
+                    // InvalidHeaderValue has no public constructor. A NUL byte always produces it.
+                    return $crate::http::header::HeaderValue::from_bytes(b"\0");
+                }
+
                 let mut writer = $crate::http::header::Writer::new();
                 let _ = write!(&mut writer, "{}", self);
                 $crate::http::header::HeaderValue::from_maybe_shared(writer.take())

@@ -97,6 +97,11 @@ common_header! {
         common_header_test!(empty_header, [b""; 1], None);
         common_header_test!(bad_syntax, [b"foo="], None);
 
+        #[test]
+        fn reject_empty_list_on_encode() {
+            CacheControl(vec![]).try_into_value().unwrap_err();
+        }
+
         common_header_test!(
             multiple_headers,
             [&b"no-cache"[..], &b"private"[..]],
