@@ -1,7 +1,4 @@
-use std::{
-    cell::{Ref, RefMut},
-    str,
-};
+use std::cell::{Ref, RefMut};
 
 use encoding_rs::{Encoding, UTF_8};
 use http::header;
@@ -9,7 +6,7 @@ use mime::Mime;
 
 use crate::{
     error::{ContentTypeError, ParseError},
-    header::{Header, HeaderMap},
+    header::{list_elements, Header, HeaderMap},
     payload::Payload,
     Extensions,
 };
@@ -96,14 +93,10 @@ pub trait HttpMessage: Sized {
         for value in self.headers().get_all(header::TRANSFER_ENCODING) {
             let value = value.to_str().map_err(|_| ParseError::Header)?;
 
-            last = value
-                .rsplit(',')
-                .map(str::trim)
-                .find(|coding| !coding.is_empty())
-                .or(last);
+            last = list_elements(value.as_bytes()).last().or(last);
         }
 
-        Ok(last.is_some_and(|coding| coding.eq_ignore_ascii_case("chunked")))
+        Ok(last.is_some_and(|coding| coding.eq_ignore_ascii_case(b"chunked")))
     }
 }
 
