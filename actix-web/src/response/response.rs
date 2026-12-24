@@ -111,11 +111,13 @@ impl<B> HttpResponse<B> {
     }
 
     /// Iterates over the response cookies that cookie (v0.18) can parse.
+    ///
+    /// Cookie names and values are not percent-decoded.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_0_18(&self) -> impl Iterator<Item = cookie_0_18::Cookie<'_>> {
         self.headers()
             .get_all(header::SET_COOKIE)
-            .filter_map(|header| cookie_0_18::Cookie::parse_encoded(header.to_str().ok()?).ok())
+            .filter_map(|header| cookie_0_18::Cookie::parse(header.to_str().ok()?).ok())
     }
 
     /// Appends a cookie (v0.18) Set-Cookie header.
@@ -138,6 +140,8 @@ impl<B> HttpResponse<B> {
     }
 
     /// Get an iterator for the cookies set by this response.
+    ///
+    /// Cookie names and values are not percent-decoded.
     #[cfg(feature = "cookies")]
     pub fn cookies(&self) -> CookieIter<'_> {
         CookieIter {
@@ -185,7 +189,7 @@ impl<B> HttpResponse<B> {
 
     /// Removes all `Set-Cookie` headers for cookies with the given name.
     ///
-    /// Returns the number of cookies removed.
+    /// Matches names without percent-decoding them. Returns the number of cookies removed.
     ///
     /// To remove a cookie stored by the client, send a removal cookie.
     ///
@@ -212,7 +216,7 @@ impl<B> HttpResponse<B> {
 
         for v in vals {
             if let Ok(s) = v.to_str() {
-                if let Ok(c) = Cookie::parse_encoded(s) {
+                if let Ok(c) = Cookie::parse(s) {
                     if c.name() == name {
                         count += 1;
                         continue;
@@ -424,7 +428,7 @@ impl<'a> Iterator for CookieIter<'a> {
     #[inline]
     fn next(&mut self) -> Option<Cookie<'a>> {
         self.iter
-            .find_map(|header| Cookie::parse_encoded(header.to_str().ok()?).ok())
+            .find_map(|header| Cookie::parse(header.to_str().ok()?).ok())
     }
 }
 
@@ -475,6 +479,27 @@ mod cookie_tests {
         let err = resp.take_error();
         assert!(err.is_some());
         assert!(resp.error().is_none());
+    }
+
+    #[test]
+    fn cookies_preserve_percent_escapes() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("k%41", "a%41b")).unwrap();
+
+        assert_eq!(res.headers().get(header::SET_COOKIE).unwrap(), "k%41=a%41b");
+
+        let cookie = res.cookies().next().unwrap();
+        assert_eq!(cookie.name_value(), ("k%41", "a%41b"));
+    }
+
+    #[test]
+    fn del_cookie_matches_literal_name() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("k%41", "v")).unwrap();
+        res.add_cookie(&Cookie::new("kA", "other")).unwrap();
+
+        assert_eq!(res.del_cookie("k%41"), 1);
+        assert_eq!(res.headers().get(header::SET_COOKIE).unwrap(), "kA=other");
     }
 
     #[test]
