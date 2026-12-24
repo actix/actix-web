@@ -15,8 +15,6 @@ use futures_core::{future::LocalBoxFuture, ready};
 use futures_util::{FutureExt as _, StreamExt as _};
 use serde::{de::DeserializeOwned, Serialize};
 
-#[cfg(feature = "__compress")]
-use crate::dev::Decompress;
 use crate::{
     body::EitherBody, error::UrlencodedError, extract::FromRequest, http::header::CONTENT_LENGTH,
     web, Error, HttpMessage, HttpRequest, HttpResponse, Responder,
@@ -255,9 +253,6 @@ impl Default for FormConfig {
 /// - content type is not `application/x-www-form-urlencoded`
 /// - content length is greater than [limit](UrlEncoded::limit())
 pub struct UrlEncoded<T> {
-    #[cfg(feature = "__compress")]
-    stream: Option<Decompress<Payload>>,
-    #[cfg(not(feature = "__compress"))]
     stream: Option<Payload>,
 
     limit: usize,
@@ -293,20 +288,9 @@ impl<T> UrlEncoded<T> {
             }
         };
 
-        let payload = {
-            cfg_if::cfg_if! {
-                if #[cfg(feature = "__compress")] {
-                    Decompress::from_headers(payload.take(), req.headers())
-                        .limit(DEFAULT_LIMIT)
-                } else {
-                    payload.take()
-                }
-            }
-        };
-
         UrlEncoded {
             encoding,
-            stream: Some(payload),
+            stream: Some(payload.take()),
             limit: DEFAULT_LIMIT,
             length: len,
             fut: None,
@@ -328,11 +312,6 @@ impl<T> UrlEncoded<T> {
     /// Set maximum accepted payload size. The default limit is 32 KiB.
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
-
-        #[cfg(feature = "__compress")]
-        {
-            self.stream = self.stream.map(|stream| stream.limit(limit));
-        }
 
         self
     }

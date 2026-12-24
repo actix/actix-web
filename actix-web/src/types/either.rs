@@ -24,8 +24,9 @@ use crate::{
 /// Provides a mechanism for trying two extractors, a primary and a fallback. Useful for
 /// "polymorphic payloads" where, for example, a form might be JSON or URL-encoded.
 ///
-/// It is important to note that this extractor, by necessity, buffers the entire request payload
-/// as part of its implementation. Though, it does respect any `PayloadConfig` maximum size limits.
+/// `Either` buffers the body up to the limit set by [`PayloadConfig`](crate::web::PayloadConfig).
+/// If the primary extractor fails, the fallback receives the same bytes, even when the request has a
+/// `Content-Encoding` header.
 ///
 /// ```
 /// use actix_web::{post, web, Either};
@@ -47,12 +48,6 @@ use crate::{
 ///     format!("Welcome {}!", name)
 /// }
 /// ```
-///
-/// ## Automatic Decompression
-///
-/// The `Either` extractor does not support automatic decompression of request bodies. When `Either`
-/// decompresses a body during buffering, it keeps the original `Content-Encoding` header. This can
-/// cause both the primary and fallback extractors to try to decompress the body again.
 ///
 /// # Responder
 /// It may be desirable to use a concrete type for a response with multiple branches. As long as

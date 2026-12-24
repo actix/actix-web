@@ -13,8 +13,6 @@ use bytes::BytesMut;
 use futures_core::{ready, Stream as _};
 use serde::{de::DeserializeOwned, Serialize};
 
-#[cfg(feature = "__compress")]
-use crate::dev::Decompress;
 use crate::{
     body::EitherBody,
     error::{Error, JsonPayloadError},
@@ -288,9 +286,6 @@ pub enum JsonBody<T> {
         limit: usize,
         /// Length as reported by `Content-Length` header, if present.
         length: Option<usize>,
-        #[cfg(feature = "__compress")]
-        payload: Decompress<Payload>,
-        #[cfg(not(feature = "__compress"))]
         payload: Payload,
         buf: BytesMut,
         _res: PhantomData<T>,
@@ -334,21 +329,10 @@ impl<T: DeserializeOwned> JsonBody<T> {
         // As the internal usage always call JsonBody::limit after JsonBody::new.
         // And limit check to return an error variant of JsonBody happens there.
 
-        let payload = {
-            cfg_if::cfg_if! {
-                if #[cfg(feature = "__compress")] {
-                    Decompress::from_headers(payload.take(), req.headers())
-                        .limit(DEFAULT_LIMIT)
-                } else {
-                    payload.take()
-                }
-            }
-        };
-
         JsonBody::Body {
             limit: DEFAULT_LIMIT,
             length,
-            payload,
+            payload: payload.take(),
             buf: BytesMut::with_capacity(8192),
             _res: PhantomData,
         }
@@ -371,9 +355,6 @@ impl<T: DeserializeOwned> JsonBody<T> {
                         }));
                     }
                 }
-
-                #[cfg(feature = "__compress")]
-                let payload = payload.limit(limit);
 
                 JsonBody::Body {
                     limit,

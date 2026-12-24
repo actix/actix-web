@@ -426,253 +426,81 @@ async fn test_body_zstd_streaming() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn test_zstd_encoding() {
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
+async fn request_extractors_ignore_content_encoding() {
+    use actix_web::{test::TestRequest, FromRequest as _};
 
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "zstd"))
-        .send_body(utils::zstd::encode(STR));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let (req, mut pl) = TestRequest::post()
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .set_json("hello")
+        .to_http_parts();
+    let json = web::Json::<String>::from_request(&req, &mut pl)
+        .await
+        .unwrap();
+    assert_eq!(json.into_inner(), "hello");
 
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
+    let (req, mut pl) = TestRequest::post()
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .set_form([("name", "hello")])
+        .to_http_parts();
+    let form = web::Form::<Vec<(String, String)>>::from_request(&req, &mut pl)
+        .await
+        .unwrap();
+    assert_eq!(form.into_inner(), [("name".to_owned(), "hello".to_owned())]);
 
-    srv.stop().await;
+    let (req, mut pl) = TestRequest::post()
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .set_payload("hello")
+        .to_http_parts();
+    assert_eq!(String::from_request(&req, &mut pl).await.unwrap(), "hello");
 }
 
 #[tokio::test(flavor = "local")]
-async fn test_zstd_encoding_large() {
-    let data = Alphanumeric.sample_string(&mut rand::rng(), 320_000);
+async fn either_fallback_receives_encoded_request_body() {
+    use actix_web::{test::TestRequest, Either, FromRequest as _};
 
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(
-            web::resource("/")
-                .app_data(web::PayloadConfig::new(320_000))
-                .route(web::to(move |body: Bytes| async {
-                    HttpResponse::Ok().streaming(TestBody::new(body, 10240))
-                })),
-        )
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "zstd"))
-        .send_body(utils::zstd::encode(&data));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().limit(320_000).await.unwrap();
-    assert_eq!(bytes, data.as_bytes());
-
-    srv.stop().await;
+    let encoded = Bytes::from(utils::gzip::encode(r#""hello""#));
+    let (req, mut pl) = TestRequest::post()
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .insert_header((header::CONTENT_TYPE, "application/json"))
+        .set_payload(encoded.clone())
+        .to_http_parts();
+    let body = Either::<web::Json<String>, Bytes>::from_request(&req, &mut pl)
+        .await
+        .unwrap();
+    assert!(matches!(body, Either::Right(bytes) if bytes == encoded));
 }
 
 #[tokio::test(flavor = "local")]
-async fn test_encoding() {
+async fn bytes_extractor_preserves_encoded_request_bodies() {
     let srv = actix_test::start_with(actix_test::config().h1(), || {
         App::new()
             .wrap(Compress::default())
-            .service(web::resource("/").route(web::to(move |body: Bytes| async {
-                HttpResponse::Ok().body(body)
-            })))
+            .app_data(web::PayloadConfig::new(4096))
+            .route(
+                "/",
+                web::post().to(|body: Bytes| async move { HttpResponse::Ok().body(body) }),
+            )
     });
 
-    let request = srv
-        .post("/")
-        .insert_header((header::CONTENT_ENCODING, "gzip"))
-        .send_body(utils::gzip::encode(STR));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    // Only the encoded body fits within the payload limit.
+    let data = STR.repeat(100);
+    for (encoding, encoded) in [
+        ("gzip", utils::gzip::encode(&data)),
+        ("deflate", utils::deflate::encode(&data)),
+        ("br", utils::brotli::encode(&data)),
+        ("zstd", utils::zstd::encode(&data)),
+    ] {
+        let encoded = Bytes::from(encoded);
+        let mut res = srv
+            .post("/")
+            .insert_header((header::CONTENT_ENCODING, encoding))
+            .send_body(encoded.clone())
+            .await
+            .unwrap();
 
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_gzip_encoding() {
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "gzip"))
-        .send_body(utils::gzip::encode(STR));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, STR.as_bytes());
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_gzip_encoding_large() {
-    let data = STR.repeat(10);
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let req = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "gzip"))
-        .send_body(utils::gzip::encode(&data));
-    let mut res = req.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, data);
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_reading_gzip_encoding_large_random() {
-    let data = Alphanumeric.sample_string(&mut rand::rng(), 60_000);
-
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "gzip"))
-        .send_body(utils::gzip::encode(&data));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, data.as_bytes());
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_reading_deflate_encoding() {
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "deflate"))
-        .send_body(utils::deflate::encode(STR));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_reading_deflate_encoding_large() {
-    let data = STR.repeat(10);
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "deflate"))
-        .send_body(utils::deflate::encode(&data));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from(data));
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_reading_deflate_encoding_large_random() {
-    let data = Alphanumeric.sample_string(&mut rand::rng(), 160_000);
-
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "deflate"))
-        .send_body(utils::deflate::encode(&data));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes.len(), data.len());
-    assert_eq!(bytes, Bytes::from(data));
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_brotli_encoding() {
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(web::resource("/").route(web::to(move |body: Bytes| async {
-            HttpResponse::Ok().body(body)
-        })))
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "br"))
-        .send_body(utils::brotli::encode(STR));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from_static(STR.as_ref()));
-
-    srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_brotli_encoding_large() {
-    let data = Alphanumeric.sample_string(&mut rand::rng(), 320_000);
-
-    let srv = actix_test::start_with(actix_test::config().h1(), || {
-        App::new().service(
-            web::resource("/")
-                .app_data(web::PayloadConfig::new(320_000))
-                .route(web::to(move |body: Bytes| async {
-                    HttpResponse::Ok().streaming(TestBody::new(body, 10240))
-                })),
-        )
-    });
-
-    let request = srv
-        .post("/")
-        .append_header((header::CONTENT_ENCODING, "br"))
-        .send_body(utils::brotli::encode(&data));
-    let mut res = request.await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let bytes = res.body().limit(320_000).await.unwrap();
-    assert_eq!(bytes, Bytes::from(data));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.body().await.unwrap(), encoded, "{encoding}");
+    }
 
     srv.stop().await;
 }
@@ -682,10 +510,9 @@ async fn test_brotli_encoding_large() {
 async fn test_brotli_encoding_large_openssl() {
     use actix_web::http::header;
 
-    let data = STR.repeat(10);
+    let encoded = Bytes::from(utils::brotli::encode(STR.repeat(10)));
     let srv = actix_test::start_with(actix_test::config().openssl(openssl_config()), move || {
         App::new().service(web::resource("/").route(web::to(|bytes: Bytes| async {
-            // echo decompressed request body back in response
             HttpResponse::Ok()
                 .insert_header(header::ContentEncoding::Identity)
                 .body(bytes)
@@ -695,13 +522,13 @@ async fn test_brotli_encoding_large_openssl() {
     let mut res = srv
         .post("/")
         .append_header((header::CONTENT_ENCODING, "br"))
-        .send_body(utils::brotli::encode(&data))
+        .send_body(encoded.clone())
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
     let bytes = res.body().await.unwrap();
-    assert_eq!(bytes, Bytes::from(data));
+    assert_eq!(bytes, encoded);
 
     srv.stop().await;
 }
@@ -728,10 +555,10 @@ mod plus_rustls {
     #[tokio::test(flavor = "local")]
     async fn test_reading_deflate_encoding_large_random_rustls() {
         let data = Alphanumeric.sample_string(&mut rand::rng(), 160_000);
+        let encoded = Bytes::from(utils::deflate::encode(&data));
 
         let srv = actix_test::start_with(actix_test::config().rustls_0_23(tls_config()), || {
             App::new().service(web::resource("/").route(web::to(|bytes: Bytes| async {
-                // echo decompressed request body back in response
                 HttpResponse::Ok()
                     .insert_header(header::ContentEncoding::Identity)
                     .body(bytes)
@@ -741,17 +568,13 @@ mod plus_rustls {
         let req = srv
             .post("/")
             .insert_header((header::CONTENT_ENCODING, "deflate"))
-            .send_stream(TestBody::new(
-                Bytes::from(utils::deflate::encode(&data)),
-                1024,
-            ));
+            .send_stream(TestBody::new(encoded.clone(), 1024));
 
         let mut res = req.await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
         let bytes = res.body().await.unwrap();
-        assert_eq!(bytes.len(), data.len());
-        assert_eq!(bytes, Bytes::from(data));
+        assert_eq!(bytes, encoded);
 
         srv.stop().await;
     }
@@ -928,7 +751,7 @@ async fn test_accept_encoding_no_match() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn zstd_decoding_over_limit_is_early_rejected() {
+async fn form_stops_reading_when_payload_exceeds_limit() {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -937,13 +760,13 @@ async fn zstd_decoding_over_limit_is_early_rejected() {
     use actix_web::{dev::Payload, test};
     use futures_util::{stream, StreamExt as _};
 
-    const UNCOMPRESSED_SIZE_LIMIT: usize = 1024;
+    const SIZE_LIMIT: usize = 1024;
 
     let app = test::init_service(
         App::new()
             .app_data(
                 web::FormConfig::default()
-                    .limit(UNCOMPRESSED_SIZE_LIMIT)
+                    .limit(SIZE_LIMIT)
                     .error_handler(|err, _| {
                         assert!(
                             matches!(err, UrlencodedError::OverflowUnknownLength { limit: 1024 }),
@@ -969,12 +792,10 @@ async fn zstd_decoding_over_limit_is_early_rejected() {
     )
     .await;
 
-    let data = format!("value={}", "a".repeat(1024 * 1024 - 6));
-    let compressed = utils::zstd::encode(&data);
-    assert!(compressed.len() <= UNCOMPRESSED_SIZE_LIMIT);
-
-    let chunks = compressed
-        .chunks(16)
+    let data = format!("value={}", "a".repeat(2 * SIZE_LIMIT));
+    let chunks = data
+        .as_bytes()
+        .chunks(512)
         .map(Bytes::copy_from_slice)
         .collect::<Vec<_>>();
 
@@ -989,7 +810,6 @@ async fn zstd_decoding_over_limit_is_early_rejected() {
     });
 
     let mut req = test::TestRequest::post()
-        .insert_header((header::CONTENT_ENCODING, "zstd"))
         .insert_header((header::CONTENT_TYPE, "application/x-www-form-urlencoded"))
         .to_request();
     *req.payload() = Payload::from(stream.boxed_local());

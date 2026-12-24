@@ -31,7 +31,7 @@
 - Full [Tokio](https://tokio.rs) compatibility
 - Keep-alive and slow requests handling
 - Client/server [WebSockets](https://actix.rs/docs/websockets/) support
-- Transparent content compression/decompression (br, gzip, deflate, zstd)
+- Response compression middleware (br, gzip, deflate, zstd)
 - Multipart streams
 - Static assets
 - SSL support using OpenSSL or Rustls
