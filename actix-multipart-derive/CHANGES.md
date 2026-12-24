@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Check field size limits against the target's `usize` range without panicking on 32-bit build hosts.
+- The `MultipartForm` derive macro now checks field size limits against the target's `usize` range without panicking on 32-bit build hosts.
 
 ## 0.8.2
 

@@ -2,26 +2,28 @@
 
 ## Unreleased
 
-- Keep non-default ports in the generated HTTP/1 `Host` header, including port 443 for HTTP and port 80 for HTTPS.
-- Preserve existing `Set-Cookie` headers when `TestResponse::finish()` adds cookies.
-- Add `ConnectRequest::append_header()` so middleware can append headers to HTTP and WebSocket requests.
-- Fix `WebsocketsRequest::basic_auth()` and `WebsocketsRequest::bearer_auth()` to replace existing `Authorization` values.
-- Return an error from `WebsocketsRequest::connect()` instead of panicking if the WebSocket protocols form an invalid header value.
-- Deprecate `ClientBuilder::no_default_headers()`. It has no effect.
-- Preserve all values of repeated default headers in `Client::ws()` handshakes.
-- Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods which limit how long response body data socket reads can wait.
-- End the response stream after one `ClientResponse::timeout()` error and cancel the deadline when the body ends.
-- Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
-- Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
-- Preserve repeated header values in `Client::request_from()` when the client has no default for that header.
-- Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
-- Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
-- Finish reading partial HTTP/1 response headers after an upload write fails.
-- Return the redirect response if the client cannot replay the required request body.
-- Continue an HTTP/1 upload when a successful streaming response includes `Connection: close`.
-- Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
-- Release the HTTP/1 connection slot as soon as a close-delimited response body ends, not when the response is dropped.
-- Preserve existing `Cookie` header values when adding cookies with `ClientRequest::cookie()`.
+- The HTTP/1.1 client now reads response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.
+- The HTTP/1 client now skips interim responses, including `103 Early Hints`.
+- The HTTP/1 connection pool now releases the slot as soon as a close-delimited body ends.
+- The HTTP/1 client now reports an incomplete response if the connection closes during the status line or headers.
+- The HTTP/1 client now reads responses during uploads.
+- The HTTP/1 client no longer reuses connections with unfinished requests.
+- The HTTP/1.1 client now waits up to one second for `100 Continue` before sending the body of a request with `Expect: 100-continue`.
+- HTTP/1 uploads now continue when a successful streaming response includes `Connection: close`.
+- The HTTP/1 client now waits up to one second for the rest of a partial response head after an upload write failure.
+- The `Redirect` middleware now returns the redirect response when it cannot replay the required request body.
+- The `WebsocketsRequest::connect()` method now returns an error instead of panicking on invalid protocol header values.
+- The `WebsocketsRequest::{basic_auth, bearer_auth}()` methods now replace existing `Authorization` header values.
+- The `Client::ws()` method now preserves repeated default headers during handshakes.
+- The `ClientResponse::timeout()` method now ends the response stream after one timeout error.
+- The `ClientResponse::timeout()` method now cancels the deadline at EOF.
+- Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods to limit the wait for each response body read.
+- The HTTP/1 client now retains non-default ports in the `Host` header, including HTTP on port 443 and HTTPS on port 80.
+- The `ClientRequest::cookie()` method now preserves existing `Cookie` header values.
+- The `Client::request_from()` method now preserves repeated header values unless the client has a default for that header.
+- Add `ConnectRequest::append_header()` method for middleware to append HTTP and WebSocket request headers.
+- Deprecate `ClientBuilder::no_default_headers()` method. It has no effect.
+- The `TestResponse::finish()` method now preserves existing `Set-Cookie` headers when adding cookies.
 
 ## 3.11.3
 

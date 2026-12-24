@@ -2,38 +2,40 @@
 
 ## Unreleased
 
-- Fix `h1::ClientCodec::message_type()` returning `Stream` for subsequent responses after a `101 Switching Protocols` response.
-- Return `ws::ProtocolError::Overflow` instead of panicking when a WebSocket frame exceeds the maximum buffer capacity.
-- Fix `ws::Dispatcher` stalling after repeated service future panics on one connection.
-- Fix `ws::Dispatcher` dropping replies to accepted frames when the peer closes its write side.
-- Preserve bytes after an HTTP/1 upgrade request when an earlier response is still pending.
-- Prevent `BoxBody` from panicking when a streaming body returns more than one error.
-- Accept WebSocket handshakes when `websocket` appears on a later `Upgrade` header line.
-- Return `ProtocolError::InvalidLength` when `ws::Codec` encodes a Close, Ping, or Pong frame with a payload over 125 bytes.
-- Reject new text and binary messages in `ws::Codec::encode()` until the current fragmented message is complete.
-- Return a 500 response from `ResponseBuilder::finish()` when `ResponseBuilder::upgrade()` receives an invalid header value.
-- Reject unterminated quoted strings when parsing `header::QualityItem` so they cannot hide a quality parameter.
-- Omit `Content-Length` and `Transfer-Encoding` from all HTTP/1 informational (1xx) responses, including `103 Early Hints`.
-- Preserve the explicit connection type when creating a `ResponseBuilder` from a borrowed `ResponseHead`.
-- Fix `h1::ClientCodec` truncating chunked request bodies after an empty data chunk.
-- Pause HTTP/1 payload decoding when `h1::Payload::unread_data()` brings the buffer to 32 KiB or more.
-- Make `ResponseBuilder` panic on reuse after a header error instead of returning the rejected response.
-- Honor the last connection type set on a response so that `upgrade()` overrides `keep_alive()`.
-- Fix `RequestHead::set_connection_type()` so the last call takes effect.
-- Reset the method, URI, HTTP version, and peer address when reusing a pooled request head.
-- Reset reused response heads to HTTP/1.1 so new responses do not inherit the previous response's version or keep-alive default.
-- Disable keep-alive when `ServiceConfigBuilder::keep_alive()` receives `KeepAlive::Timeout(Duration::ZERO)`, matching `ServiceConfig::new()`.
-- Saturate keep-alive, request, and disconnect deadlines in `ServiceConfig` instead of panicking when a timeout overflows `Instant`.
-- End `h1::Payload` after it returns the error from a dropped sender.
-- Fix `HttpMessage::chunked()` to ignore empty list elements and check the final coding across all `Transfer-Encoding` header lines.
-- Prevent a panic when a writer calls the sender while formatting `h1::Payload` with `Debug`.
-- Raise the default incoming WebSocket frame payload limit in `ws::Codec` from 64 KiB to 1 MiB.
-- Percent-encode `=` and `@` and leave `-` unescaped in `header::ExtendedValue` and `header::http_percent_encode()`.
-- Fix HTTP/1 connections closing after an empty response while a pipelined request is queued, which left the queued request unanswered.
-- Read an HTTP/1.1 response with neither `Content-Length` nor chunked `Transfer-Encoding` until the connection closes instead of as an empty body, and keep a `Content-Length: 0` HTTP/1.0 response empty.
-- `ClientCodec::keep_alive()` reports `false` for an HTTP/1.0 response unless it sends `Connection: keep-alive`.
-- Keep a non-101 HTTP/1 client response empty when it has `Content-Length: 0` and a WebSocket upgrade advertisement.
-- Start no HTTP/1 response body after a 2xx reply to a `CONNECT` request, and do not reuse that connection.
+- HTTP/1 connections now stay open for pipelined requests queued behind an empty response.
+- HTTP/1 upgrades now preserve bytes following the upgrade request while earlier responses are pending.
+- HTTP/1 informational responses (1xx), including `103 Early Hints`, now omit the `Content-Length` and `Transfer-Encoding` headers.
+- The default incoming WebSocket frame payload limit in the `ws::Codec` struct is now 1 MiB.
+- The `ws::Dispatcher` future now replies to accepted frames even after the peer closes its write side.
+- The `ws::Codec` decoder now returns the `ws::ProtocolError::Overflow` variant instead of panicking when frames exceed buffer capacity.
+- The `ws::Dispatcher` future no longer stalls after repeated service future panics on one connection.
+- The `ws::Codec::encode()` method now rejects new text and binary messages during a fragmented message.
+- The `ws::Codec::encode()` method now returns the `ws::ProtocolError::InvalidLength` variant for Close, Ping, or Pong payloads over 125 bytes.
+- WebSocket handshakes now accept `websocket` on any `Upgrade` header line.
+- The `h1::ClientCodec` decoder now reads HTTP/1.1 response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.
+- The `h1::ClientCodec` decoder now treats HTTP/1.0 responses with `Content-Length: 0` as empty.
+- The `h1::ClientCodec` encoder no longer truncates chunked requests on empty data chunks.
+- The `h1::ClientCodec` decoder now treats 2xx `CONNECT` responses as bodyless.
+- The `h1::ClientCodec` decoder now disables connection reuse after a successful `CONNECT` request.
+- The `h1::ClientCodec::keep_alive()` method now returns `true` for HTTP/1.0 responses only when `Connection: keep-alive` is present.
+- The `h1::ClientCodec` decoder now honors `Content-Length: 0` on non-101 responses that advertise a WebSocket upgrade.
+- The `h1::ClientCodec::message_type()` method no longer retains the `Stream` variant after a `101 Switching Protocols` response.
+- Pooled request heads now reset the method, URI, HTTP version, and peer address on reuse.
+- Pooled response heads now reset to HTTP/1.1 and its default keep-alive behavior on reuse.
+- The `ResponseHead::set_connection_type()` method now replaces the previous setting. For example, the `ResponseBuilder::upgrade()` method overrides an earlier call to the `ResponseBuilder::keep_alive()` method.
+- The `RequestHead::set_connection_type()` method now replaces the previous setting.
+- A `ResponseBuilder` instance created from a borrowed `ResponseHead` struct now preserves its connection type.
+- The `ResponseBuilder::finish()` method now returns HTTP 500 if the `ResponseBuilder::upgrade()` method receives an invalid header value.
+- The `ResponseBuilder::{finish, body, message_body}()` methods now panic on reuse, even after a header error.
+- The `BoxBody` struct no longer panics when a streaming body returns more than one error.
+- The `h1::Payload::unread_data()` method now pauses HTTP/1 payload decoding when the buffer reaches 32 KiB.
+- The `h1::Payload` stream now ends after reporting a dropped sender once.
+- The `Debug` implementation for the `h1::Payload` stream no longer panics if the writer feeds data back into the stream.
+- The `ServiceConfigBuilder::keep_alive()` method now disables keep-alive for `KeepAlive::Timeout(Duration::ZERO)`, matching the `ServiceConfig::new()` constructor.
+- The `ServiceConfig` struct now caps keep-alive, request, and disconnect deadlines instead of panicking on `Instant` overflow.
+- The `HttpMessage::chunked()` method now checks the last nonempty coding across all `Transfer-Encoding` headers.
+- The `header::QualityItem` parser now rejects unterminated quoted strings.
+- The `header::ExtendedValue` struct and the `header::http_percent_encode()` function now percent-encode `=` and `@` but leave `-` unescaped.
 
 ## 3.23.3
 
