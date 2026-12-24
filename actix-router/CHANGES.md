@@ -6,6 +6,7 @@
 - Preserve non-UTF-8 bytes when `Path::load()` percent-decodes path parameters into byte buffers.
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
 - Make `ResourceDef::pattern_iter()` return an `ExactSizeIterator` and fix its size hint after iteration starts.
+- Ignore named groups inside custom segment regexes when extracting path parameters. This prevents missed matches and panics at the 16-segment limit.
 
 ## 0.5.9
 
