@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove automatic request decompression from `Bytes`, `String`, `Json`, `Form`, and `Either`. Applications that accept compressed requests must decompress them explicitly.
+- The `payload` field of `dev::JsonBody::Body` now has type `dev::Payload` even when compression features are enabled.
 - Fix `guard::Acceptable` so patterns such as `image/*` match concrete media types such as `image/png`.
 - Clamp `Cache-Control` delta-seconds values above `u32::MAX` to `u32::MAX` when parsing `max-age`, `s-maxage`, `max-stale`, and `min-fresh`.
 - Fix `guard::Header()` to match any value of a repeated header.

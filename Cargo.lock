@@ -344,7 +344,6 @@ dependencies = [
  "brotli",
  "bytes",
  "bytestring",
- "cfg-if",
  "codspeed-divan-compat",
  "const-str",
  "cookie 0.16.2",

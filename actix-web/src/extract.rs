@@ -22,6 +22,11 @@ use crate::{dev::Payload, Error, HttpRequest};
 /// Check out [`ServiceRequest::extract`](crate::dev::ServiceRequest::extract) if you want to
 /// leverage extractors when implementing middlewares.
 ///
+/// # Request Body Compression
+/// Built-in extractors do not decompress request bodies based on `Content-Encoding`. Their size
+/// limits apply to the bytes they receive. If your application accepts compressed requests,
+/// decompress the body before extraction and set a limit on the decompressed size.
+///
 /// # Configuration
 /// An extractor can be customized by injecting the corresponding configuration with one of:
 /// - [`App::app_data()`][crate::App::app_data]

@@ -145,7 +145,7 @@ impl FromRequest for Payload {
 
 /// Extract binary data from a request's payload.
 ///
-/// Collects request payload stream into a [Bytes] instance.
+/// Collects the request body into a [`Bytes`] instance without decompressing it.
 ///
 /// Use [`PayloadConfig`] to configure extraction process.
 ///
@@ -194,7 +194,7 @@ impl Future for BytesExtractFut {
 
 /// Extract text information from a request's body.
 ///
-/// Text extractor automatically decode body according to the request's charset.
+/// Decodes the body according to the request's charset.
 ///
 /// Use [`PayloadConfig`] to configure extraction process.
 ///
@@ -353,9 +353,6 @@ impl Default for PayloadConfig {
 pub struct HttpMessageBody {
     limit: usize,
     length: Option<usize>,
-    #[cfg(feature = "__compress")]
-    stream: dev::Decompress<dev::Payload>,
-    #[cfg(not(feature = "__compress"))]
     stream: dev::Payload,
     buf: BytesMut,
     err: Option<PayloadError>,
@@ -383,19 +380,8 @@ impl HttpMessageBody {
             }
         }
 
-        let stream = {
-            cfg_if::cfg_if! {
-                if #[cfg(feature = "__compress")] {
-                    dev::Decompress::from_headers(payload.take(), req.headers())
-                        .limit(DEFAULT_CONFIG_LIMIT)
-                } else {
-                    payload.take()
-                }
-            }
-        };
-
         HttpMessageBody {
-            stream,
+            stream: payload.take(),
             limit: DEFAULT_CONFIG_LIMIT,
             length,
             buf: BytesMut::with_capacity(8192),
@@ -413,11 +399,6 @@ impl HttpMessageBody {
             };
         }
         self.limit = limit;
-
-        #[cfg(feature = "__compress")]
-        {
-            self.stream = self.stream.limit(limit);
-        }
 
         self
     }
