@@ -704,7 +704,7 @@ mod tests {
 
             while decode(encoding, &compressed).0 != b"hello" {
                 let chunk = poll_fn(|cx| encoder.as_mut().poll_next(cx)).await;
-                compressed.extend_from_slice(&chunk.expect("content should be flushed").unwrap());
+                compressed.extend_from_slice(&chunk.expect("Content should be flushed").unwrap());
             }
 
             while let Some(chunk) = poll_fn(|cx| encoder.as_mut().poll_next(cx)).await {

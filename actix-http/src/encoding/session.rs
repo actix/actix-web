@@ -154,7 +154,7 @@ impl<S: Session> SessionWriter<S> {
     ) -> io::Result<Option<usize>> {
         self.start()?;
         let Some(session) = &mut self.session else {
-            unreachable!("stream should have started");
+            unreachable!("Stream should have started");
         };
 
         let expect_chunk = matches!(operation, Operation::Process);
@@ -180,7 +180,7 @@ impl<S: Session> SessionWriter<S> {
                 Status::Finished => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "unexpected data after the end of the compressed stream",
+                        "Unexpected data after the end of the compressed stream",
                     ));
                 }
                 Status::NeedsInput | Status::NeedsOutput => {}
@@ -326,7 +326,7 @@ pub(super) mod brotli {
             if let BrotliResult::ResultFailure = result {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "invalid brotli stream",
+                    "Invalid brotli stream",
                 ));
             }
 
