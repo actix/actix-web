@@ -203,6 +203,7 @@ mod inner {
         Error(DispatcherError<S::Error, U, I>),
         FramedError(DispatcherError<S::Error, U, I>),
         FlushAndStop,
+        Draining,
         Stopping,
     }
 
@@ -329,7 +330,7 @@ mod inner {
                             }
                             Poll::Pending => return false,
                             Poll::Ready(None) => {
-                                *this.state = State::Stopping;
+                                *this.state = State::Draining;
                                 return true;
                             }
                         };
@@ -386,6 +387,12 @@ mod inner {
                         }
                         Poll::Ready(None) | Poll::Pending => break,
                     }
+                }
+
+                // After EOF, flush the transport once all replies have been encoded.
+                if matches!(this.state, State::Draining) && *this.in_flight == 0 {
+                    *this.state = State::Stopping;
+                    return true;
                 }
 
                 if !this.framed.is_write_buf_empty() {
@@ -454,7 +461,14 @@ mod inner {
                         }
                     }
                     State::FramedError(_) => Poll::Ready(Err(this.state.take_framed_error())),
-                    State::Stopping => Poll::Ready(Ok(())),
+                    State::Draining => {
+                        if self.as_mut().poll_write(cx) {
+                            continue;
+                        }
+
+                        Poll::Pending
+                    }
+                    State::Stopping => this.framed.flush(cx).map_err(DispatcherError::Encoder),
                 };
             }
         }
@@ -462,7 +476,7 @@ mod inner {
 }
 
 #[cfg(test)]
-mod backpressure_tests {
+mod tests {
     use std::{
         cell::Cell,
         future::{poll_fn, Future},
@@ -470,13 +484,35 @@ mod backpressure_tests {
         pin::pin,
         rc::Rc,
         task::{Context, Poll},
+        time::Duration,
     };
 
     use actix_service::fn_service;
     use bytes::Bytes;
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
     use crate::ws::{Dispatcher, Message};
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn dispatcher_writes_replies_before_finishing_on_eof() {
+        let (mut peer, io) = duplex(64);
+
+        // Send three masked, empty pings and close only the peer's write side.
+        peer.write_all(&[0x89, 0x80, 0, 0, 0, 0].repeat(3))
+            .await
+            .unwrap();
+        peer.shutdown().await.unwrap();
+
+        let service = fn_service(|_| async { Ok::<_, io::Error>(Message::Pong(Bytes::new())) });
+        tokio::time::timeout(Duration::from_secs(1), Dispatcher::new(io, service))
+            .await
+            .expect("dispatcher did not finish after EOF")
+            .unwrap();
+
+        let mut replies = Vec::new();
+        peer.read_to_end(&mut replies).await.unwrap();
+        assert_eq!(replies, [0x8a, 0].repeat(3));
+    }
 
     /// Transport that always accepts reads and never accepts writes.
     struct SilentWrite {
