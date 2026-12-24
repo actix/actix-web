@@ -10,6 +10,7 @@ use actix_web::{
     dev, error::ErrorBadRequest, test::TestRequest, web, App, FromRequest, HttpResponse,
 };
 use futures_util::StreamExt as _;
+use test_case::test_case;
 use tokio::time::timeout;
 
 async fn upload(req: dev::ServiceRequest) -> actix_web::Result<dev::ServiceResponse> {
@@ -34,7 +35,13 @@ fn body(tail: &str) -> String {
     format!("--xxx\r\nContent-Disposition: form-data; name=\"my_uploaded_file\"; filename=\"test.txt\"\r\n\r\n{tail}")
 }
 
-async fn check_local(tail: &str, valid: bool) {
+#[test_case("Hello World\r\n", false; "missing boundary")]
+#[test_case("Hello World", false; "missing boundary without trailing CRLF")]
+#[test_case("--xxx--\r\n", false; "malformed empty file")]
+#[test_case("\r\n--x", false; "partial boundary")]
+#[test_case("\r\n--xxx--\r\n", true; "valid empty file")]
+#[tokio::test(flavor = "local")]
+async fn local_upload(tail: &str, valid: bool) {
     let req = TestRequest::post()
         .insert_header(("content-type", "multipart/form-data; boundary=xxx"))
         .set_payload(body(tail))
@@ -50,42 +57,11 @@ async fn check_local(tail: &str, valid: bool) {
     );
 }
 
+#[test_case("Hello World\r\n", 400; "missing boundary")]
+#[test_case("--xxx--\r\n", 400; "malformed empty file")]
+#[test_case("\r\n--xxx--\r\n", 200; "valid empty file")]
 #[tokio::test(flavor = "local")]
-async fn missing_boundary_returns_error() {
-    check_local("Hello World\r\n", false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn malformed_empty_file_returns_error() {
-    check_local("--xxx--\r\n", false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn partial_boundary_returns_error() {
-    check_local("\r\n--x", false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn valid_empty_file_succeeds() {
-    check_local("\r\n--xxx--\r\n", true).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn live_missing_boundary_returns_bad_request() {
-    check_live("Hello World\r\n", false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn live_malformed_empty_file_returns_bad_request() {
-    check_live("--xxx--\r\n", false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn live_valid_empty_file_succeeds() {
-    check_live("\r\n--xxx--\r\n", true).await;
-}
-
-async fn check_live(tail: &str, valid: bool) {
+async fn live_upload(tail: &str, expected_status: u16) {
     let server = actix_test::start(|| App::new().service(web::service("/").finish(upload)));
     let response = server
         .post("/")
@@ -95,12 +71,7 @@ async fn check_live(tail: &str, valid: bool) {
         .await
         .expect("Live upload did not return a response");
 
-    assert_eq!(response.status().as_u16(), if valid { 200 } else { 400 });
-}
-
-#[tokio::test(flavor = "local")]
-async fn missing_boundary_without_trailing_crlf_returns_error() {
-    check_local("Hello World", false).await;
+    assert_eq!(response.status().as_u16(), expected_status);
 }
 
 #[tokio::test(flavor = "local")]

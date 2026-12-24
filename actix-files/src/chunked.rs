@@ -167,6 +167,7 @@ mod tests {
     use std::{future::poll_fn, io::Write as _, pin::pin};
 
     use tempfile::NamedTempFile;
+    use test_case::test_case;
 
     use super::*;
 
@@ -174,7 +175,10 @@ mod tests {
         poll_fn(|cx| Pin::as_mut(&mut stream).poll_next(cx)).await
     }
 
-    async fn assert_repoll_after_error_returns_none(read_mode_threshold: u64) {
+    #[test_case(u64::MAX; "sync read")]
+    #[test_case(0; "async read")]
+    #[tokio::test]
+    async fn repoll_after_error_returns_none(read_mode_threshold: u64) {
         let tmp = NamedTempFile::new().unwrap();
         let file = tmp.reopen().unwrap();
 
@@ -193,37 +197,27 @@ mod tests {
         assert!(poll_once(stream.as_mut()).await.is_none());
     }
 
+    #[test_case(u64::MAX; "sync read")]
+    #[test_case(0; "async read")]
     #[tokio::test]
-    async fn repoll_after_error_sync_returns_none() {
-        assert_repoll_after_error_returns_none(u64::MAX).await;
-    }
+    async fn normal_completion_and_empty_repoll_return_none(read_mode_threshold: u64) {
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(b"hello").unwrap();
+        let file = tmp.reopen().unwrap();
 
-    #[tokio::test]
-    async fn repoll_after_error_async_returns_none() {
-        assert_repoll_after_error_returns_none(0).await;
-    }
+        let mut stream = pin!(new_chunked_read(5, 0, file, read_mode_threshold));
 
-    #[tokio::test]
-    async fn normal_completion_and_empty_repoll_return_none() {
-        for read_mode_threshold in [u64::MAX, 0] {
-            let mut tmp = NamedTempFile::new().unwrap();
-            tmp.write_all(b"hello").unwrap();
-            let file = tmp.reopen().unwrap();
+        let chunk = poll_once(stream.as_mut())
+            .await
+            .expect("expected first chunk")
+            .expect("expected Ok chunk");
+        assert_eq!(chunk, Bytes::from_static(b"hello"));
+        assert!(poll_once(stream.as_mut()).await.is_none());
+        assert!(poll_once(stream.as_mut()).await.is_none());
 
-            let mut stream = pin!(new_chunked_read(5, 0, file, read_mode_threshold));
-
-            let chunk = poll_once(stream.as_mut())
-                .await
-                .expect("expected first chunk")
-                .expect("expected Ok chunk");
-            assert_eq!(chunk, Bytes::from_static(b"hello"));
-            assert!(poll_once(stream.as_mut()).await.is_none());
-            assert!(poll_once(stream.as_mut()).await.is_none());
-
-            let empty_file = tmp.reopen().unwrap();
-            let mut empty_stream = pin!(new_chunked_read(0, 0, empty_file, read_mode_threshold));
-            assert!(poll_once(empty_stream.as_mut()).await.is_none());
-            assert!(poll_once(empty_stream.as_mut()).await.is_none());
-        }
+        let empty_file = tmp.reopen().unwrap();
+        let mut empty_stream = pin!(new_chunked_read(0, 0, empty_file, read_mode_threshold));
+        assert!(poll_once(empty_stream.as_mut()).await.is_none());
+        assert!(poll_once(empty_stream.as_mut()).await.is_none());
     }
 }

@@ -21,6 +21,7 @@ use derive_more::{Display, Error};
 use futures_util::{stream::once, FutureExt as _, StreamExt as _};
 use rand::RngExt as _;
 use regex::Regex;
+use test_case::test_case;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     time::interval,
@@ -523,7 +524,10 @@ fn read_to_end_with_deadline(mut stream: net::TcpStream, timeout: Duration) -> S
 
 /// Sends `probe` as the start of a second request on an idle keep-alive connection and checks
 /// that the connection is eventually closed.
-async fn keepalive_partial_second_request_probe(probe: &'static [u8]) {
+#[test_case(b"G"; "partial second request")]
+#[test_case(b"\r\n"; "CRLF probe")]
+#[tokio::test(flavor = "local")]
+async fn http1_keepalive_probe_timeout(probe: &'static [u8]) {
     let mut srv = test_server(|| {
         HttpService::build()
             .keep_alive(Duration::from_secs(1))
@@ -550,16 +554,6 @@ async fn keepalive_partial_second_request_probe(probe: &'static [u8]) {
     );
 
     srv.stop().await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn http1_keepalive_partial_second_request_timeout() {
-    keepalive_partial_second_request_probe(b"G").await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn http1_keepalive_crlf_probe_timeout() {
-    keepalive_partial_second_request_probe(b"\r\n").await;
 }
 
 #[tokio::test(flavor = "local")]

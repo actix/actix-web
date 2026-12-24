@@ -25,6 +25,7 @@ use actix_web::{
 };
 use bytes::Bytes;
 use futures_util::stream;
+use test_case::test_case;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::{oneshot, Notify},
@@ -495,7 +496,11 @@ async fn test_server_generates_https_url_over_http1() {
     assert_eq!(str::from_utf8(&body).unwrap(), srv.url("/"));
 }
 
-async fn assert_tcp_nodelay_config(nodelay: Option<bool>) {
+#[test_case(None; "default")]
+#[test_case(Some(true); "enabled")]
+#[test_case(Some(false); "disabled")]
+#[tokio::test(flavor = "local")]
+async fn tcp_nodelay(nodelay: Option<bool>) {
     let addr = actix_test::unused_addr();
     let (tx, rx) = mpsc::channel();
 
@@ -556,16 +561,6 @@ async fn assert_tcp_nodelay_config(nodelay: Option<bool>) {
 }
 
 #[tokio::test(flavor = "local")]
-async fn test_tcp_nodelay_enabled() {
-    assert_tcp_nodelay_config(Some(true)).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_tcp_nodelay_disabled() {
-    assert_tcp_nodelay_config(Some(false)).await;
-}
-
-#[tokio::test(flavor = "local")]
 #[cfg(windows)]
 async fn test_dual_stack_ipv6_on_windows() {
     let (tx, rx) = mpsc::channel();
@@ -608,11 +603,6 @@ async fn test_dual_stack_ipv6_on_windows() {
     assert!(response.status().is_success());
 
     srv.stop(false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn test_tcp_nodelay_default() {
-    assert_tcp_nodelay_config(None).await;
 }
 
 #[cfg(feature = "http2")]
