@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix `h1::ClientCodec::message_type()` returning `Stream` for subsequent responses after a `101 Switching Protocols` response.
 - Return `ws::ProtocolError::Overflow` instead of panicking when a WebSocket frame exceeds the maximum buffer capacity.
 - Fix `ws::Dispatcher` stalling after repeated service future panics on one connection.
 - Fix `ws::Dispatcher` dropping replies to accepted frames when the peer closes its write side.
