@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet};
 
 use super::{common_header, ContentEncoding, Encoding, Preference, Quality, QualityItem};
 use crate::http::header;
@@ -103,9 +103,9 @@ impl AcceptEncoding {
         // 1. If no Accept-Encoding field is in the request, any content-coding is considered
         // acceptable by the user agent.
 
-        let supported_set = supported.collect::<HashSet<_>>();
+        let supported_list = supported.collect::<Vec<_>>();
 
-        if supported_set.is_empty() {
+        if supported_list.is_empty() {
             return None;
         }
 
@@ -113,6 +113,8 @@ impl AcceptEncoding {
             // though it is not recommended to encode in this case, return identity encoding
             return Some(Encoding::identity());
         }
+
+        let supported_set = supported_list.iter().copied().collect::<HashSet<_>>();
 
         // 2. If the representation has no content-coding, then it is acceptable by default unless
         // specifically excluded by the Accept-Encoding field stating either "identity;q=0" or
@@ -134,22 +136,29 @@ impl AcceptEncoding {
         // the highest non-zero qvalue is preferred.
 
         let matched = acceptable_items
-            .into_iter()
+            .iter()
             .filter(|q| q.quality > Quality::ZERO)
             // search relies on item list being in descending order of quality
-            .find(|q| {
-                let enc = &q.item;
-                matches!(enc, Preference::Specific(enc) if supported_set.contains(enc))
-            })
-            .map(|q| q.item);
+            .find_map(|q| match &q.item {
+                Preference::Specific(enc) if supported_set.contains(enc) => Some(enc.clone()),
 
-        match matched {
-            Some(Preference::Specific(enc)) => Some(enc),
+                // RFC 9110 §12.5.3: "*" matches any available coding not explicitly listed.
+                Preference::Any => supported_list
+                    .iter()
+                    .copied()
+                    .filter(|enc| {
+                        !acceptable_items.iter().any(|item| {
+                            matches!(&item.item, Preference::Specific(listed) if listed == *enc)
+                        })
+                    })
+                    .enumerate()
+                    .max_by_key(|&(idx, enc)| (specific_encoding_rank(enc), Reverse(idx)))
+                    .map(|(_, enc)| enc.clone()),
 
-            _ if identity_acceptable => Some(Encoding::identity()),
+                _ => None,
+            });
 
-            _ => None,
-        }
+        matched.or_else(|| identity_acceptable.then(Encoding::identity))
     }
 
     /// Extracts the most preferable encoding, accounting for [q-factor weighting].
@@ -248,15 +257,21 @@ fn encoding_rank(qv: &QualityItem<Preference<Encoding>>) -> u8 {
         return 0;
     }
 
-    match qv.item {
-        Preference::Specific(Encoding::Known(ContentEncoding::Brotli)) => 5,
-        Preference::Specific(Encoding::Known(ContentEncoding::Zstd)) => 4,
-        Preference::Specific(Encoding::Known(ContentEncoding::Gzip)) => 3,
-        Preference::Specific(Encoding::Known(ContentEncoding::Deflate)) => 2,
+    match &qv.item {
+        Preference::Specific(enc) => specific_encoding_rank(enc),
         Preference::Any => 0,
-        Preference::Specific(Encoding::Known(ContentEncoding::Identity)) => 0,
-        Preference::Specific(Encoding::Known(_)) => 1,
-        Preference::Specific(Encoding::Unknown(_)) => 1,
+    }
+}
+
+fn specific_encoding_rank(enc: &Encoding) -> u8 {
+    match enc {
+        Encoding::Known(ContentEncoding::Brotli) => 5,
+        Encoding::Known(ContentEncoding::Zstd) => 4,
+        Encoding::Known(ContentEncoding::Gzip) => 3,
+        Encoding::Known(ContentEncoding::Deflate) => 2,
+        Encoding::Known(ContentEncoding::Identity) => 0,
+        Encoding::Known(_) => 1,
+        Encoding::Unknown(_) => 1,
     }
 }
 
@@ -264,28 +279,28 @@ fn encoding_rank(qv: &QualityItem<Preference<Encoding>>) -> u8 {
 ///
 /// Internal algorithm relies on item list being in descending order of quality.
 fn is_identity_acceptable(items: &'_ [QualityItem<Preference<Encoding>>]) -> bool {
-    if items.is_empty() {
-        return true;
-    }
+    let mut wildcard_acceptable = None;
 
-    // Loop algorithm depends on items being sorted in descending order of quality. As such, it
-    // is sufficient to return (q > 0) when reaching either an "identity" or "*" item.
+    // Items are sorted in descending order of quality, but an explicit "identity" entry always
+    // takes precedence over "*" per RFC 9110 §12.5.3.
     for q in items {
-        match (q.quality, &q.item) {
+        match &q.item {
             // occurrence of "identity;q=n"; return true if quality is non-zero
-            (q, Preference::Specific(Encoding::Known(ContentEncoding::Identity))) => {
-                return q > Quality::ZERO
+            Preference::Specific(Encoding::Known(ContentEncoding::Identity)) => {
+                return q.quality > Quality::ZERO;
             }
 
-            // occurrence of "*;q=n"; return true if quality is non-zero
-            (q, Preference::Any) => return q > Quality::ZERO,
+            // occurrence of "*;q=n"; record highest-quality wildcard as fallback
+            Preference::Any if wildcard_acceptable.is_none() => {
+                wildcard_acceptable = Some(q.quality > Quality::ZERO);
+            }
 
             _ => {}
         }
     }
 
-    // implicit acceptable identity
-    true
+    // implicit acceptable identity unless excluded by "*;q=0"
+    wildcard_acceptable.unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -324,6 +339,11 @@ mod tests {
         assert_identity_acceptable!(["gzip", "identity;q=0"] => false);
         assert_identity_acceptable!(["gzip", "identity;q=0", "*;q=0"] => false);
         assert_identity_acceptable!(["gzip", "*;q=0", "identity;q=0"] => false);
+
+        assert_identity_acceptable!(["*", "identity;q=0"] => false);
+        assert_identity_acceptable!(["*;q=0.8", "identity;q=0"] => false);
+        assert_identity_acceptable!(["*;q=0", "identity;q=0.5"] => true);
+        assert_identity_acceptable!(["*", "identity;q=0.5"] => true);
     }
 
     #[test]
@@ -374,6 +394,29 @@ mod tests {
         assert_negotiates!(accept, [GZIP, DEFLATE, IDENTITY] => Some(GZIP));
         assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(BR));
         assert_negotiates!(accept, [BR, GZIP, IDENTITY] => Some(BR));
+
+        let accept = accept_encoding!("*");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [IDENTITY] => Some(IDENTITY));
+        assert_negotiates!(accept, [GZIP] => Some(GZIP));
+        assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(BR));
+
+        let accept = accept_encoding!("*", "identity;q=0");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
+        assert_negotiates!(accept, [IDENTITY] => None);
+
+        let accept = accept_encoding!("gzip;q=0", "*");
+        assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(BR));
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(IDENTITY));
+
+        let accept = accept_encoding!("gzip;q=0", "identity;q=0", "*");
+        assert_negotiates!(accept, [GZIP, IDENTITY] => None);
+
+        let accept = accept_encoding!("gzip;q=0.5", "*;q=0.8");
+        assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(BR));
+
+        let accept = accept_encoding!("gzip;q=0.8", "*;q=0.5");
+        assert_negotiates!(accept, [GZIP, BR, IDENTITY] => Some(GZIP));
     }
 
     #[test]
