@@ -1238,6 +1238,10 @@ mod tests {
         std::fs::create_dir_all(root.path().join("tests/nested")).unwrap();
 
         #[cfg(unix)]
+        #[expect(
+            clippy::join_absolute_paths,
+            reason = "the leading backslash is part of the directory name on Unix"
+        )]
         std::fs::create_dir(root.path().join(r"\tests")).unwrap();
 
         let srv = test::init_service(
