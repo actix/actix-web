@@ -4,6 +4,7 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     rc::Rc,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -293,13 +294,13 @@ impl ServiceConfig {
         self.0.keep_alive
     }
 
-    /// Creates a time object representing the deadline for this connection's keep-alive period, if
-    /// enabled.
+    /// Returns the deadline for this connection's keep-alive period.
     ///
-    /// When [`KeepAlive::Os`] or [`KeepAlive::Disabled`] is set, this will return `None`.
+    /// Returns `None` for [`KeepAlive::Os`] or [`KeepAlive::Disabled`]. Excessive timeouts saturate at
+    /// the latest deadline the timer can use.
     pub fn keep_alive_deadline(&self) -> Option<Instant> {
         match self.keep_alive() {
-            KeepAlive::Timeout(dur) => Some(self.now() + dur),
+            KeepAlive::Timeout(dur) => Some(self.saturating_deadline(dur)),
             KeepAlive::Os => None,
             KeepAlive::Disabled => None,
         }
@@ -310,19 +311,54 @@ impl ServiceConfig {
         self.0.client_request_timeout
     }
 
-    /// Creates a time object representing the deadline for the client to finish sending a request
-    /// head.
+    /// Returns the deadline for the client to finish sending a request head.
     ///
-    /// Returns `None` if this `ServiceConfig was` constructed with `client_request_timeout: 0`.
+    /// Returns `None` if the timeout is zero. Excessive timeouts saturate at the latest deadline the
+    /// timer can use.
     pub fn client_request_deadline(&self) -> Option<Instant> {
         let timeout = self.0.client_request_timeout;
-        (timeout != Duration::ZERO).then(|| self.now() + timeout)
+        (!timeout.is_zero()).then(|| self.saturating_deadline(timeout))
     }
 
-    /// Creates a time object representing the deadline for the client to disconnect.
+    /// Returns the deadline for the client to disconnect.
+    ///
+    /// Returns `None` if the timeout is zero. Excessive timeouts saturate at the latest deadline the
+    /// timer can use.
     pub fn client_disconnect_deadline(&self) -> Option<Instant> {
         let timeout = self.0.client_disconnect_timeout;
-        (timeout != Duration::ZERO).then(|| self.now() + timeout)
+        (!timeout.is_zero()).then(|| self.saturating_deadline(timeout))
+    }
+
+    fn saturating_deadline(&self, timeout: Duration) -> Instant {
+        // Tokio rounds deadlines up to the next millisecond when it registers a timer.
+        const ROUNDING: Duration = Duration::from_millis(1);
+
+        let now = self.now();
+
+        if let Some(deadline) = now
+            .checked_add(timeout)
+            .filter(|deadline| deadline.checked_add(ROUNDING).is_some())
+        {
+            return deadline;
+        }
+
+        // Instant has no MAX. Find the platform limit once, only on overflow.
+        static MAX_DEADLINE: OnceLock<Instant> = OnceLock::new();
+        *MAX_DEADLINE.get_or_init(|| {
+            let mut low = Duration::ZERO;
+            let mut high = Duration::MAX;
+
+            while high - low > Duration::from_nanos(1) {
+                let mid = low + (high - low) / 2;
+                if now.checked_add(mid).is_some() {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+
+            now + low.saturating_sub(ROUNDING)
+        })
     }
 
     /// Whether HTTP/1 connections should support half-closures.
@@ -461,6 +497,44 @@ mod tests {
         let mut request = BytesMut::from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         codec.decode(&mut request).unwrap().unwrap();
         assert!(!codec.keep_alive());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn overflowing_timeouts_saturate() {
+        let settings = ServiceConfig::new(
+            KeepAlive::Timeout(Duration::MAX),
+            Duration::MAX,
+            Duration::MAX,
+            false,
+            None,
+        );
+
+        let deadline = settings.keep_alive_deadline().unwrap();
+        assert!(deadline > settings.now());
+        assert!(deadline.checked_add(Duration::from_millis(2)).is_none());
+        assert_eq!(settings.client_request_deadline(), Some(deadline));
+        assert_eq!(settings.client_disconnect_deadline(), Some(deadline));
+
+        // Tokio must still be able to round up and register the timer.
+        let mut timer = tokio_test::task::spawn(sleep_until(deadline.into()));
+        assert_pending!(timer.poll());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn representable_and_disabled_timeouts_keep_their_deadlines() {
+        let century = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Os)
+            .client_request_timeout(century)
+            .client_disconnect_timeout(Duration::ZERO)
+            .build();
+
+        assert_eq!(settings.keep_alive_deadline(), None);
+        assert_eq!(settings.client_disconnect_deadline(), None);
+
+        if let Some(expected) = settings.now().checked_add(century) {
+            assert_eq!(settings.client_request_deadline(), Some(expected));
+        }
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
