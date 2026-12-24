@@ -4,6 +4,7 @@
 
 - Fix broken links in default directory listings when the request path contains percent-encoded characters. Show the decoded path in the page title and heading.
 - Stop `ChunkedReadFile` from panicking when polled again after a read error.
+- Apply the hidden-file policy relative to the serving root even when the root is created after startup. This fixes incorrect 404 responses for public files and top-level `.well-known` paths.
 - Apply `Files::path_filter()` to default directory listings. [#3207]
 - Apply `Files::path_filter()` to index files before serving them for directory requests.
 - Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.

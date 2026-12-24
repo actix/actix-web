@@ -21,7 +21,7 @@ use futures_core::future::LocalBoxFuture;
 
 use crate::{
     directory_listing, named,
-    service::{FilesService, FilesServiceInner},
+    service::{FilesService, FilesServiceInner, ServingRoot},
     Directory, DirectoryRenderer, HiddenFilesPolicy, HttpNewService, MimeOverride, PathFilter,
 };
 
@@ -39,7 +39,7 @@ use crate::{
 /// ```
 pub struct Files {
     mount_path: String,
-    directories: Vec<PathBuf>,
+    directories: Vec<ServingRoot>,
     index: Option<String>,
     show_index: bool,
     redirect_to_slash: bool,
@@ -221,8 +221,9 @@ impl Files {
     /// If the mount path is set as the root path `/`, services registered after this one will
     /// be inaccessible. Register more specific handlers and services first.
     ///
-    /// If a non-empty path cannot be canonicalized at startup, `Files` logs an error and keeps
-    /// the original path. This allows the directory to be created after startup.
+    /// If a non-empty path cannot be canonicalized at startup, `Files` logs an error and keeps the
+    /// original path. It retries canonicalization each time a request reaches that root. This allows
+    /// the directory to be created after startup.
     ///
     /// `Files` utilizes the existing Tokio thread-pool for blocking filesystem operations.
     /// The number of running threads is adjusted over time as needed, up to a maximum of 512 times
@@ -232,7 +233,7 @@ impl Files {
     /// Panics if `serve_from` is an empty path or contains an empty path.
     /// Use `"."` to serve the current working directory.
     pub fn new<T: Into<FilesDirs>>(mount_path: &str, serve_from: T) -> Files {
-        fn canonicalized(FilesDirs(roots): FilesDirs) -> Vec<PathBuf> {
+        fn canonicalized(FilesDirs(roots): FilesDirs) -> Vec<ServingRoot> {
             roots
                 .into_iter()
                 .map(|orig_dir| {
@@ -242,12 +243,13 @@ impl Files {
                          Use \".\" only if you intend to serve the current working directory."
                     );
 
-                    orig_dir.canonicalize().unwrap_or_else(|_| {
-                        log::error!("Specified path is not a directory: {:?}", orig_dir);
-
-                        // The directory may be created after startup.
-                        orig_dir
-                    })
+                    match orig_dir.canonicalize() {
+                        Ok(path) => ServingRoot::Canonical(path),
+                        Err(_) => {
+                            log::error!("Specified path is not a directory: {:?}", orig_dir);
+                            ServingRoot::Unresolved(orig_dir)
+                        }
+                    }
                 })
                 .collect()
         }
