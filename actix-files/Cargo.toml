@@ -43,6 +43,7 @@ actix-web = "4"
 filetime = "0.2"
 static_assertions = "1"
 tempfile = "3.2"
+test-case.workspace = true
 tokio = { version = "1.51", features = ["macros", "rt"] }
 tracing = "0.1.30"
 tracing-subscriber.workspace = true

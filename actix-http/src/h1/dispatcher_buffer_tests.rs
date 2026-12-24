@@ -3,6 +3,7 @@ use std::{cell::Cell, convert::Infallible, pin::pin};
 use actix_service::fn_service;
 use futures_util::task::noop_waker_ref;
 use memchr::memmem;
+use test_case::test_case;
 use tokio::io::ReadBuf;
 use tokio_test::{assert_pending, assert_ready_ok};
 
@@ -74,7 +75,17 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for LimitedWriter<T> {
 ///   then resume them. Requires `body_len > 1024`.
 /// - `release`: If true, expect the drained buffer to retain at most `HW_BUFFER_SIZE` bytes.
 ///   Otherwise, expect sufficient capacity for the body and reuse of the buffer on the next request.
-async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool, release: bool) {
+#[test_case(1024 * 1024, 32 * 1024, false, true; "release oversized buffer after flush")]
+#[test_case(1024 * 1024, 32 * 1024, true, true; "release oversized buffer after partial write")]
+#[test_case(1024, 32 * 1024, false, false; "reuse normal buffer after flush")]
+// A custom watermark above 128 KiB also raises the retention limit.
+#[test_case(256 * 1024, 1024 * 1024, false, false; "reuse buffer below raised watermark")]
+// A small watermark must not lower the 128 KiB retention limit.
+#[test_case(64 * 1024, 8 * 1024, false, false; "reuse normal buffer above small watermark")]
+// A larger watermark sets the limit directly.
+#[test_case(512 * 1024, 256 * 1024, false, true; "release buffer above raised watermark")]
+#[tokio::test(flavor = "local")]
+async fn write_buffer_retention(body_len: usize, threshold: usize, partial: bool, release: bool) {
     let mut io = TestBuffer::new("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
     // The budget includes response headers. Leave a small unwritten tail so
     // advancing past the written bytes hides most of the original buffer capacity.
@@ -196,39 +207,6 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
     }
 }
 
-#[tokio::test(flavor = "local")]
-async fn oversized_write_buffer_released_after_flush() {
-    check_buffer_retention(1024 * 1024, 32 * 1024, false, true).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn oversized_write_buffer_released_after_partial_write() {
-    check_buffer_retention(1024 * 1024, 32 * 1024, true, true).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn normal_write_buffer_reused_after_flush() {
-    check_buffer_retention(1024, 32 * 1024, false, false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn configured_write_buffer_reused_after_flush() {
-    // A custom watermark above 128 KiB also raises the retention limit.
-    check_buffer_retention(256 * 1024, 1024 * 1024, false, false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn small_write_watermark_preserves_normal_buffer() {
-    // A small watermark must not lower the 128 KiB retention limit.
-    check_buffer_retention(64 * 1024, 8 * 1024, false, false).await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn buffer_above_configured_write_watermark_released() {
-    // A larger watermark sets the limit directly; it is not multiplied by four.
-    check_buffer_retention(512 * 1024, 256 * 1024, false, true).await;
-}
-
 fn pipeline_dispatcher<S, B>(
     io: TestSeqBuffer,
     allowance: Rc<Cell<usize>>,
@@ -250,17 +228,10 @@ where
     )
 }
 
+#[test_case(false; "respect write buffer watermark")]
+#[test_case(true; "finish after read EOF")]
 #[tokio::test(flavor = "local")]
-async fn pipelined_empty_responses_respect_write_buffer_watermark() {
-    check_empty_response_pipeline(false);
-}
-
-#[tokio::test(flavor = "local")]
-async fn pipelined_empty_responses_finish_after_read_eof() {
-    check_empty_response_pipeline(true);
-}
-
-fn check_empty_response_pipeline(half_closed: bool) {
+async fn pipelined_empty_responses(half_closed: bool) {
     const THRESHOLD: usize = 4096;
     const REQUESTS: usize = 512;
 

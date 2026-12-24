@@ -4,8 +4,14 @@ use actix_web::{
     http::{header, Method, StatusCode},
     test::TestRequest,
 };
+use test_case::test_case;
 
-async fn assert_range_ignored(method: Method, range: &str) {
+#[test_case(Method::HEAD, "bytes=2-4"; "HEAD with valid range")]
+#[test_case(Method::HEAD, "bytes=100-200"; "HEAD with unsatisfiable range")]
+#[test_case(Method::POST, "bytes=2-4"; "POST with valid range")]
+#[test_case(Method::POST, "bytes=100-200"; "POST with unsatisfiable range")]
+#[tokio::test(flavor = "local")]
+async fn ignores_range(method: Method, range: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.txt");
     std::fs::write(&path, b"0123456789").unwrap();
@@ -22,24 +28,4 @@ async fn assert_range_ignored(method: Method, range: &str) {
     // The HTTP layer uses this size for Content-Length and omits the body for HEAD.
     assert_eq!(res.body().size(), BodySize::Sized(10));
     assert_eq!(to_bytes(res.into_body()).await.unwrap(), &b"0123456789"[..]);
-}
-
-#[tokio::test(flavor = "local")]
-async fn head_ignores_valid_range() {
-    assert_range_ignored(Method::HEAD, "bytes=2-4").await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn head_ignores_unsatisfiable_range() {
-    assert_range_ignored(Method::HEAD, "bytes=100-200").await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn post_ignores_valid_range() {
-    assert_range_ignored(Method::POST, "bytes=2-4").await;
-}
-
-#[tokio::test(flavor = "local")]
-async fn post_ignores_unsatisfiable_range() {
-    assert_range_ignored(Method::POST, "bytes=100-200").await;
 }
