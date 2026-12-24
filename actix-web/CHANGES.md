@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.25.0
+
 - The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
 - A `Route` instance used as a default service now checks all guards, including the HTTP method.
 - Routing now returns `405 Method Not Allowed` with an `Allow` header only for method mismatches.

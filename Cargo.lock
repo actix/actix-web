@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "actix-web"
-version = "4.24.2"
+version = "4.25.0"
 dependencies = [
  "actix-codec",
  "actix-files",
