@@ -203,6 +203,7 @@ mod inner {
         Error(DispatcherError<S::Error, U, I>),
         FramedError(DispatcherError<S::Error, U, I>),
         FlushAndStop,
+        Draining,
         Stopping,
     }
 
@@ -302,7 +303,11 @@ mod inner {
             self.in_flight >= MAX_IN_FLIGHT || self.framed.is_write_buf_full()
         }
 
-        /// Read from framed object.
+        /// Reads frames and dispatches them to the service.
+        ///
+        /// Returns `true` if EOF or an error changed the dispatcher state. Restart the dispatch
+        /// loop immediately to handle the new state. On `false`, reads are pending or blocked. Call
+        /// `poll_write()` next, even if this call dispatched frames.
         fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
@@ -329,7 +334,7 @@ mod inner {
                             }
                             Poll::Pending => return false,
                             Poll::Ready(None) => {
-                                *this.state = State::Stopping;
+                                *this.state = State::Draining;
                                 return true;
                             }
                         };
@@ -351,7 +356,11 @@ mod inner {
             }
         }
 
-        /// Write to framed object.
+        /// Encodes service replies and flushes the transport.
+        ///
+        /// Returns `true` if the dispatcher changed state or writes unblocked reads. Restart the
+        /// dispatch loop immediately in either case. On `false`, return `Poll::Pending` and wait
+        /// for a wake-up, even if this call wrote replies.
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
@@ -386,6 +395,12 @@ mod inner {
                         }
                         Poll::Ready(None) | Poll::Pending => break,
                     }
+                }
+
+                // After EOF, flush the transport once all replies have been encoded.
+                if matches!(this.state, State::Draining) && *this.in_flight == 0 {
+                    *this.state = State::Stopping;
+                    return true;
                 }
 
                 if !this.framed.is_write_buf_empty() {
@@ -454,7 +469,14 @@ mod inner {
                         }
                     }
                     State::FramedError(_) => Poll::Ready(Err(this.state.take_framed_error())),
-                    State::Stopping => Poll::Ready(Ok(())),
+                    State::Draining => {
+                        if self.as_mut().poll_write(cx) {
+                            continue;
+                        }
+
+                        Poll::Pending
+                    }
+                    State::Stopping => this.framed.flush(cx).map_err(DispatcherError::Encoder),
                 };
             }
         }
@@ -462,7 +484,7 @@ mod inner {
 }
 
 #[cfg(test)]
-mod backpressure_tests {
+mod tests {
     use std::{
         cell::Cell,
         future::{poll_fn, Future},
@@ -470,13 +492,38 @@ mod backpressure_tests {
         pin::pin,
         rc::Rc,
         task::{Context, Poll},
+        time::Duration,
     };
 
     use actix_service::fn_service;
     use bytes::Bytes;
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio_util::future::FutureExt as _;
 
     use crate::ws::{Dispatcher, Message};
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn dispatcher_writes_replies_before_finishing_on_eof() {
+        let (mut peer, io) = duplex(64);
+
+        // Send three masked, empty pings and close only the peer's write side.
+        peer.write_all(&[0x89, 0x80, 0, 0, 0, 0].repeat(3))
+            .await
+            .unwrap();
+        peer.shutdown().await.unwrap();
+
+        let service = fn_service(|_| async { Ok::<_, io::Error>(Message::Pong(Bytes::new())) });
+
+        Dispatcher::new(io, service)
+            .timeout(Duration::from_secs(1))
+            .await
+            .expect("dispatcher did not finish after EOF")
+            .unwrap();
+
+        let mut replies = Vec::new();
+        peer.read_to_end(&mut replies).await.unwrap();
+        assert_eq!(replies, [0x8a, 0].repeat(3));
+    }
 
     /// Transport that always accepts reads and never accepts writes.
     struct SilentWrite {
