@@ -7,6 +7,7 @@
 - Preserve non-UTF-8 bytes when `Path::load()` percent-decodes path parameters into byte buffers.
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
 - Make `ResourceDef::pattern_iter()` return an `ExactSizeIterator` and fix its size hint after iteration starts.
+- Preserve numeric path segments as text when map values use `deserialize_any`. This lets `#[serde(flatten)]` string fields retain signs and leading zeros. Flattened integer fields now require explicit parsing.
 
 ## 0.5.9
 

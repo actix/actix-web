@@ -58,10 +58,7 @@ macro_rules! parse_single_value {
                     .as_str(),
                 ))
             } else {
-                Value {
-                    value: &self.path[0],
-                }
-                .$visit_fn(visitor)
+                Value::new(&self.path[0]).$visit_fn(visitor)
             }
         }
     };
@@ -103,9 +100,12 @@ impl<'de, T: ResourcePath + 'de> Deserializer<'de> for PathDeserializer<'de, T> 
     where
         V: Visitor<'de>,
     {
+        // Serde buffers flattened fields with deserialize_any before it knows their types.
+        // Keep the decoded text so that numeric IDs retain signs and leading zeros.
         visitor.visit_map(ParamsDeserializer {
             params: self.path.iter(),
             current: None,
+            infer_numbers: false,
         })
     }
 
@@ -118,7 +118,11 @@ impl<'de, T: ResourcePath + 'de> Deserializer<'de> for PathDeserializer<'de, T> 
     where
         V: Visitor<'de>,
     {
-        self.deserialize_map(visitor)
+        visitor.visit_map(ParamsDeserializer {
+            params: self.path.iter(),
+            current: None,
+            infer_numbers: true,
+        })
     }
 
     fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -248,6 +252,7 @@ impl<'de, T: ResourcePath + 'de> Deserializer<'de> for PathDeserializer<'de, T> 
 struct ParamsDeserializer<'de, T: ResourcePath> {
     params: PathIter<'de, T>,
     current: Option<(&'de str, &'de str)>,
+    infer_numbers: bool,
 }
 
 impl<'de, T: ResourcePath> de::MapAccess<'de> for ParamsDeserializer<'de, T> {
@@ -269,7 +274,10 @@ impl<'de, T: ResourcePath> de::MapAccess<'de> for ParamsDeserializer<'de, T> {
         V: de::DeserializeSeed<'de>,
     {
         if let Some((_, value)) = self.current.take() {
-            seed.deserialize(Value { value })
+            seed.deserialize(Value {
+                value,
+                infer_numbers: self.infer_numbers,
+            })
         } else {
             Err(de::value::Error::custom("unexpected item"))
         }
@@ -306,6 +314,16 @@ impl<'de> Deserializer<'de> for Key<'_> {
 
 struct Value<'de> {
     value: &'de str,
+    infer_numbers: bool,
+}
+
+impl<'de> Value<'de> {
+    fn new(value: &'de str) -> Self {
+        Self {
+            value,
+            infer_numbers: true,
+        }
+    }
 }
 
 impl<'de> Deserializer<'de> for Value<'de> {
@@ -462,6 +480,10 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
+        if !self.infer_numbers {
+            return self.deserialize_str(visitor);
+        }
+
         let decoded = decode_value(self.value)
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(self.value));
@@ -506,7 +528,7 @@ impl<'de, T: ResourcePath> de::SeqAccess<'de> for ParamsSeq<'de, T> {
         U: de::DeserializeSeed<'de>,
     {
         match self.params.next() {
-            Some(item) => Ok(Some(seed.deserialize(Value { value: item.1 })?)),
+            Some(item) => Ok(Some(seed.deserialize(Value::new(item.1))?)),
             None => Ok(None),
         }
     }
@@ -587,7 +609,7 @@ impl<'de> de::SeqAccess<'de> for ValueSeq<'de> {
     {
         for elem in &mut self.elems {
             if !elem.is_empty() {
-                return seed.deserialize(Value { value: elem }).map(Some);
+                return seed.deserialize(Value::new(elem)).map(Some);
             }
         }
 
@@ -705,6 +727,55 @@ mod tests {
         let res: Vec<String> = de::Deserialize::deserialize(PathDeserializer::new(&path)).unwrap();
         assert_eq!(res[0], "name".to_owned());
         assert_eq!(res[1], "32".to_owned());
+    }
+
+    #[test]
+    fn flattened_string_preserves_numeric_segments() {
+        #[derive(Deserialize)]
+        struct Common {
+            id: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Params {
+            #[serde(flatten)]
+            common: Common,
+        }
+
+        let rdef = ResourceDef::new("/{id}");
+
+        for (input, expected) in [
+            ("/abc", "abc"),
+            ("/123", "123"),
+            ("/007", "007"),
+            ("/+5", "+5"),
+            ("/%30%307", "007"),
+        ] {
+            let mut path = Path::new(input);
+            assert!(rdef.capture_match_info(&mut path));
+
+            let params = Params::deserialize(PathDeserializer::new(&path)).unwrap();
+            assert_eq!(params.common.id, expected);
+        }
+    }
+
+    #[test]
+    fn typed_number_alongside_flattened_strings() {
+        #[derive(Deserialize)]
+        struct Params {
+            count: u32,
+            #[serde(flatten)]
+            fields: MyStruct,
+        }
+
+        let rdef = ResourceDef::new("/{key}/{count}/{value}");
+        let mut path = Path::new("/007/42/+5");
+        assert!(rdef.capture_match_info(&mut path));
+
+        let params = path.load::<Params>().unwrap();
+        assert_eq!(params.count, 42);
+        assert_eq!(params.fields.key, "007");
+        assert_eq!(params.fields.value, "+5");
     }
 
     #[test]
