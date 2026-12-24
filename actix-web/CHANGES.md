@@ -32,6 +32,7 @@
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - Fix `web::Form` extraction of percent-encoded non-ASCII bytes when the request declares a single-byte charset such as ISO-8859-1 or Windows-1252.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
+- Add `HttpResponse::{cookies_raw, cookies_raw_0_18, del_cookie_raw}()` to read and remove response cookies without percent-decoding names or values.
 - Make `guard::Host()` ignore ASCII case when matching host names.
 - Only method mismatches contribute to automatic `405 Method Not Allowed` responses and the `Allow` header. Without a method mismatch, the app now returns `404 Not Found` for missing paths in guarded scopes and for routes rejected by header or custom guards.
 - Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]

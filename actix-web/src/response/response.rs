@@ -110,12 +110,24 @@ impl<B> HttpResponse<B> {
         self.res.headers_mut()
     }
 
-    /// Iterates over the response cookies that cookie (v0.18) can parse.
+    /// Iterates over response cookies using `cookie` v0.18, percent-decoding names and values.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) to preserve percent escapes.
     #[cfg(feature = "cookies-0_18")]
     pub fn cookies_0_18(&self) -> impl Iterator<Item = cookie_0_18::Cookie<'_>> {
         self.headers()
             .get_all(header::SET_COOKIE)
             .filter_map(|header| cookie_0_18::Cookie::parse_encoded(header.to_str().ok()?).ok())
+    }
+
+    /// Iterates over response cookies using `cookie` v0.18 without percent-decoding names or values.
+    ///
+    /// Skips `Set-Cookie` headers that cannot be parsed.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_raw_0_18(&self) -> impl Iterator<Item = cookie_0_18::Cookie<'_>> {
+        self.headers()
+            .get_all(header::SET_COOKIE)
+            .filter_map(|header| cookie_0_18::Cookie::parse(header.to_str().ok()?).ok())
     }
 
     /// Appends a cookie (v0.18) Set-Cookie header.
@@ -137,12 +149,24 @@ impl<B> HttpResponse<B> {
         self.add_cookie_0_18(&cookie)
     }
 
-    /// Get an iterator for the cookies set by this response.
+    /// Iterates over response cookies, percent-decoding names and values.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) to preserve percent escapes.
     #[cfg(feature = "cookies")]
     pub fn cookies(&self) -> CookieIter<'_> {
         CookieIter {
             iter: self.headers().get_all(header::SET_COOKIE),
         }
+    }
+
+    /// Iterates over response cookies without percent-decoding names or values.
+    ///
+    /// Skips `Set-Cookie` headers that cannot be parsed.
+    #[cfg(feature = "cookies")]
+    pub fn cookies_raw(&self) -> impl Iterator<Item = Cookie<'_>> {
+        self.headers()
+            .get_all(header::SET_COOKIE)
+            .filter_map(|header| Cookie::parse(header.to_str().ok()?).ok())
     }
 
     /// Add a cookie to this response.
@@ -183,9 +207,10 @@ impl<B> HttpResponse<B> {
             .map_err(Into::into)
     }
 
-    /// Removes all `Set-Cookie` headers for cookies with the given name.
+    /// Removes all `Set-Cookie` headers whose percent-decoded cookie name matches `name`.
     ///
-    /// Returns the number of cookies removed.
+    /// Returns the number of cookies removed. Use [`del_cookie_raw()`](Self::del_cookie_raw) to match
+    /// names without percent-decoding them.
     ///
     /// To remove a cookie stored by the client, send a removal cookie.
     ///
@@ -199,29 +224,37 @@ impl<B> HttpResponse<B> {
         doc = "- For cookie (v0.18), use [`add_removal_cookie_0_18()`](Self::add_removal_cookie_0_18)."
     )]
     pub fn del_cookie(&mut self, name: &str) -> usize {
+        self.del_cookie_with(name, |s| Cookie::parse_encoded(s).ok())
+    }
+
+    /// Removes all `Set-Cookie` headers whose cookie name matches `name` without percent-decoding.
+    ///
+    /// Returns the number of cookies removed. For example, `del_cookie_raw("k%41")` removes cookies
+    /// named `k%41` and leaves cookies named `kA` in the response.
+    ///
+    /// Like [`del_cookie()`](Self::del_cookie), this only changes the response headers. To remove a
+    /// cookie stored by the client, send a removal cookie.
+    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+    pub fn del_cookie_raw(&mut self, name: &str) -> usize {
+        self.del_cookie_with(name, |s| Cookie::parse(s).ok())
+    }
+
+    #[cfg(any(feature = "cookies", feature = "cookies-0_18"))]
+    fn del_cookie_with(&mut self, name: &str, parse: impl Fn(&str) -> Option<Cookie<'_>>) -> usize {
         let headers = self.headers_mut();
+        let mut count = 0;
 
-        let vals = headers
-            .get_all(header::SET_COOKIE)
-            .map(|v| v.to_owned())
-            .collect::<Vec<_>>();
-
-        headers.remove(header::SET_COOKIE);
-
-        let mut count: usize = 0;
-
-        for v in vals {
-            if let Ok(s) = v.to_str() {
-                if let Ok(c) = Cookie::parse_encoded(s) {
-                    if c.name() == name {
-                        count += 1;
-                        continue;
-                    }
-                }
+        for value in headers.remove(header::SET_COOKIE) {
+            if value
+                .to_str()
+                .ok()
+                .and_then(&parse)
+                .is_some_and(|cookie| cookie.name() == name)
+            {
+                count += 1;
+            } else {
+                headers.append(header::SET_COOKIE, value);
             }
-
-            // put set-cookie header head back if it does not validate
-            headers.append(header::SET_COOKIE, v);
         }
 
         count
@@ -464,6 +497,10 @@ mod cookie_tests {
 
         assert_eq!(res.headers().get_all(header::SET_COOKIE).count(), 2);
         assert_eq!(res.cookies().collect::<Vec<_>>(), [Cookie::new("b", "1")]);
+        assert_eq!(
+            res.cookies_raw().collect::<Vec<_>>(),
+            [Cookie::new("b", "1")]
+        );
     }
 
     #[test]
@@ -475,6 +512,64 @@ mod cookie_tests {
         let err = resp.take_error();
         assert!(err.is_some());
         assert!(resp.error().is_none());
+    }
+
+    #[test]
+    fn response_cookie_encoding() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("k%41", "a%41b")).unwrap();
+
+        assert_eq!(res.headers().get(header::SET_COOKIE).unwrap(), "k%41=a%41b");
+
+        let cookie = res.cookies().next().unwrap();
+        assert_eq!(cookie.name_value(), ("kA", "aAb"));
+
+        let raw = res.cookies_raw().next().unwrap();
+        assert_eq!(raw.name_value(), ("k%41", "a%41b"));
+    }
+
+    #[test]
+    fn del_cookie_matches_decoded_names() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("k%41", "v")).unwrap();
+        res.add_cookie(&Cookie::new("kA", "other")).unwrap();
+
+        assert_eq!(res.del_cookie("k%41"), 0);
+        assert_eq!(res.del_cookie("kA"), 2);
+        assert!(!res.headers().contains_key(header::SET_COOKIE));
+    }
+
+    #[test]
+    fn del_cookie_raw_matches_literal_names() {
+        let mut res = HttpResponse::Ok().finish();
+        res.add_cookie(&Cookie::new("k%41", "first")).unwrap();
+        res.add_cookie(&Cookie::new("kA", "other")).unwrap();
+        res.add_cookie(&Cookie::new("k%41", "second")).unwrap();
+
+        assert_eq!(res.del_cookie_raw("k%41"), 2);
+        assert_eq!(res.del_cookie_raw("k%41"), 0);
+        assert_eq!(
+            res.cookies_raw().collect::<Vec<_>>(),
+            [Cookie::new("kA", "other")]
+        );
+    }
+
+    #[test]
+    fn del_cookie_raw_preserves_unparseable_headers() {
+        let mut res = HttpResponse::Ok()
+            .append_header((header::SET_COOKIE, "invalid"))
+            .append_header((header::SET_COOKIE, "key=%FF"))
+            .append_header((header::SET_COOKIE, "other=value; HttpOnly"))
+            .finish();
+
+        assert_eq!(res.del_cookie("key"), 0);
+        assert_eq!(res.del_cookie_raw("key"), 1);
+        assert_eq!(
+            res.headers()
+                .get_all(header::SET_COOKIE)
+                .collect::<Vec<_>>(),
+            ["invalid", "other=value; HttpOnly"]
+        );
     }
 
     #[test]
