@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Return `ws::ProtocolError::Overflow` instead of panicking when a WebSocket frame exceeds the maximum buffer capacity.
 - Fix `ws::Dispatcher` stalling after repeated service future panics on one connection.
 - Fix `ws::Dispatcher` dropping replies to accepted frames when the peer closes its write side.
 - Preserve bytes after an HTTP/1 upgrade request when an earlier response is still pending.
