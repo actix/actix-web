@@ -114,6 +114,23 @@ mod tests {
     }
 
     #[test]
+    fn path_parameters_are_decoded_once() {
+        for (url, captured, expected) in [
+            ("/a/%2541", "%2541", "%41"),
+            ("/a/%2F", "%2F", "/"),
+            ("/a/%%34%31", "%2541", "%41"),
+            ("/a/%%32%46", "%252F", "%2F"),
+            ("/a/%4%31", "%2541", "%41"),
+            ("/a/%%341", "%2541", "%41"),
+            ("/a/%%34x", "%4x", "%4x"),
+        ] {
+            let path = match_url("/a/{id}", url);
+            assert_eq!(path.load::<String>().unwrap(), expected, "{url}");
+            assert_eq!(path.get("id"), Some(captured), "{url}");
+        }
+    }
+
+    #[test]
     fn non_protected_ascii() {
         let non_protected_ascii = ('\u{0}'..='\u{7F}')
             .filter(|&c| c.is_ascii() && !PROTECTED.contains(&(c as u8)))
