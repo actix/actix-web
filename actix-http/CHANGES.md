@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.24.0
+
 - HTTP/1 connections now stay open for pipelined requests queued behind an empty response.
 - HTTP/1 upgrades now preserve bytes following the upgrade request while earlier responses are pending.
 - HTTP/1 informational responses (1xx), including `103 Early Hints`, now omit the `Content-Length` and `Transfer-Encoding` headers.
