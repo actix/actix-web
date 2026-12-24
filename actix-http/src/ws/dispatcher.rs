@@ -498,6 +498,7 @@ mod tests {
     use actix_service::fn_service;
     use bytes::Bytes;
     use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio_util::future::FutureExt as _;
 
     use crate::ws::{Dispatcher, Message};
 
@@ -512,7 +513,9 @@ mod tests {
         peer.shutdown().await.unwrap();
 
         let service = fn_service(|_| async { Ok::<_, io::Error>(Message::Pong(Bytes::new())) });
-        tokio::time::timeout(Duration::from_secs(1), Dispatcher::new(io, service))
+
+        Dispatcher::new(io, service)
+            .timeout(Duration::from_secs(1))
             .await
             .expect("dispatcher did not finish after EOF")
             .unwrap();
