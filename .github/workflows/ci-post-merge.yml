@@ -57,7 +57,7 @@ jobs:
           toolchain: ${{ matrix.version.version }}
 
       - name: Install just, cargo-hack, cargo-nextest
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.5
         with:
           tool: just,cargo-hack,cargo-nextest
 
@@ -94,7 +94,7 @@ jobs:
           cache-key: feature-powerset-${{ matrix.partition }}
 
       - name: Install just, cargo-hack
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.5
         with:
           tool: just,cargo-hack
 
