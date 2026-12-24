@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use encoding_rs::{Encoding, UTF_8};
+use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use futures_core::{ready, stream::Stream};
 
 use crate::{
@@ -74,6 +74,30 @@ where
         }
     }
 
+    /// Returns the number of bytes to consume from this chunk through the first newline.
+    fn line_end(&self, bytes: &[u8]) -> Option<usize> {
+        let newline = if self.encoding == UTF_16LE {
+            b"\n\0"
+        } else if self.encoding == UTF_16BE {
+            b"\0\n"
+        } else {
+            return memchr::memchr(b'\n', bytes).map(|i| i + 1);
+        };
+
+        // If the last chunk ended mid-unit, check that unit before scanning aligned pairs.
+        let offset = self.buf.len() % 2;
+        if offset == 1 && self.buf.last() == Some(&newline[0]) && bytes.first() == Some(&newline[1])
+        {
+            return Some(1);
+        }
+
+        bytes
+            .get(offset..)?
+            .chunks_exact(2)
+            .position(|unit| unit == newline)
+            .map(|i| offset + (i + 1) * 2)
+    }
+
     /// Decodes one complete logical line using the request's configured encoding.
     ///
     /// Callers are expected to pass only the bytes that belong to the line being yielded,
@@ -123,8 +147,8 @@ where
             };
 
             // Only search the bytes that can still fit in this line.
-            if let Some(ind) = memchr::memchr(b'\n', &bytes[..cmp::min(available, bytes.len())]) {
-                let end = bytes.split_to(ind + 1);
+            if let Some(len) = this.line_end(&bytes[..cmp::min(available, bytes.len())]) {
+                let end = bytes.split_to(len);
                 this.remaining = bytes;
 
                 if this.buf.is_empty() {
@@ -207,6 +231,60 @@ mod tests {
             stream.next().await.unwrap().unwrap(),
             "Contrary to popular belief, Lorem Ipsum is not simply random text."
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_readlines_utf16() {
+        for (charset, body) in [
+            ("utf-16", b"a\0\n\0b\0\n\0".as_slice()),
+            ("utf-16le", b"a\0\n\0b\0\n\0"),
+            ("utf-16be", b"\0a\0\n\0b\0\n"),
+        ] {
+            let mut req = TestRequest::default()
+                .insert_header(("content-type", format!("text/plain; charset={charset}")))
+                .set_payload(body)
+                .to_request();
+            let mut stream = Readlines::new(&mut req).limit(4);
+
+            assert_eq!(stream.next().await.unwrap().unwrap(), "a\n");
+            assert_eq!(stream.next().await.unwrap().unwrap(), "b\n");
+            assert!(stream.next().await.is_none());
+        }
+    }
+
+    #[test]
+    fn test_readlines_utf16be_across_chunks() {
+        let (mut sender, payload) = h1::Payload::create(false);
+        let payload: actix_http::Payload = payload.into();
+        let mut req = Request::with_payload(payload);
+        req.headers_mut().insert(
+            crate::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-16be".parse().unwrap(),
+        );
+        let mut stream = Readlines::new(&mut req);
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        // U+0100 and U+0A2A contain an unaligned 00 0A. The actual newline spans chunks.
+        sender.feed_data(Bytes::from_static(b"\x01\0\x0a\x2a\0"));
+        assert_pending!(stream.poll_next_unpin(&mut cx));
+
+        sender.feed_data(Bytes::from_static(b"\n\0b"));
+        assert_line!(stream, cx, "\u{0100}\u{0a2a}\n");
+
+        sender.feed_eof();
+        assert_line!(stream, cx, "b");
+    }
+
+    #[test]
+    fn test_readlines_utf16_limit_inside_newline() {
+        let mut req = TestRequest::default()
+            .insert_header(("content-type", "text/plain; charset=utf-16"))
+            .set_payload(b"a\0\n\0".as_slice())
+            .to_request();
+        let mut stream = Readlines::new(&mut req).limit(3);
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        assert_limit_overflow!(stream, cx);
     }
 
     #[test]
