@@ -4,7 +4,7 @@
 
 - Percent-decode path parameters before matching enum variants.
 - Preserve non-UTF-8 bytes when `Path::load()` percent-decodes path parameters into byte buffers.
-- Return an empty string from `Path::unprocessed()` and `Path::path()` when a byte skip splits a UTF-8 character.
+- Include the whole UTF-8 character in `Path::unprocessed()` and `Path::path()` when a byte skip splits it.
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.
 - Make `ResourceDef::pattern_iter()` return an `ExactSizeIterator` and fix its size hint after iteration starts.
 

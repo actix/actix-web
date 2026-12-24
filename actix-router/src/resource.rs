@@ -14,7 +14,7 @@ use tracing::error;
 use crate::{
     path::PathItem,
     regex_set::{escape, Regex, RegexSet},
-    IntoPatterns, Patterns, Resource, ResourcePath,
+    IntoPatterns, Patterns, Resource,
 };
 
 const MAX_DYNAMIC_SEGMENTS: usize = 16;
@@ -642,8 +642,7 @@ impl ResourceDef {
         F: FnOnce(&R) -> bool,
     {
         let mut segments = <[PathItem; MAX_DYNAMIC_SEGMENTS]>::default();
-        let path = resource.resource_path();
-        let path_str = path.unprocessed();
+        let (path_str, offset) = resource.resource_path().unprocessed_with_offset();
 
         let (matched_len, matched_vars) = match &self.pat_type {
             PatternType::Static(pattern) => match self.static_match(pattern, path_str) {
@@ -652,7 +651,7 @@ impl ResourceDef {
             },
 
             PatternType::Dynamic(re, names) => {
-                let captures = match re.captures(path.unprocessed()) {
+                let captures = match re.captures(path_str) {
                     Some(captures) => captures,
                     _ => return false,
                 };
@@ -670,13 +669,12 @@ impl ResourceDef {
             }
 
             PatternType::DynamicSet(re, params) => {
-                let path = path.unprocessed();
-                let (pattern, names) = match re.first_match_idx(path) {
+                let (pattern, names) = match re.first_match_idx(path_str) {
                     Some(idx) => &params[idx],
                     _ => return false,
                 };
 
-                let captures = match pattern.captures(path.path()) {
+                let captures = match pattern.captures(path_str) {
                     Some(captures) => captures,
                     _ => return false,
                 };
@@ -698,8 +696,9 @@ impl ResourceDef {
             return false;
         }
 
-        // Modify `path` to skip matched part and store matched segments
+        // Captures and the matched length are relative to the rounded start of the slice.
         let path = resource.resource_path();
+        path.skip = offset;
 
         if let Some(vars) = matched_vars {
             for i in 0..vars.len() {
@@ -1480,6 +1479,38 @@ mod tests {
         let re = ResourceDef::new("/user/{id}/{tail}*");
         assert!(!re.is_match("/user/2345"));
         assert_captures!(re, "/user/2345/sdg" => "", id = "2345", tail = "sdg");
+    }
+
+    #[test]
+    fn capture_after_skip_inside_utf8_character() {
+        for resource in [
+            ResourceDef::prefix("é/{id}"),
+            ResourceDef::prefix(["other/{id}", "é/{id}"]),
+        ] {
+            let mut path = Path::new("/é/value/tail");
+            path.skip_bytes(2);
+
+            assert!(resource.capture_match_info(&mut path));
+            assert_eq!(path.get("id"), Some("value"));
+            assert_eq!(path.unprocessed(), "/tail");
+        }
+    }
+
+    #[test]
+    fn rejected_match_after_skip_inside_utf8_character_preserves_offset() {
+        let mut path = Path::new("/é/tail");
+        path.skip_bytes(2);
+
+        let resource = ResourceDef::prefix("é");
+        let mut checked = false;
+        assert!(!resource.capture_match_info_fn(&mut path, |_| {
+            checked = true;
+            false
+        }));
+        assert!(checked);
+
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "/tail");
     }
 
     #[test]

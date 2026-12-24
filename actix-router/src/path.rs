@@ -63,10 +63,19 @@ impl<T: ResourcePath> Path<T> {
 
     /// Returns the unprocessed part of the path.
     ///
-    /// Returns an empty string if the path is exhausted or the offset splits a UTF-8 character.
+    /// If the byte offset falls inside a UTF-8 character, the slice includes the whole character
+    /// without changing the offset. Returns an empty string if the path is exhausted.
     #[inline]
     pub fn unprocessed(&self) -> &str {
-        self.as_str().get(self.skip..).unwrap_or_default()
+        self.unprocessed_with_offset().0
+    }
+
+    #[inline]
+    pub(crate) fn unprocessed_with_offset(&self) -> (&str, usize) {
+        let path = self.as_str();
+        let offset = clamp_to_char_boundary(path, self.skip);
+
+        (&path[offset..], offset)
     }
 
     /// Returns unprocessed part of the path.
@@ -380,17 +389,17 @@ mod tests {
         let mut path = Path::new("/é");
         path.skip(2);
 
-        assert_eq!(path.path(), "");
+        assert_eq!(path.path(), "é");
     }
 
     #[test]
-    fn skip_inside_utf8_character_returns_empty_path() {
+    fn skip_inside_utf8_character_preserves_byte_count() {
         let mut path = Path::new("/é/tail");
         path.skip_bytes(1);
         assert_eq!(path.unprocessed(), "é/tail");
 
         path.skip_bytes(1);
-        assert_eq!(path.unprocessed(), "");
+        assert_eq!(path.unprocessed(), "é/tail");
 
         path.skip_bytes(1);
         assert_eq!(path.unprocessed(), "/tail");
