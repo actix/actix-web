@@ -119,6 +119,7 @@ impl AcceptEncoding {
 
         for pref in acceptable_items {
             if pref.quality == Quality::ZERO {
+                // All remaining items also have q=0, so skip to the fallback checks.
                 break;
             }
 
