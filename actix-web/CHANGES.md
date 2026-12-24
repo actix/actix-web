@@ -21,6 +21,7 @@
 - Parse the `bytes` unit in `Range` headers case-insensitively.
 - Fix `AcceptEncoding::negotiate()` returning `identity` when it is unavailable. A wildcard can now select a supported encoding instead.
 - `HttpRequest::full_url()` now panics if the host contains `/`, `?`, `#`, or `@` to prevent these characters from changing the URL's path, query, or host.
+- Fix false reachability warnings in experimental introspection when duplicate scopes register the same route.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
