@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix double decoding of path parameters when a bare `%` precedes encoded hex digits.
 - Percent-decode path parameters before matching enum variants.
 - Preserve non-UTF-8 bytes when `Path::load()` percent-decodes path parameters into byte buffers.
 - Keep the path exhausted when repeated calls to `Path::skip_bytes()` exceed `usize::MAX`.

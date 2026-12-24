@@ -60,12 +60,16 @@ impl Quoter {
     ///
     /// Invalid/incomplete percent-encoding sequences are passed unmodified.
     pub fn requote(&self, val: &[u8]) -> Option<Vec<u8>> {
+        self.requote_inner(val, false)
+    }
+
+    fn requote_inner(&self, val: &[u8], protect_percent: bool) -> Option<Vec<u8>> {
         let mut remaining = val;
 
         // early return indicates that no percent-encoded sequences exist and we can skip allocation
         let (pre, decoded_char) = self.decode_next(&mut remaining)?;
 
-        Some(self.requote_slow(val.len(), pre, decoded_char, remaining))
+        Some(self.requote_slow(val.len(), pre, decoded_char, remaining, protect_percent))
     }
 
     #[cold]
@@ -75,13 +79,34 @@ impl Quoter {
         pre: &[u8],
         decoded_char: u8,
         mut remaining: &[u8],
+        protect_percent: bool,
     ) -> Vec<u8> {
-        // decoded output will always be shorter than the input
+        // Each decoded escape frees two bytes, enough to encode a bare percent sign.
         let mut decoded = Vec::<u8>::with_capacity(cap);
+
+        let push_decoded = |decoded: &mut Vec<u8>, ch: u8, rest: &[u8]| {
+            // A decoded hex digit can start or complete an escape that Path::load() would
+            // decode again. Encode the literal '%' only when both digits are present.
+            if protect_percent && ch.is_ascii_hexdigit() {
+                match decoded.as_slice() {
+                    [.., b'%'] if rest.first().is_some_and(u8::is_ascii_hexdigit) => {
+                        decoded.extend_from_slice(b"25");
+                    }
+                    [.., b'%', high] if high.is_ascii_hexdigit() => {
+                        let high = *high;
+                        decoded.pop();
+                        decoded.extend_from_slice(&[b'2', b'5', high]);
+                    }
+                    _ => {}
+                }
+            }
+
+            decoded.push(ch);
+        };
 
         // push first segment and decoded char
         decoded.extend_from_slice(pre);
-        decoded.push(decoded_char);
+        push_decoded(&mut decoded, decoded_char, remaining);
 
         // decode and push rest of segments and decoded chars
         while let Some((prev, ch)) = self.decode_next(&mut remaining) {
@@ -89,7 +114,7 @@ impl Quoter {
             if !prev.is_empty() {
                 decoded.extend_from_slice(prev);
             }
-            decoded.push(ch);
+            push_decoded(&mut decoded, ch, remaining);
         }
 
         decoded.extend_from_slice(remaining);
@@ -99,7 +124,8 @@ impl Quoter {
 
     #[cfg(feature = "http")]
     pub(crate) fn requote_str_lossy(&self, val: &str) -> Option<String> {
-        self.requote(val.as_bytes()).map(bytes_to_string_lossy)
+        self.requote_inner(val.as_bytes(), self.protected_table.bit_at(b'%'))
+            .map(bytes_to_string_lossy)
     }
 }
 
@@ -178,6 +204,9 @@ mod tests {
         let q = Quoter::new(b"%+", b"/");
         assert_eq!(q.requote(b"/a%2x%2X%%"), None);
         assert_eq!(q.requote(b"/a%20%2X%%").unwrap(), b"/a %2X%%");
+
+        let q = Quoter::new(b"", b"%/+");
+        assert_eq!(q.requote(b"/a/%%34%31").unwrap(), b"/a/%41");
     }
 
     #[test]
