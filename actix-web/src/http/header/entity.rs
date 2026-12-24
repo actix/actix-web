@@ -320,12 +320,19 @@ mod tests {
 
     #[test]
     fn stray_quote_does_not_hide_later_tags() {
-        let tags = vec![EntityTag::new_strong("a".to_owned())];
+        for (line, tag) in [
+            (r#"x", "a""#, EntityTag::new_strong("a".to_owned())),
+            (r#"x", W/"a""#, EntityTag::new_weak("a".to_owned())),
+            (r#"*, x", W/"a,b""#, EntityTag::new_weak("a,b".to_owned())),
+        ] {
+            let tags = vec![tag];
 
-        assert_eq!(
-            parse_conditions(&[r#"x", "a""#]),
-            (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags))
-        );
+            assert_eq!(
+                parse_conditions(&[line]),
+                (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
+                "{line:?}"
+            );
+        }
     }
 
     #[test]
