@@ -93,7 +93,7 @@ dependencies = [
  "openssl",
  "percent-encoding",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "regex",
  "rustls 0.23.46",
@@ -171,7 +171,7 @@ dependencies = [
  "memchr",
  "mime",
  "multer",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rustversion-msrv",
  "serde",
  "serde_json",
@@ -366,7 +366,7 @@ dependencies = [
  "once_cell",
  "openssl",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "regex",
  "regex-lite",
@@ -610,7 +610,7 @@ dependencies = [
  "openssl",
  "percent-encoding",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "rustls 0.20.9",
  "rustls 0.21.12",
@@ -1579,7 +1579,7 @@ dependencies = [
  "idna",
  "ipnet",
  "jni 0.22.4",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.21",
  "tinyvec",
  "tokio",
@@ -1599,7 +1599,7 @@ dependencies = [
  "jni 0.22.4",
  "once_cell",
  "prefix-trie",
- "rand 0.10.4",
+ "rand 0.10.5",
  "ring 0.17.14",
  "thiserror 2.0.21",
  "tinyvec",
@@ -1624,7 +1624,7 @@ dependencies = [
  "ndk-context",
  "once_cell",
  "parking_lot",
- "rand 0.10.4",
+ "rand 0.10.5",
  "resolv-conf",
  "smallvec",
  "system-configuration",
@@ -2446,9 +2446,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
