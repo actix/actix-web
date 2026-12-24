@@ -55,6 +55,10 @@ where
             connector: Rc::new(service),
         }
     }
+
+    fn handles_redirects(&self) -> bool {
+        true
+    }
 }
 
 pub struct RedirectService<S> {
@@ -457,8 +461,9 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn test_redirect_limit() {
         let client = ClientBuilder::new()
-            .disable_redirects()
             .wrap(Redirect::new().max_redirect_times(1))
+            // The builder must detect Redirect even when another middleware wraps it.
+            .wrap(())
             .connector(crate::Connector::new())
             .finish();
 
@@ -493,6 +498,47 @@ mod tests {
                 .unwrap(),
             "/test2"
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn wrapped_redirect_limit_across_origins() {
+        let target = actix_test::start(|| {
+            App::new()
+                .service(web::redirect("/x", "/y").using_status_code(StatusCode::FOUND))
+                .route(
+                    "/y",
+                    web::get().to(|| async { HttpResponse::Ok().finish() }),
+                )
+        });
+        let location = target.url("/x");
+
+        let source = actix_test::start(move || {
+            App::new()
+                .service(
+                    web::redirect("/start", location.clone()).using_status_code(StatusCode::FOUND),
+                )
+                .route(
+                    "/y",
+                    web::get().to(|| async { HttpResponse::ImATeapot().finish() }),
+                )
+        });
+
+        let client = ClientBuilder::new()
+            .wrap(Redirect::new().max_redirect_times(1))
+            .finish();
+
+        let res = client.get(source.url("/start")).send().await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::FOUND);
+        assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/y");
+
+        let client = ClientBuilder::new()
+            .wrap(Redirect::new().max_redirect_times(2))
+            .finish();
+
+        let res = client.get(source.url("/start")).send().await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "local")]

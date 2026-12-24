@@ -150,17 +150,17 @@ where
         self
     }
 
-    /// Do not follow redirects.
+    /// Disable the default redirect handler.
     ///
-    /// Redirects are allowed by default.
+    /// This does not disable a [`Redirect`] added with [`Self::wrap()`].
     pub fn disable_redirects(mut self) -> Self {
         self.max_redirects = 0;
         self
     }
 
-    /// Set max number of redirects.
+    /// Set the maximum number of redirects for the default redirect handler.
     ///
-    /// Max redirects is set to 10 by default.
+    /// The default is 10. A [`Redirect`] added with [`Self::wrap()`] uses its own limit.
     pub fn max_redirects(mut self, num: u8) -> Self {
         self.max_redirects = num;
         self
@@ -256,6 +256,8 @@ where
     /// Registers middleware, in the form of a middleware component (type), that runs during inbound
     /// and/or outbound processing in the request life-cycle (request -> response),
     /// modifying request/response as necessary, across all requests managed by the `Client`.
+    ///
+    /// Adding [`Redirect`] replaces the default redirect handler.
     pub fn wrap<S1, M1>(self, mw: M1) -> ClientBuilder<S, NestTransform<M, M1, S1, ConnectRequest>>
     where
         M: Transform<S1, ConnectRequest>,
@@ -283,7 +285,7 @@ where
     {
         let max_redirects = self.max_redirects;
 
-        if max_redirects > 0 {
+        if max_redirects > 0 && !self.middleware.handles_redirects() {
             self.wrap(Redirect::new().max_redirect_times(max_redirects))
                 ._finish()
         } else {
