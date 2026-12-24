@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.10
+
 - The router no longer decodes path parameters twice when a bare `%` precedes encoded hex digits.
 - The `Path::load()` method now preserves non-UTF-8 bytes when percent-decoding parameters into byte buffers.
 - The router now percent-decodes path parameters before matching enum variants.
