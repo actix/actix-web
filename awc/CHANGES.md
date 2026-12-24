@@ -21,6 +21,7 @@
 - Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
 - Release the HTTP/1 connection slot as soon as a close-delimited response body ends, not when the response is dropped.
 - Preserve existing `Cookie` header values when adding cookies with `ClientRequest::cookie()`.
+- Respect the limit of a `Redirect` added with `ClientBuilder::wrap()` so the client does not follow extra redirects to the wrong origin.
 
 ## 3.11.3
 
