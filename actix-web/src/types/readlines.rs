@@ -87,9 +87,11 @@ where
 
         // If the last chunk ended mid-unit, check that unit first.
         let offset = self.buf.len() % 2;
-        if offset == 1 && self.buf.last() == Some(&newline[0]) && bytes.first() == Some(&newline[1])
-        {
-            return Some(1);
+        if offset == 1 {
+            let split_code_unit = [*self.buf.last()?, *bytes.first()?];
+            if split_code_unit == *newline {
+                return Some(1);
+            }
         }
 
         // A match that straddles two code units is not a newline.
