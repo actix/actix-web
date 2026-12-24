@@ -2,10 +2,12 @@
 
 ## Unreleased
 
+## 0.7.11
+
 - The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
 - The `Files::path_filter()` method now filters index files served for directory requests.
 - The `Files::path_filter()` method now filters default directory listings.
-- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original. This requires an `actix-web` release with the `ContentDisposition::inline()` constructor.
+- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original.
 - The `ChunkedReadFile` stream no longer panics when polled after a read error.
 - Directory listing links now preserve percent-encoded paths.
 - Directory listing titles and headings now show decoded paths.
