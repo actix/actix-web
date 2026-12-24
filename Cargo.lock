@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "actix-multipart-derive"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "bytesize",
  "darling",
