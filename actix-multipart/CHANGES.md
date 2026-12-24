@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.12
+
 - The `Multipart` stream now preserves the body of a headerless part and the next part's headers.
 - The `Multipart` stream no longer stalls on consecutive empty chunks.
 - The `form::Limits::try_consume_limits()` method no longer changes limits when it rejects a chunk.
