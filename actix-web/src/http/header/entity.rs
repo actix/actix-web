@@ -173,18 +173,28 @@ impl EntityTag {
         let mut wildcard = false;
 
         for header in headers {
-            // Backslashes are literal in opaque tags (RFC 9110 §8.8.3).
-            let mut quoted = false;
-            let items = header.as_bytes().split(|&byte| {
-                if byte == b'"' {
-                    quoted = !quoted;
-                }
+            let mut rest = header.as_bytes();
 
-                byte == b',' && !quoted
-            });
+            while !rest.is_empty() {
+                let bytes = rest.trim_ascii_start();
+                let mut quoted = false;
 
-            for item in items {
-                let item = item.trim_ascii();
+                // Only a leading quote or W/" opens a tag. The next quote always closes it,
+                // since backslashes are literal in opaque tags (RFC 9110 §8.8.3).
+                let end = bytes
+                    .iter()
+                    .enumerate()
+                    .position(|(idx, &byte)| {
+                        if byte == b'"' {
+                            quoted = matches!(&bytes[..idx], b"" | b"W/");
+                        }
+
+                        byte == b',' && !quoted
+                    })
+                    .unwrap_or(bytes.len());
+
+                let item = bytes[..end].trim_ascii_end();
+                rest = bytes.get(end + 1..).unwrap_or_default();
 
                 if item == b"*" {
                     wildcard = true;
@@ -296,6 +306,7 @@ mod tests {
             &["*, \"a\""],
             &["\"a\", *"],
             &["*, foo", "\"a\", *"],
+            &[r#"*, x", "a""#],
         ] {
             let tags = vec![EntityTag::new_strong("a".to_owned())];
 
@@ -303,6 +314,23 @@ mod tests {
                 parse_conditions(lines),
                 (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
                 "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stray_quote_does_not_hide_later_tags() {
+        for (line, tag) in [
+            (r#"x", "a""#, EntityTag::new_strong("a".to_owned())),
+            (r#"x", W/"a""#, EntityTag::new_weak("a".to_owned())),
+            (r#"*, x", W/"a,b""#, EntityTag::new_weak("a,b".to_owned())),
+        ] {
+            let tags = vec![tag];
+
+            assert_eq!(
+                parse_conditions(&[line]),
+                (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
+                "{line:?}"
             );
         }
     }
