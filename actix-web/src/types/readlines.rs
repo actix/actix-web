@@ -91,9 +91,10 @@ where
             return Some(1);
         }
 
-        bytes
-            .get(offset..)?
-            .chunks_exact(2)
+        let (units, _) = bytes.get(offset..)?.as_chunks::<2>();
+
+        units
+            .iter()
             .position(|unit| unit == newline)
             .map(|i| offset + (i + 1) * 2)
     }
