@@ -96,7 +96,19 @@ impl HttpRequest {
     /// Panics if multiple references of HTTP request exists.
     #[inline]
     pub(crate) fn head_mut(&mut self) -> &mut RequestHead {
-        &mut Rc::get_mut(&mut self.inner).unwrap().head
+        let inner = Rc::get_mut(&mut self.inner).unwrap();
+
+        // Invalidate cached values before callers can change the request head.
+        let mut extensions = inner.extensions.borrow_mut();
+        extensions.remove::<ConnectionInfo>();
+
+        #[cfg(feature = "cookies")]
+        {
+            extensions.remove::<Cookies>();
+            extensions.remove::<RawCookies>();
+        }
+
+        &mut inner.head
     }
 
     /// Request's uri.

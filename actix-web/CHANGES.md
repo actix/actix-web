@@ -26,6 +26,7 @@
 - Add `ContentDisposition::inline()`.
 - Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
 - `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
+- Refresh cached cookies and connection info after middleware changes request headers.
 - Fix `web::Query` ignoring custom error handlers registered through `web::Data<web::QueryConfig>`.
 - Fix `web::Form` extraction of percent-encoded non-ASCII bytes when the request declares a single-byte charset such as ISO-8859-1 or Windows-1252.
 - `HttpResponse::cookies()` now returns valid cookies after a non-ASCII `Set-Cookie` header.
