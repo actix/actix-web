@@ -13,12 +13,6 @@ pub trait Transform<S, Req> {
 
     /// Creates and returns a new Transform component.
     fn new_transform(self, service: S) -> Self::Transform;
-
-    /// Returns true if this middleware replaces the client's default redirect handler.
-    #[doc(hidden)]
-    fn handles_redirects(&self) -> bool {
-        false
-    }
 }
 
 #[doc(hidden)]
@@ -61,10 +55,6 @@ where
     fn new_transform(self, service: S) -> Self::Transform {
         let service = self.child.new_transform(service);
         self.parent.new_transform(service)
-    }
-
-    fn handles_redirects(&self) -> bool {
-        self.child.handles_redirects() || self.parent.handles_redirects()
     }
 }
 

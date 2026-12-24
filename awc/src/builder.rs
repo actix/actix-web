@@ -34,6 +34,7 @@ pub struct ClientBuilder<S = (), M = ()> {
     middleware: M,
     local_address: Option<IpAddr>,
     max_redirects: u8,
+    has_redirect: bool,
 }
 
 impl ClientBuilder {
@@ -63,6 +64,7 @@ impl ClientBuilder {
             middleware: (),
             local_address: None,
             max_redirects: 10,
+            has_redirect: false,
         }
     }
 }
@@ -93,6 +95,7 @@ where
             stream_window_size: self.stream_window_size,
             conn_window_size: self.conn_window_size,
             max_redirects: self.max_redirects,
+            has_redirect: self.has_redirect,
         }
     }
 
@@ -263,6 +266,9 @@ where
         M: Transform<S1, ConnectRequest>,
         M1: Transform<M::Transform, ConnectRequest>,
     {
+        // Use typeid so wrap() does not require M1: 'static.
+        let has_redirect = self.has_redirect || typeid::of::<M1>() == typeid::of::<Redirect>();
+
         ClientBuilder {
             middleware: NestTransform::new(self.middleware, mw),
             max_http_version: self.max_http_version,
@@ -274,6 +280,7 @@ where
             connector: self.connector,
             local_address: self.local_address,
             max_redirects: self.max_redirects,
+            has_redirect,
         }
     }
 
@@ -285,7 +292,7 @@ where
     {
         let max_redirects = self.max_redirects;
 
-        if max_redirects > 0 && !self.middleware.handles_redirects() {
+        if max_redirects > 0 && !self.has_redirect {
             self.wrap(Redirect::new().max_redirect_times(max_redirects))
                 ._finish()
         } else {

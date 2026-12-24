@@ -55,10 +55,6 @@ where
             connector: Rc::new(service),
         }
     }
-
-    fn handles_redirects(&self) -> bool {
-        true
-    }
 }
 
 pub struct RedirectService<S> {
@@ -422,7 +418,8 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn redirect_relative_without_leading_slash() {
-        let client = ClientBuilder::new().finish();
+        // Unrelated middleware must leave the default redirect handler enabled.
+        let client = ClientBuilder::new().wrap(()).finish();
 
         let srv = actix_test::start(|| {
             App::new()
@@ -462,8 +459,9 @@ mod tests {
     async fn test_redirect_limit() {
         let client = ClientBuilder::new()
             .wrap(Redirect::new().max_redirect_times(1))
-            // The builder must detect Redirect even when another middleware wraps it.
+            // Later builder calls must not re-enable the default redirect handler.
             .wrap(())
+            .max_redirects(10)
             .connector(crate::Connector::new())
             .finish();
 
