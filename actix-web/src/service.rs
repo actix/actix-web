@@ -871,6 +871,45 @@ mod tests {
         assert_eq!(resp.status(), http::StatusCode::OK);
     }
 
+    #[cfg(feature = "cookies")]
+    #[test]
+    fn cookies_after_headers_mut() {
+        use http::header::{HeaderValue, COOKIE};
+
+        let mut req = TestRequest::default()
+            .insert_header((COOKIE, "a=1"))
+            .to_srv_request();
+
+        assert_eq!(req.cookie("a").unwrap().value(), "1");
+        assert_eq!(req.cookie_raw("a").unwrap().value(), "1");
+
+        req.headers_mut()
+            .insert(COOKIE, HeaderValue::from_static("a=2"));
+
+        #[cfg(feature = "cookies-0_18")]
+        assert_eq!(req.cookie_0_18("a").unwrap().value(), "2");
+        assert_eq!(req.cookie_raw("a").unwrap().value(), "2");
+        assert_eq!(req.cookie("a").unwrap().value(), "2");
+    }
+
+    #[test]
+    fn connection_info_after_headers_mut() {
+        use http::header::{HeaderValue, HOST};
+
+        let mut req = TestRequest::default()
+            .insert_header((HOST, "old.example"))
+            .to_srv_request();
+
+        req.extensions_mut().insert(42u32);
+        assert_eq!(req.connection_info().host(), "old.example");
+
+        req.headers_mut()
+            .insert(HOST, HeaderValue::from_static("new.example"));
+
+        assert_eq!(req.connection_info().host(), "new.example");
+        assert_eq!(req.extensions().get::<u32>(), Some(&42));
+    }
+
     #[test]
     fn test_take_error() {
         let res = HttpResponse::from_error(crate::error::ErrorBadRequest("error"));
