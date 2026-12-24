@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve valid entity tags after a stray quote in a malformed `If-Match` or `If-None-Match` list member.
 - Fix `guard::Acceptable` so patterns such as `image/*` match concrete media types such as `image/png`.
 - Clamp `Cache-Control` delta-seconds values above `u32::MAX` to `u32::MAX` when parsing `max-age`, `s-maxage`, `max-stale`, and `min-fresh`.
 - Fix `guard::Header()` to match any value of a repeated header.
