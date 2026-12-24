@@ -19,6 +19,7 @@
 - Check all guards, including the HTTP method, when a `Route` is used as a default service.
 - Parse the `bytes` unit in `Range` headers case-insensitively.
 - Fix `AcceptEncoding::negotiate()` returning `identity` when it is unavailable. A wildcard can now select a supported encoding instead.
+- Fix false reachability warnings in experimental introspection when duplicate scopes register the same route.
 - Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
 - Add `Compress::with_predicate()` method for customizing when compression is applied.
 - Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.

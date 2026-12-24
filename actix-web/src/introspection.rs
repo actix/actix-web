@@ -21,7 +21,7 @@
 //! in production, since reports can include sensitive configuration details.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt::Write as FmtWrite,
 };
 
@@ -111,7 +111,7 @@ pub struct ExternalResourceReportItem {
     pub origin_scope: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RegistrationKind {
     Service,
     Route,
@@ -127,6 +127,12 @@ struct Registration {
     is_prefix: bool,
     methods: Vec<Method>,
     guards: Vec<String>,
+}
+
+impl Registration {
+    fn signature(&self) -> (RegistrationKind, &str, &[Method], &[String]) {
+        (self.kind, &self.full_path, &self.methods, &self.guards)
+    }
 }
 
 #[derive(Clone)]
@@ -597,17 +603,31 @@ fn analyze_reachability(registrations: &[Registration]) -> BTreeMap<String, Vec<
     let shadowed_scopes = shadowed_scope_context(registrations);
     let shadowed_routes = shadowed_route_context(registrations);
 
+    // A path can have the same registration in both scopes. Keep warnings for distinct
+    // methods or guards that are only present in the shadowed scope.
+    let mut scoped_registrations = HashSet::new();
+
+    if !shadowed_scopes.is_empty() {
+        for reg in registrations {
+            if reg.scope_id.is_some() {
+                scoped_registrations.insert((reg.scope_id, reg.signature()));
+            }
+        }
+    }
+
     let mut notes_by_path: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for reg in registrations {
         let mut notes = Vec::new();
 
-        if let Some(scope_id) = reg.scope_id {
-            if let Some(context) = shadowed_scopes.get(&scope_id) {
-                notes.push("shadowed_by_scope".to_string());
-                notes.push(format!("shadowed_by_path:{}", context.path));
-                notes.push(format!("shadowed_by_order:{}", context.order));
-            }
+        if let Some(scope) = reg
+            .scope_id
+            .and_then(|id| shadowed_scopes.get(&id))
+            .filter(|scope| !scoped_registrations.contains(&(scope.scope_id, reg.signature())))
+        {
+            notes.push("shadowed_by_scope".to_string());
+            notes.push(format!("shadowed_by_path:{}", scope.full_path));
+            notes.push(format!("shadowed_by_order:{}", scope.order));
         }
 
         if reg.kind == RegistrationKind::Route {
@@ -636,7 +656,7 @@ fn analyze_reachability(registrations: &[Registration]) -> BTreeMap<String, Vec<
         .collect()
 }
 
-fn shadowed_scope_context(registrations: &[Registration]) -> BTreeMap<usize, ShadowingContext> {
+fn shadowed_scope_context(registrations: &[Registration]) -> BTreeMap<usize, &Registration> {
     let mut groups: BTreeMap<(Option<usize>, String), Vec<&Registration>> = BTreeMap::new();
 
     for reg in registrations {
@@ -672,13 +692,7 @@ fn shadowed_scope_context(registrations: &[Registration]) -> BTreeMap<usize, Sha
             for reg in regs.iter() {
                 if reg.order > shadowing.order {
                     let scope_id = reg.scope_id.expect("Missing scope_id");
-                    shadowed.insert(
-                        scope_id,
-                        ShadowingContext {
-                            path: shadowing.full_path.clone(),
-                            order: shadowing.order,
-                        },
-                    );
+                    shadowed.insert(scope_id, shadowing);
                 }
             }
         }
