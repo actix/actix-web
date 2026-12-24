@@ -62,7 +62,8 @@ pub enum ProtocolError {
     #[display("Bad opcode")]
     BadOpCode,
 
-    /// A payload length is invalid, or exceeds the configured size limit.
+    /// The payload length is invalid, exceeds the configured limit, or makes the frame too large
+    /// to fit in a single buffer.
     ///
     /// A 64-bit length with its most significant bit set is invalid (RFC 6455 §5.2), as is one that
     /// does not fit in `usize`, or one whose addition to the frame offset overflows.

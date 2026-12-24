@@ -394,6 +394,25 @@ mod tests {
     }
 
     #[test]
+    fn rejects_frame_larger_than_buffer_limit() {
+        let mut buf = BytesMut::with_capacity(10);
+        buf.extend_from_slice(&[0x82, 127]);
+        buf.extend_from_slice(&i64::MAX.to_be_bytes());
+
+        let mut codec = Codec::new().client_mode();
+        assert!(matches!(
+            codec.decode(&mut buf.clone()),
+            Err(ProtocolError::Overflow)
+        ));
+
+        let mut codec = Codec::new().client_mode().max_size(usize::MAX);
+        assert!(matches!(
+            codec.decode(&mut buf),
+            Err(ProtocolError::Overflow)
+        ));
+    }
+
+    #[test]
     fn oversized_frame_rejected_on_header_and_stream_recovers() {
         let mut codec = Codec::new().max_size(4).client_mode();
         // header of a binary frame announcing 1000 bytes, then only 10 payload bytes

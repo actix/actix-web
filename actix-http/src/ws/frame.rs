@@ -185,12 +185,10 @@ impl Parser {
             return Err(ProtocolError::Overflow);
         }
 
-        // Live on 32-bit targets, where `u32::MAX` fits a `usize` and overflows this. On 64-bit
-        // it cannot fire: overflowing needs a length above `u64::MAX - idx`, which has the most
-        // significant bit set and is rejected earlier.
+        // The header and payload must fit in one buffer, which can hold at most isize::MAX bytes.
         let frame_len = match idx.checked_add(length) {
-            Some(len) => len,
-            None => return Err(ProtocolError::Overflow),
+            Some(len) if len <= isize::MAX as usize => len,
+            _ => return Err(ProtocolError::Overflow),
         };
 
         // not enough data
@@ -438,6 +436,19 @@ mod tests {
             "a length that does not fit in usize must be rejected, not truncated to 0"
         );
         assert_eq!(buf.len(), 14);
+    }
+
+    #[test]
+    fn test_parse_rejects_frame_larger_than_buffer_limit() {
+        let mut buf = BytesMut::with_capacity(10);
+        buf.put_slice(&[0x82, EXT_LEN_U64]);
+        buf.put_u64(isize::MAX as u64);
+
+        assert!(matches!(
+            Parser::parse(&mut buf, false, usize::MAX),
+            Err(ProtocolError::Overflow)
+        ));
+        assert_eq!(buf.len(), 10);
     }
 
     // Allow the full payload length so that adding the header triggers the overflow.
