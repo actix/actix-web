@@ -20,6 +20,8 @@
 - Read the body of an HTTP/1.1 response that has neither `Content-Length` nor chunked `Transfer-Encoding` until the server closes the connection, instead of returning an empty body.
 - Release the HTTP/1 connection slot as soon as a close-delimited response body ends, not when the response is dropped.
 - Preserve existing `Cookie` header values when adding cookies with `ClientRequest::cookie()`.
+- Keep idle `br` and `zstd` decoders of each thread for reuse instead of constructing them for every body.
+- Return an error when a `br` or `zstd` response body is truncated instead of treating it as complete.
 
 ## 3.11.3
 

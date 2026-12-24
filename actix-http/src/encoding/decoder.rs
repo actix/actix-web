@@ -1,8 +1,10 @@
 //! Stream decoders.
 
+#[cfg(feature = "compress-gzip")]
+use std::io::Write as _;
 use std::{
     future::Future,
-    io::{self, Write as _},
+    io,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -13,11 +15,12 @@ use flate2::write::{GzDecoder, ZlibDecoder};
 use futures_core::{ready, Stream};
 use pin_project_lite::pin_project;
 use tokio::task::{spawn_blocking, JoinHandle};
-#[cfg(feature = "compress-zstd")]
-use zstd::stream::write::Decoder as ZstdDecoder;
 
+#[cfg(any(feature = "compress-brotli", feature = "compress-zstd"))]
+use super::session;
+#[cfg(feature = "compress-gzip")]
+use super::Writer;
 use crate::{
-    encoding::Writer,
     error::PayloadError,
     header::{ContentEncoding, HeaderMap, CONTENT_ENCODING},
 };
@@ -38,7 +41,8 @@ pin_project! {
         #[pin]
         stream: S,
         eof: bool,
-        fut: Option<JoinHandle<io::Result<(Option<Bytes>, ContentDecoder)>>>,
+        fut: Option<JoinHandle<io::Result<(Decoded, ContentDecoder)>>>,
+        rest: Option<Bytes>,
     }
 }
 
@@ -52,20 +56,10 @@ where
     /// is passed through unchanged.
     #[inline]
     pub fn new(stream: S, encoding: ContentEncoding) -> Decoder<S> {
-        #[cfg(feature = "compress-brotli")]
-        const DEFAULT_DECODER_CAPACITY: usize = 8 * 1024; // 8 KiB
-
         let decoder = match encoding {
             #[cfg(feature = "compress-brotli")]
             ContentEncoding::Brotli => {
-                let mut br =
-                    brotli::DecompressorWriter::new(Writer::new(), DEFAULT_DECODER_CAPACITY);
-                br.set_parameter(
-                    brotli_decompressor::BrotliDecoderParameter::BROTLI_DECODER_PARAM_LARGE_WINDOW,
-                    0,
-                );
-
-                Some(ContentDecoder::Brotli(Box::new(br)))
+                Some(ContentDecoder::Brotli(session::brotli::Decoder::new()))
             }
 
             #[cfg(feature = "compress-gzip")]
@@ -79,12 +73,7 @@ where
             )))),
 
             #[cfg(feature = "compress-zstd")]
-            ContentEncoding::Zstd => Some(ContentDecoder::Zstd(Box::new(
-                ZstdDecoder::new(Writer::new()).expect(
-                    "Failed to create zstd decoder. This is a bug. \
-                         Please report it to the actix-web repository.",
-                ),
-            ))),
+            ContentEncoding::Zstd => Some(ContentDecoder::Zstd(session::zstd::Decoder::new())),
 
             _ => None,
         };
@@ -94,6 +83,7 @@ where
             stream,
             fut: None,
             eof: false,
+            rest: None,
         }
     }
 
@@ -156,7 +146,7 @@ where
                 // Offload task completed; throw away join handle.
                 this.fut.take();
 
-                let (chunk, decoder) = match result {
+                let (decoded, decoder) = match result {
                     Ok(result) => result,
                     Err(err) => {
                         *this.eof = true;
@@ -165,9 +155,10 @@ where
                 };
 
                 *this.decoder = Some(decoder);
+                *this.rest = decoded.rest;
 
-                if let Some(chunk) = chunk {
-                    return Poll::Ready(Some(Ok(chunk)));
+                if !decoded.output.is_empty() {
+                    return Poll::Ready(Some(Ok(decoded.output)));
                 }
             }
 
@@ -175,14 +166,19 @@ where
                 return Poll::Ready(None);
             }
 
-            match ready!(this.stream.as_mut().poll_next(cx)) {
+            let chunk = match this.rest.take() {
+                Some(rest) => Some(Ok(rest)),
+                None => ready!(this.stream.as_mut().poll_next(cx)),
+            };
+
+            match chunk {
                 Some(Err(err)) => return Poll::Ready(Some(Err(err))),
 
                 Some(Ok(chunk)) => {
                     if let Some(mut decoder) = this.decoder.take() {
                         if chunk.len() < MAX_CHUNK_SIZE_DECODE_IN_PLACE {
-                            let chunk = match decoder.feed_data(chunk) {
-                                Ok(chunk) => chunk,
+                            let decoded = match decoder.feed_data(chunk) {
+                                Ok(decoded) => decoded,
                                 Err(err) => {
                                     *this.eof = true;
                                     return Poll::Ready(Some(Err(from_decoder_error(err))));
@@ -190,14 +186,20 @@ where
                             };
 
                             *this.decoder = Some(decoder);
+                            *this.rest = decoded.rest;
 
-                            if let Some(chunk) = chunk {
-                                return Poll::Ready(Some(Ok(chunk)));
+                            if !decoded.output.is_empty() {
+                                return Poll::Ready(Some(Ok(decoded.output)));
                             }
                         } else {
+                            if let Err(err) = decoder.start() {
+                                *this.eof = true;
+                                return Poll::Ready(Some(Err(from_decoder_error(err))));
+                            }
+
                             *this.fut = Some(spawn_blocking(move || {
-                                let chunk = decoder.feed_data(chunk)?;
-                                Ok((chunk, decoder))
+                                let decoded = decoder.feed_data(chunk)?;
+                                Ok((decoded, decoder))
                             }));
                         }
 
@@ -210,7 +212,7 @@ where
                 None => {
                     *this.eof = true;
 
-                    return if let Some(mut decoder) = this.decoder.take() {
+                    return if let Some(decoder) = this.decoder.take() {
                         match decoder.feed_eof() {
                             Ok(Some(res)) => Poll::Ready(Some(Ok(res))),
                             Ok(None) => Poll::Ready(None),
@@ -232,6 +234,18 @@ fn from_decoder_error(err: io::Error) -> PayloadError {
     }
 }
 
+pub(super) struct Decoded {
+    pub(super) output: Bytes,
+    pub(super) rest: Option<Bytes>,
+}
+
+#[cfg(feature = "compress-gzip")]
+impl From<Bytes> for Decoded {
+    fn from(output: Bytes) -> Self {
+        Self { output, rest: None }
+    }
+}
+
 enum ContentDecoder {
     #[cfg(feature = "compress-gzip")]
     Deflate(Box<ZlibDecoder<Writer>>),
@@ -240,13 +254,10 @@ enum ContentDecoder {
     Gzip(Box<GzDecoder<Writer>>),
 
     #[cfg(feature = "compress-brotli")]
-    Brotli(Box<brotli::DecompressorWriter<Writer>>),
+    Brotli(session::brotli::Decoder),
 
-    // We need 'static here because:
-    // - ZstdDecoder needs a lifetime argument;
-    // - we use `spawn_blocking` in `Decoder::poll_next` that requires `FnOnce() -> R + Send + 'static`.
     #[cfg(feature = "compress-zstd")]
-    Zstd(Box<ZstdDecoder<'static, Writer>>),
+    Zstd(session::zstd::Decoder),
 }
 
 impl ContentDecoder {
@@ -266,12 +277,26 @@ impl ContentDecoder {
         }
     }
 
-    fn feed_eof(&mut self) -> io::Result<Option<Bytes>> {
+    fn start(&mut self) -> io::Result<()> {
         match self {
             #[cfg(feature = "compress-brotli")]
-            ContentDecoder::Brotli(ref mut decoder) => match decoder.flush() {
+            ContentDecoder::Brotli(decoder) => decoder.start(),
+
+            #[cfg(feature = "compress-gzip")]
+            ContentDecoder::Deflate(_) | ContentDecoder::Gzip(_) => Ok(()),
+
+            #[cfg(feature = "compress-zstd")]
+            ContentDecoder::Zstd(decoder) => decoder.start(),
+        }
+    }
+
+    fn feed_eof(self) -> io::Result<Option<Bytes>> {
+        match self {
+            #[cfg(feature = "compress-brotli")]
+            ContentDecoder::Brotli(mut decoder) => match decoder.finish_decoding() {
                 Ok(()) => {
                     let b = decoder.get_mut().take();
+                    decoder.recycle();
 
                     if !b.is_empty() {
                         Ok(Some(b))
@@ -283,7 +308,7 @@ impl ContentDecoder {
             },
 
             #[cfg(feature = "compress-gzip")]
-            ContentDecoder::Gzip(ref mut decoder) => match decoder.try_finish() {
+            ContentDecoder::Gzip(mut decoder) => match decoder.try_finish() {
                 Ok(_) => {
                     let b = decoder.get_mut().take();
 
@@ -297,7 +322,7 @@ impl ContentDecoder {
             },
 
             #[cfg(feature = "compress-gzip")]
-            ContentDecoder::Deflate(ref mut decoder) => match decoder.try_finish() {
+            ContentDecoder::Deflate(mut decoder) => match decoder.try_finish() {
                 Ok(_) => {
                     let b = decoder.get_mut().take();
                     if !b.is_empty() {
@@ -310,9 +335,11 @@ impl ContentDecoder {
             },
 
             #[cfg(feature = "compress-zstd")]
-            ContentDecoder::Zstd(ref mut decoder) => match decoder.flush() {
+            ContentDecoder::Zstd(mut decoder) => match decoder.finish_decoding() {
                 Ok(_) => {
                     let b = decoder.get_mut().take();
+                    decoder.recycle();
+
                     if !b.is_empty() {
                         Ok(Some(b))
                     } else {
@@ -324,67 +351,27 @@ impl ContentDecoder {
         }
     }
 
-    fn feed_data(&mut self, data: Bytes) -> io::Result<Option<Bytes>> {
+    fn feed_data(&mut self, data: Bytes) -> io::Result<Decoded> {
         match self {
             #[cfg(feature = "compress-brotli")]
-            ContentDecoder::Brotli(ref mut decoder) => match decoder.write_all(&data) {
-                Ok(_) => {
-                    decoder.flush()?;
-                    let b = decoder.get_mut().take();
-
-                    if !b.is_empty() {
-                        Ok(Some(b))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(err) => Err(err),
-            },
+            ContentDecoder::Brotli(decoder) => decoder.decode(data),
 
             #[cfg(feature = "compress-gzip")]
-            ContentDecoder::Gzip(ref mut decoder) => match decoder.write_all(&data) {
-                Ok(_) => {
-                    decoder.flush()?;
-                    let b = decoder.get_mut().take();
-
-                    if !b.is_empty() {
-                        Ok(Some(b))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(err) => Err(err),
-            },
+            ContentDecoder::Gzip(decoder) => {
+                decoder.write_all(&data)?;
+                decoder.flush()?;
+                Ok(decoder.get_mut().take().into())
+            }
 
             #[cfg(feature = "compress-gzip")]
-            ContentDecoder::Deflate(ref mut decoder) => match decoder.write_all(&data) {
-                Ok(_) => {
-                    decoder.flush()?;
-
-                    let b = decoder.get_mut().take();
-                    if !b.is_empty() {
-                        Ok(Some(b))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(err) => Err(err),
-            },
+            ContentDecoder::Deflate(decoder) => {
+                decoder.write_all(&data)?;
+                decoder.flush()?;
+                Ok(decoder.get_mut().take().into())
+            }
 
             #[cfg(feature = "compress-zstd")]
-            ContentDecoder::Zstd(ref mut decoder) => match decoder.write_all(&data) {
-                Ok(_) => {
-                    decoder.flush()?;
-
-                    let b = decoder.get_mut().take();
-                    if !b.is_empty() {
-                        Ok(Some(b))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(err) => Err(err),
-            },
+            ContentDecoder::Zstd(decoder) => decoder.decode(data),
         }
     }
 }
@@ -439,6 +426,8 @@ mod tests {
         match encoding {
             #[cfg(feature = "compress-brotli")]
             ContentEncoding::Brotli => {
+                use std::io::Write as _;
+
                 let mut encoder = brotli::CompressorWriter::new(Vec::new(), 4096, 3, 22);
                 encoder.write_all(data).unwrap();
                 encoder.into_inner().into()
@@ -586,6 +575,162 @@ mod tests {
             assert!(
                 matches!(decoder.next().await, Some(Err(PayloadError::Overflow))),
                 "{encoding:?} should report overflow"
+            );
+        }
+    }
+
+    async fn decode(
+        chunks: impl IntoIterator<Item = Bytes>,
+        encoding: ContentEncoding,
+    ) -> Result<Vec<u8>, PayloadError> {
+        let stream = stream::iter(chunks.into_iter().map(Ok).collect::<Vec<_>>());
+        let mut decoder = Decoder::new(stream, encoding);
+        let mut output = Vec::new();
+
+        while let Some(chunk) = decoder.next().await {
+            output.extend_from_slice(&chunk?);
+        }
+
+        Ok(output)
+    }
+
+    fn compressible_data(len: usize) -> Vec<u8> {
+        (0..len as u32)
+            .flat_map(|i| (i.wrapping_mul(7919) % 1000).to_string().into_bytes())
+            .take(len)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn decodes_reference_streams_split_at_any_size() {
+        for len in [1, 100, 10_000, 300_000] {
+            let data = compressible_data(len);
+
+            for &encoding in ENCODINGS {
+                let compressed = encode(&data, encoding);
+
+                for chunk_size in [1, 7, 1000, 5000, usize::MAX] {
+                    let chunks = compressed.chunks(chunk_size).map(Bytes::copy_from_slice);
+
+                    assert!(
+                        decode(chunks, encoding).await.unwrap() == data,
+                        "{encoding:?} should decode {len} bytes from {chunk_size} byte chunks"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn truncated_body_is_rejected() {
+        let data = compressible_data(100_000);
+
+        for &encoding in ENCODINGS {
+            let compressed = encode(&data, encoding);
+
+            for len in [1, compressed.len() / 2, compressed.len() - 1] {
+                assert!(
+                    matches!(
+                        decode([compressed.slice(..len)], encoding).await,
+                        Err(PayloadError::Incomplete(Some(_)))
+                    ),
+                    "{encoding:?} should reject a body truncated to {len} bytes"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn trailing_data_is_rejected() {
+        for &encoding in ENCODINGS {
+            let compressed = encode(b"hello", encoding);
+            let trailing = Bytes::from_static(b"trailing");
+            let joined = Bytes::from([&compressed[..], &trailing[..]].concat());
+
+            assert!(
+                decode([joined], encoding).await.is_err(),
+                "{encoding:?} should reject trailing data in the same chunk"
+            );
+            assert!(
+                decode([compressed, trailing], encoding).await.is_err(),
+                "{encoding:?} should reject trailing data in a later chunk"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn previous_bodies_do_not_affect_output() {
+        let data = compressible_data(100_000);
+
+        for &encoding in ENCODINGS {
+            let compressed = encode(&data, encoding);
+            let truncated = compressed.slice(..compressed.len() / 2);
+
+            for _ in 0..3 {
+                assert!(decode([compressed.clone()], encoding).await.unwrap() == data);
+                assert!(decode([truncated.clone()], encoding).await.is_err());
+
+                let stream = stream::iter([Ok(truncated.clone())]);
+                assert!(Decoder::new(stream, encoding).next().await.is_some());
+            }
+
+            assert!(decode([compressed], encoding).await.unwrap() == data);
+        }
+    }
+
+    #[cfg(any(feature = "compress-brotli", feature = "compress-zstd"))]
+    #[tokio::test(flavor = "local")]
+    async fn highly_compressed_body_is_decoded_in_multiple_chunks() {
+        let data = vec![b'a'; 5_000_000];
+
+        for encoding in [
+            #[cfg(feature = "compress-brotli")]
+            ContentEncoding::Brotli,
+            #[cfg(feature = "compress-zstd")]
+            ContentEncoding::Zstd,
+        ] {
+            let compressed = encode(&data, encoding);
+            assert!(compressed.len() < 1000);
+
+            let mut decoder = Decoder::new(stream::iter([Ok(compressed)]), encoding);
+            let mut output = Vec::new();
+
+            while let Some(chunk) = decoder.next().await {
+                let chunk = chunk.unwrap();
+                assert!(!chunk.is_empty());
+                assert!(chunk.len() <= 256 * 1024);
+                output.extend_from_slice(&chunk);
+            }
+
+            assert!(output == data);
+        }
+    }
+
+    #[cfg(any(feature = "compress-brotli", feature = "compress-zstd"))]
+    #[tokio::test(flavor = "local")]
+    async fn empty_body_is_accepted() {
+        for encoding in [
+            #[cfg(feature = "compress-brotli")]
+            ContentEncoding::Brotli,
+            #[cfg(feature = "compress-zstd")]
+            ContentEncoding::Zstd,
+        ] {
+            assert_eq!(decode([], encoding).await.unwrap(), b"");
+            assert_eq!(decode([Bytes::new()], encoding).await.unwrap(), b"");
+        }
+    }
+
+    #[cfg(feature = "compress-zstd")]
+    #[tokio::test(flavor = "local")]
+    async fn zstd_concatenated_frames_are_decoded() {
+        let first = encode(b"hello ", ContentEncoding::Zstd);
+        let second = encode(b"world", ContentEncoding::Zstd);
+        let joined = Bytes::from([&first[..], &second[..]].concat());
+
+        for chunks in [vec![joined], vec![first, second]] {
+            assert_eq!(
+                decode(chunks, ContentEncoding::Zstd).await.unwrap(),
+                b"hello world"
             );
         }
     }

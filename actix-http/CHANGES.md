@@ -29,6 +29,9 @@
 - `ClientCodec::keep_alive()` reports `false` for an HTTP/1.0 response unless it sends `Connection: keep-alive`.
 - Keep a non-101 HTTP/1 client response empty when it has `Content-Length: 0` and a WebSocket upgrade advertisement.
 - Start no HTTP/1 response body after a 2xx reply to a `CONNECT` request, and do not reuse that connection.
+- Use `mbrotli` for `br` compression in `encoding::Encoder`, and keep idle `br` and `zstd` codecs of each thread for reuse instead of constructing them for every body.
+- Return the output of `encoding::Decoder` in multiple chunks when a `br` or `zstd` chunk decompresses to a large amount of data.
+- Return `PayloadError::Incomplete` from `encoding::Decoder` when a `br` or `zstd` body is truncated instead of treating it as complete.
 
 ## 3.23.3
 

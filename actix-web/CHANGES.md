@@ -32,6 +32,8 @@
 - Add `HttpResponse::take_error()` and `ServiceResponse::take_error()`. [#3758]
 - `TestRequest::to_srv_response()` now preserves the response's error.
 - Fix `IntrospectionTree::report_externals_as_json()` to match `HttpRequest::url_for()` when nested scopes register the same external resource name.
+- Use `mbrotli` for `br` compression, and keep idle `br` and `zstd` codecs of each worker thread for reuse instead of constructing them for every body.
+- Return an error when a `br` or `zstd` request body is truncated instead of treating it as complete.
 
 [#3758]: https://github.com/actix/actix-web/issues/3758
 

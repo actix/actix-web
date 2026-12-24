@@ -79,9 +79,9 @@ rustls-0_22 = ["__tls", "actix-tls/accept", "actix-tls/rustls-0_22"]
 rustls-0_23 = ["__tls", "actix-tls/accept", "actix-tls/rustls-0_23"]
 
 # Compression codecs
-compress-brotli = ["__compress", "dep:brotli", "dep:brotli-decompressor"]
+compress-brotli = ["__compress", "dep:brotli-decompressor", "dep:mbrotli"]
 compress-gzip = ["__compress", "dep:flate2"]
-compress-zstd = ["__compress", "dep:zstd"]
+compress-zstd = ["__compress", "dep:zstd-safe"]
 
 # Internal (PRIVATE!) features used to aid testing and checking feature status.
 # Don't rely on these whatsoever. They are semver-exempt and may disappear at anytime.
@@ -131,10 +131,10 @@ sha1 = { version = "0.11", optional = true }
 actix-tls = { version = "3.4", default-features = false, optional = true }
 
 # compress-*
-brotli = { version = "9", optional = true }
 brotli-decompressor = { version = "6.2", optional = true }
 flate2 = { version = "1.0.13", optional = true }
-zstd = { version = "0.14", optional = true }
+mbrotli = { version = "0.5.23", default-features = false, features = ["std", "compression"], optional = true }
+zstd-safe = { version = "8", default-features = false, features = ["legacy", "std"], optional = true }
 
 [dev-dependencies]
 actix-http-test = { version = "3", features = ["openssl"] }
@@ -145,6 +145,7 @@ actix-web = "4"
 awc = { version = "3", default-features = false, features = ["openssl"] }
 
 async-stream = "0.3"
+brotli = "9"
 divan = { package = "codspeed-divan-compat", version = "4" }
 futures-test = "0.3"
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
@@ -164,6 +165,7 @@ tokio = { version = "1.51", features = ["net", "rt", "macros", "sync", "time", "
 tokio-test = "0.4"
 tokio-util = { version = "0.7.16", features = ["io", "codec", "time"] }
 tracing-subscriber.workspace = true
+zstd = "0.14"
 
 [lints]
 workspace = true
