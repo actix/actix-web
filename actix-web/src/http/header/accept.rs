@@ -166,17 +166,28 @@ impl Accept {
     // TODO: method for getting best content encoding based on q-factors, available from server side
     // and if none are acceptable return None
 
-    /// Extracts the most preferable mime type, accounting for [q-factor weighting].
+    /// Returns the preferred media type or [`mime::STAR_STAR`] if the list is empty or all entries
+    /// have zero quality.
     ///
-    /// If no q-factors are provided, the first mime type is chosen. Note that items without
-    /// q-factors are given the maximum preference value.
-    ///
-    /// As per the spec, will return [`mime::STAR_STAR`] (indicating no preference) if the contained
-    /// list is empty.
-    ///
-    /// [q-factor weighting]: https://www.rfc-editor.org/info/rfc7231/#section-5.3.1
+    /// Use [`try_preference()`](Self::try_preference) to distinguish an explicit rejection such as
+    /// `Accept: */*;q=0` from no preference.
     pub fn preference(&self) -> Mime {
+        self.try_preference().unwrap_or(mime::STAR_STAR)
+    }
+
+    /// Returns the first media type with the highest non-zero [quality factor].
+    ///
+    /// Entries without a quality factor have the maximum quality. An empty list indicates no
+    /// preference and returns `Some(mime::STAR_STAR)`. If every entry has zero quality, this method
+    /// returns `None`.
+    ///
+    /// [quality factor]: https://www.rfc-editor.org/info/rfc9110/#section-12.4.2
+    pub fn try_preference(&self) -> Option<Mime> {
         use actix_http::header::Quality;
+
+        if self.is_empty() {
+            return Some(mime::STAR_STAR);
+        }
 
         let mut max_item = None;
         let mut max_pref = Quality::ZERO;
@@ -193,7 +204,7 @@ impl Accept {
             }
         }
 
-        max_item.unwrap_or(mime::STAR_STAR)
+        max_item
     }
 
     /// Returns a sorted list of mime types from highest to lowest preference, accounting for
@@ -316,6 +327,30 @@ mod tests {
             test.ranked(),
             vec![mime::IMAGE_PNG, mime::IMAGE_STAR, mime::STAR_STAR]
         );
+    }
+
+    #[test]
+    fn try_preference_zero_quality() {
+        for (value, expected) in [
+            ("*/*;q=0", None),
+            ("text/html;q=0", None),
+            ("text/html;q=0, application/json;q=0", None),
+            ("", Some(mime::STAR_STAR)),
+            ("*/*", Some(mime::STAR_STAR)),
+            ("*/*;q=0, text/html;q=0.5", Some(mime::TEXT_HTML)),
+        ] {
+            let req = actix_http::test::TestRequest::default()
+                .insert_header((header::ACCEPT, value))
+                .finish();
+            let accept = <Accept as header::Header>::parse(&req).unwrap();
+
+            assert_eq!(accept.try_preference(), expected, "{value:?}");
+            assert_eq!(
+                accept.preference(),
+                expected.unwrap_or(mime::STAR_STAR),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
