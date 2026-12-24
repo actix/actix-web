@@ -160,6 +160,8 @@ impl Guard for Acceptable {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
     use crate::{http::header, test::TestRequest};
 
@@ -179,29 +181,25 @@ mod tests {
         assert!(Acceptable::new(mime::APPLICATION_JSON).check(&req.guard_ctx()));
     }
 
-    #[test]
-    fn test_acceptable_wildcard_subtype() {
+    #[test_case("image/png", true; "png")]
+    #[test_case("image/webp", true; "webp")]
+    #[test_case("image/svg+xml", true; "svg with suffix")]
+    #[test_case("image/*", true; "image wildcard")]
+    #[test_case("image/avif,image/webp,*/*;q=0.8", true; "list with fallback")]
+    #[test_case("image/*;q=0, image/png;q=0.5", true; "allowed png")]
+    #[test_case("image/png;q=0, image/*", true; "allowed wildcard")]
+    #[test_case("image/png;q=0", false; "excluded png")]
+    #[test_case("image/*+xml", false; "suffix wildcard")]
+    #[test_case("text/html", false; "other media type")]
+    #[test_case("*/*", false; "any media type")]
+    fn test_acceptable_wildcard_subtype(accept: &str, expected: bool) {
         let guard = Acceptable::new(mime::IMAGE_STAR);
 
-        for (accept, expected) in [
-            ("image/png", true),
-            ("image/webp", true),
-            ("image/svg+xml", true),
-            ("image/*", true),
-            ("image/avif,image/webp,*/*;q=0.8", true),
-            ("image/*;q=0, image/png;q=0.5", true),
-            ("image/png;q=0, image/*", true),
-            ("image/png;q=0", false),
-            ("image/*+xml", false),
-            ("text/html", false),
-            ("*/*", false),
-        ] {
-            let req = TestRequest::default()
-                .insert_header((header::ACCEPT, accept))
-                .to_srv_request();
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, accept))
+            .to_srv_request();
 
-            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
-        }
+        assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
     }
 
     #[test]
@@ -266,43 +264,35 @@ mod tests {
             .check(&req.guard_ctx()));
     }
 
-    #[test]
-    fn test_acceptable_suffixed_target() {
+    #[test_case("application/problem+json", true; "exact match")]
+    #[test_case("application/Problem+JSON; charset=utf-8", true; "mixed case with charset")]
+    #[test_case("application/problem+xml", false; "different suffix")]
+    #[test_case("application/problem", false; "missing suffix")]
+    #[test_case("application/*", true; "wildcard")]
+    #[test_case("application/*, application/problem+xml;q=0", true; "wildcard excluding xml")]
+    fn test_acceptable_suffixed_target(accept: &str, expected: bool) {
         let guard = Acceptable::new("application/problem+json".parse().unwrap());
 
-        for (accept, expected) in [
-            ("application/problem+json", true),
-            ("application/Problem+JSON; charset=utf-8", true),
-            ("application/problem+xml", false),
-            ("application/problem", false),
-            ("application/*", true),
-            ("application/*, application/problem+xml;q=0", true),
-        ] {
-            let req = TestRequest::default()
-                .insert_header((header::ACCEPT, accept))
-                .to_srv_request();
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, accept))
+            .to_srv_request();
 
-            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
-        }
+        assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
     }
 
-    #[test]
-    fn test_acceptable_suffix_wildcard() {
-        for (accept, expected) in [
-            ("application/xml", false),
-            ("application/*", true),
-            ("application/*+xml", false),
-        ] {
-            let req = TestRequest::default()
-                .insert_header((header::ACCEPT, accept))
-                .to_srv_request();
+    #[test_case("application/xml", false; "xml")]
+    #[test_case("application/*", true; "application wildcard")]
+    #[test_case("application/*+xml", false; "xml suffix wildcard")]
+    fn test_acceptable_suffix_wildcard(accept: &str, expected: bool) {
+        let req = TestRequest::default()
+            .insert_header((header::ACCEPT, accept))
+            .to_srv_request();
 
-            let guard = Acceptable::new(mime::APPLICATION_JSON);
-            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
+        let guard = Acceptable::new(mime::APPLICATION_JSON);
+        assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
 
-            let guard = guard.match_structured_suffix(true);
-            assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
-        }
+        let guard = guard.match_structured_suffix(true);
+        assert_eq!(guard.check(&req.guard_ctx()), expected, "{accept}");
     }
 
     #[test]

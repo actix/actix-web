@@ -622,6 +622,7 @@ mod tests {
     use awc::{Client, ClientResponse};
     use futures_core::future::LocalBoxFuture;
     use futures_util::TryStreamExt as _;
+    use test_case::test_case;
 
     use super::MultipartForm;
     use crate::{
@@ -926,47 +927,44 @@ mod tests {
         }
     }
 
+    #[test_case(100, 2, StatusCode::OK; "at derived limit")]
+    #[test_case(100, 3, StatusCode::BAD_REQUEST; "above derived limit")]
+    #[test_case(1, 1, StatusCode::OK; "at configured limit")]
+    #[test_case(1, 2, StatusCode::BAD_REQUEST; "above configured limit")]
     #[tokio::test(flavor = "local")]
-    async fn test_derived_max_parts() {
+    async fn test_derived_max_parts(config_limit: usize, count: usize, status: StatusCode) {
         #[derive(MultipartForm)]
         #[multipart(max_parts = 2)]
         struct Upload {
             files: Vec<Bytes>,
         }
 
-        for (config_limit, count, status) in [
-            (100, 2, StatusCode::OK),
-            (100, 3, StatusCode::BAD_REQUEST),
-            (1, 1, StatusCode::OK),
-            (1, 2, StatusCode::BAD_REQUEST),
-        ] {
-            let app = init_service(
-                App::new()
-                    .app_data(MultipartFormConfig::default().max_parts(config_limit))
-                    .route(
-                        "/",
-                        web::post().to(|form: MultipartForm<Upload>| async move {
-                            HttpResponse::Ok().body(form.files.len().to_string())
-                        }),
-                    ),
-            )
-            .await;
+        let app = init_service(
+            App::new()
+                .app_data(MultipartFormConfig::default().max_parts(config_limit))
+                .route(
+                    "/",
+                    web::post().to(|form: MultipartForm<Upload>| async move {
+                        HttpResponse::Ok().body(form.files.len().to_string())
+                    }),
+                ),
+        )
+        .await;
 
-            let body = format!(
-                "{}--test-boundary--\r\n",
-                "--test-boundary\r\nContent-Disposition: form-data; name=\"files\"\r\n\r\n\r\n"
-                    .repeat(count)
-            );
-            let req = TestRequest::post()
-                .insert_header((
-                    "content-type",
-                    "multipart/form-data; boundary=test-boundary",
-                ))
-                .set_payload(body)
-                .to_request();
+        let body = format!(
+            "{}--test-boundary--\r\n",
+            "--test-boundary\r\nContent-Disposition: form-data; name=\"files\"\r\n\r\n\r\n"
+                .repeat(count)
+        );
+        let req = TestRequest::post()
+            .insert_header((
+                "content-type",
+                "multipart/form-data; boundary=test-boundary",
+            ))
+            .set_payload(body)
+            .to_request();
 
-            assert_eq!(call_service(&app, req).await.status(), status);
-        }
+        assert_eq!(call_service(&app, req).await.status(), status);
     }
 
     #[tokio::test(flavor = "local")]
@@ -1070,29 +1068,30 @@ mod tests {
         HttpResponse::Ok().finish()
     }
 
-    #[test]
-    fn overflow_preserves_limits() {
-        for (total, memory, field, in_memory) in [
-            (5, 50, None, true),
-            (100, 50, Some(5), false),
-            (100, 50, Some(5), true),
-            (100, 5, None, true),
-        ] {
-            let mut limits = Limits::new(total, memory);
-            limits.field_limit_remaining = field;
+    #[test_case(5, 50, None, true; "total limit")]
+    #[test_case(100, 50, Some(5), false; "field limit on disk")]
+    #[test_case(100, 50, Some(5), true; "field limit in memory")]
+    #[test_case(100, 5, None, true; "memory limit")]
+    fn overflow_preserves_limits(
+        total: usize,
+        memory: usize,
+        field: Option<usize>,
+        in_memory: bool,
+    ) {
+        let mut limits = Limits::new(total, memory);
+        limits.field_limit_remaining = field;
 
-            assert!(matches!(
-                limits.try_consume_limits(10, in_memory),
-                Err(MultipartError::Payload(PayloadError::Overflow))
-            ));
+        assert!(matches!(
+            limits.try_consume_limits(10, in_memory),
+            Err(MultipartError::Payload(PayloadError::Overflow))
+        ));
 
-            let remaining = (
-                limits.total_limit_remaining,
-                limits.memory_limit_remaining,
-                limits.field_limit_remaining,
-            );
-            assert_eq!(remaining, (total, memory, field));
-        }
+        let remaining = (
+            limits.total_limit_remaining,
+            limits.memory_limit_remaining,
+            limits.field_limit_remaining,
+        );
+        assert_eq!(remaining, (total, memory, field));
     }
 
     #[tokio::test(flavor = "local")]

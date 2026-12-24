@@ -294,6 +294,7 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
 #[cfg(test)]
 mod tests {
     use bytes::BytesMut;
+    use test_case::test_case;
 
     use super::*;
     use crate::RequestHead;
@@ -342,30 +343,28 @@ mod tests {
         (codec.into_payload_codec(), buf)
     }
 
+    #[test_case(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        MessageType::Payload;
+        "with payload"
+    )]
+    #[test_case("HTTP/1.1 204 No Content\r\n\r\n", MessageType::None; "no content")]
     #[tokio::test(flavor = "local")]
-    async fn message_type_after_upgrade() {
-        for (response, expected) in [
-            (
-                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
-                MessageType::Payload,
-            ),
-            ("HTTP/1.1 204 No Content\r\n\r\n", MessageType::None),
-        ] {
-            let mut codec = ClientCodec::default();
-            let mut buf = BytesMut::from(
-                "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n",
-            );
-            codec.decode(&mut buf).unwrap().unwrap();
-            assert_eq!(codec.message_type(), MessageType::Stream);
+    async fn message_type_after_upgrade(response: &str, expected: MessageType) {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::from(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+        );
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::Stream);
 
-            let mut payload = codec.into_payload_codec();
-            assert!(payload.decode_eof(&mut buf).unwrap().is_none());
+        let mut payload = codec.into_payload_codec();
+        assert!(payload.decode_eof(&mut buf).unwrap().is_none());
 
-            let mut codec = payload.into_message_codec();
-            buf.extend_from_slice(response.as_bytes());
-            codec.decode(&mut buf).unwrap().unwrap();
-            assert_eq!(codec.message_type(), expected);
-        }
+        let mut codec = payload.into_message_codec();
+        buf.extend_from_slice(response.as_bytes());
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), expected);
     }
 
     #[tokio::test(flavor = "local")]
@@ -424,18 +423,21 @@ mod tests {
         assert!(codec.decode_eof(&mut buf).unwrap().is_none());
     }
 
+    #[test_case("", false; "default")]
+    #[test_case("Connection: keep-alive\r\n", true; "explicit keep alive")]
     #[tokio::test(flavor = "local")]
-    async fn http10_response_closes_unless_keep_alive_is_explicit() {
-        for (connection, keep_alive) in [("", false), ("Connection: keep-alive\r\n", true)] {
-            let mut codec = codec_after_request(Method::GET);
-            let mut buf = BytesMut::from(
-                format!("HTTP/1.0 200 OK\r\n{connection}Content-Length: 0\r\n\r\n").as_str(),
-            );
+    async fn http10_response_closes_unless_keep_alive_is_explicit(
+        connection: &str,
+        keep_alive: bool,
+    ) {
+        let mut codec = codec_after_request(Method::GET);
+        let mut buf = BytesMut::from(
+            format!("HTTP/1.0 200 OK\r\n{connection}Content-Length: 0\r\n\r\n").as_str(),
+        );
 
-            codec.decode(&mut buf).unwrap().unwrap();
-            assert_eq!(codec.message_type(), MessageType::None);
-            assert_eq!(codec.keep_alive(), keep_alive, "{connection:?}");
-        }
+        codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(codec.message_type(), MessageType::None);
+        assert_eq!(codec.keep_alive(), keep_alive, "{connection:?}");
     }
 
     #[tokio::test(flavor = "local")]

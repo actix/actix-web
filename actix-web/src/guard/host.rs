@@ -146,6 +146,8 @@ impl Guard for HostGuard {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
     use crate::test::TestRequest;
 
@@ -209,19 +211,15 @@ mod tests {
         assert!(!host.check(&req.guard_ctx()));
     }
 
-    #[test]
-    fn host_ignores_ascii_case() {
-        for (host, value) in [
-            ("example.com", "Example.COM"),
-            ("example.com", "Example.com:8080"),
-            ("Example.com", "example.com"),
-        ] {
-            let req = TestRequest::default()
-                .insert_header((header::HOST, value))
-                .to_srv_request();
+    #[test_case("example.com", "Example.COM"; "mixed case header")]
+    #[test_case("example.com", "Example.com:8080"; "header with port")]
+    #[test_case("Example.com", "example.com"; "mixed case guard")]
+    fn host_ignores_ascii_case(host: &str, value: &str) {
+        let req = TestRequest::default()
+            .insert_header((header::HOST, value))
+            .to_srv_request();
 
-            assert!(Host(host).check(&req.guard_ctx()), "{host} vs {value}");
-        }
+        assert!(Host(host).check(&req.guard_ctx()), "{host} vs {value}");
     }
 
     #[test]

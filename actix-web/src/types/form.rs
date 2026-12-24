@@ -421,6 +421,7 @@ mod tests {
 
     use bytes::Bytes;
     use serde::{Deserialize, Serialize};
+    use test_case::test_case;
 
     use super::*;
     use crate::{
@@ -455,32 +456,33 @@ mod tests {
         );
     }
 
+    #[test_case("iso-8859-1", "café", "cafÃ©"; "ISO 8859-1")]
+    #[test_case("windows-1252", "café", "cafÃ©"; "Windows 1252")]
+    #[test_case("utf-8", "caf\u{FFFD}", "café"; "UTF-8")]
     #[tokio::test(flavor = "local")]
-    async fn form_decodes_percent_escapes_with_declared_charset() {
-        for (charset, expected_e9, expected_c3_a9) in [
-            ("iso-8859-1", "café", "cafÃ©"),
-            ("windows-1252", "café", "cafÃ©"),
-            ("utf-8", "caf\u{FFFD}", "café"),
-        ] {
-            let (req, mut pl) = TestRequest::default()
-                .insert_header((
-                    CONTENT_TYPE,
-                    format!("application/x-www-form-urlencoded; charset={charset}"),
-                ))
-                .set_payload(Bytes::from_static(
-                    b"raw=caf\xE9&name=caf%E9&utf8=caf%C3%A9&caf%E9=%26+%2B%3D%25E9",
-                ))
-                .to_http_parts();
+    async fn form_decodes_percent_escapes_with_declared_charset(
+        charset: &str,
+        expected_e9: &str,
+        expected_c3_a9: &str,
+    ) {
+        let (req, mut pl) = TestRequest::default()
+            .insert_header((
+                CONTENT_TYPE,
+                format!("application/x-www-form-urlencoded; charset={charset}"),
+            ))
+            .set_payload(Bytes::from_static(
+                b"raw=caf\xE9&name=caf%E9&utf8=caf%C3%A9&caf%E9=%26+%2B%3D%25E9",
+            ))
+            .to_http_parts();
 
-            let Form(fields) = Form::<HashMap<String, String>>::from_request(&req, &mut pl)
-                .await
-                .unwrap();
+        let Form(fields) = Form::<HashMap<String, String>>::from_request(&req, &mut pl)
+            .await
+            .unwrap();
 
-            assert_eq!(fields["raw"], expected_e9, "{charset}");
-            assert_eq!(fields["name"], expected_e9, "{charset}");
-            assert_eq!(fields["utf8"], expected_c3_a9, "{charset}");
-            assert_eq!(fields[expected_e9], "& +=%E9", "{charset}");
-        }
+        assert_eq!(fields["raw"], expected_e9, "{charset}");
+        assert_eq!(fields["name"], expected_e9, "{charset}");
+        assert_eq!(fields["utf8"], expected_c3_a9, "{charset}");
+        assert_eq!(fields[expected_e9], "& +=%E9", "{charset}");
     }
 
     fn eq(err: UrlencodedError, other: UrlencodedError) -> bool {

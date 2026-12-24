@@ -187,22 +187,22 @@ impl AsRef<RequestHead> for RequestHeadType {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
-    #[test]
-    fn set_connection_type_replaces_previous() {
-        use ConnectionType::{Close, KeepAlive, Upgrade};
+    #[test_case(ConnectionType::Upgrade, ConnectionType::Close; "upgrade to close")]
+    #[test_case(ConnectionType::KeepAlive, ConnectionType::Upgrade; "keep alive to upgrade")]
+    #[test_case(ConnectionType::Close, ConnectionType::KeepAlive; "close to keep alive")]
+    fn set_connection_type_replaces_previous(first: ConnectionType, second: ConnectionType) {
+        let mut head = RequestHead::default();
+        head.set_camel_case_headers(true);
 
-        for (first, second) in [(Upgrade, Close), (KeepAlive, Upgrade), (Close, KeepAlive)] {
-            let mut head = RequestHead::default();
-            head.set_camel_case_headers(true);
+        head.set_connection_type(first);
+        assert_eq!(head.connection_type(), first);
 
-            head.set_connection_type(first);
-            assert_eq!(head.connection_type(), first);
-
-            head.set_connection_type(second);
-            assert_eq!(head.connection_type(), second, "after {first:?}");
-            assert!(head.camel_case_headers());
-        }
+        head.set_connection_type(second);
+        assert_eq!(head.connection_type(), second, "after {first:?}");
+        assert!(head.camel_case_headers());
     }
 }

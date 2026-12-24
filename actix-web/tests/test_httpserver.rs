@@ -606,8 +606,11 @@ async fn test_dual_stack_ipv6_on_windows() {
 }
 
 #[cfg(feature = "http2")]
+#[test_case(false, false, true; "default")]
+#[test_case(true, false, false; "automatic h2c disabled")]
+#[test_case(true, true, true; "explicit h2c overrides opt out")]
 #[tokio::test(flavor = "local")]
-async fn test_plaintext_protocol_selection() {
+async fn test_plaintext_protocol_selection(disable: bool, explicit: bool, expect_h2: bool) {
     use std::collections::HashMap;
 
     use bytes::Buf as _;
@@ -615,85 +618,78 @@ async fn test_plaintext_protocol_selection() {
     const SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 0x03;
     const SETTINGS_MAX_HEADER_LIST_SIZE: u16 = 0x06;
 
-    for (disable, explicit, expect_h2) in [
-        (false, false, true),
-        (true, false, false),
-        (true, true, true),
-    ] {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let mut server =
-            HttpServer::new(|| App::new().route("/", web::get().to(|| async { "hello" })))
-                .workers(1)
-                .h2_max_header_list_size(16 * 1024)
-                .h2_max_concurrent_streams(42)
-                .disable_signals();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut server = HttpServer::new(|| App::new().route("/", web::get().to(|| async { "hello" })))
+        .workers(1)
+        .h2_max_header_list_size(16 * 1024)
+        .h2_max_concurrent_streams(42)
+        .disable_signals();
 
-        if disable {
-            server = server.auto_h2c(false);
-        }
+    if disable {
+        server = server.auto_h2c(false);
+    }
 
-        let server = if explicit {
-            // Check that the deprecated method still overrides the opt-out.
-            #[allow(deprecated)]
-            server.listen_auto_h2c(listener).unwrap()
-        } else {
-            server.listen(listener).unwrap()
-        }
-        .run();
-        let handle = server.handle();
-        let task = actix_web::rt::spawn(server);
+    let server = if explicit {
+        // Check that the deprecated method still overrides the opt-out.
+        #[allow(deprecated)]
+        server.listen_auto_h2c(listener).unwrap()
+    } else {
+        server.listen(listener).unwrap()
+    }
+    .run();
+    let handle = server.handle();
+    let task = actix_web::rt::spawn(server);
 
-        let response = awc::Client::default()
-            .get(format!("http://{addr}/"))
-            .send()
-            .await
-            .unwrap();
-        assert!(response.status().is_success());
-        assert_eq!(response.version(), Version::HTTP_11);
+    let response = awc::Client::default()
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert_eq!(response.version(), Version::HTTP_11);
 
-        let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+        .await
+        .unwrap();
+    let mut head = [0; 9];
+    stream
+        .read_exact(&mut head)
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+
+    if expect_h2 {
+        // The first server frame must be SETTINGS on stream zero.
+        assert_eq!(head[3], 4);
+        assert_eq!(&head[5..], &[0; 4]);
+
+        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; len as usize];
         stream
-            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-            .await
-            .unwrap();
-        let mut head = [0; 9];
-        stream
-            .read_exact(&mut head)
+            .read_exact(&mut payload)
             .timeout(Duration::from_secs(2))
             .await
             .unwrap()
             .unwrap();
 
-        if expect_h2 {
-            // The first server frame must be SETTINGS on stream zero.
-            assert_eq!(head[3], 4);
-            assert_eq!(&head[5..], &[0; 4]);
+        let mut payload = payload.as_slice();
+        let mut settings = HashMap::new();
 
-            let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
-            let mut payload = vec![0; len as usize];
-            stream
-                .read_exact(&mut payload)
-                .timeout(Duration::from_secs(2))
-                .await
-                .unwrap()
-                .unwrap();
-
-            let mut payload = payload.as_slice();
-            let mut settings = HashMap::new();
-
-            while payload.has_remaining() {
-                settings.insert(payload.get_u16(), payload.get_u32());
-            }
-
-            assert_eq!(settings[&SETTINGS_MAX_HEADER_LIST_SIZE], 16 * 1024);
-            assert_eq!(settings[&SETTINGS_MAX_CONCURRENT_STREAMS], 42);
-        } else {
-            assert_eq!(&head, b"HTTP/1.1 ");
+        while payload.has_remaining() {
+            settings.insert(payload.get_u16(), payload.get_u32());
         }
 
-        drop(stream);
-        handle.stop(false).await;
-        task.await.unwrap().unwrap();
+        assert_eq!(settings[&SETTINGS_MAX_HEADER_LIST_SIZE], 16 * 1024);
+        assert_eq!(settings[&SETTINGS_MAX_CONCURRENT_STREAMS], 42);
+    } else {
+        assert_eq!(&head, b"HTTP/1.1 ");
     }
+
+    drop(stream);
+    handle.stop(false).await;
+    task.await.unwrap().unwrap();
 }

@@ -96,6 +96,7 @@ mod tests {
         App, HttpResponse, Responder,
     };
     use static_assertions::assert_impl_all;
+    use test_case::test_case;
 
     use super::*;
     use crate::named::File;
@@ -667,43 +668,44 @@ mod tests {
         }
     }
 
+    #[test_case("bytes=0-1", "bytes 0-1/10", "01"; "closed range")]
+    #[test_case("bytes=-2", "bytes 8-9/10", "89"; "suffix range")]
+    #[test_case("bytes=8-", "bytes 8-9/10", "89"; "open range")]
+    #[test_case("bytes=0-1, 2-3", "bytes 0-1/10", "01"; "multiple ranges")]
+    #[test_case("bytes= 0-1 \t,\t 2-3 \t", "bytes 0-1/10", "01"; "padded closed range")]
+    #[test_case("bytes= -2 \t,\t 0-1", "bytes 8-9/10", "89"; "padded suffix range")]
+    #[test_case("bytes= 8- \t,\t 0-1", "bytes 8-9/10", "89"; "padded open range")]
+    #[test_case("bytes=20-30, 0-1", "bytes 0-1/10", "01"; "unsatisfiable first range")]
+    #[test_case("bytes=, 0-1 , , 2-3,", "bytes 0-1/10", "01"; "empty list elements")]
     #[tokio::test(flavor = "local")]
-    async fn test_named_file_range_allows_list_whitespace() {
+    async fn test_named_file_range_allows_list_whitespace(
+        range: &str,
+        content_range: &str,
+        expected_body: &str,
+    ) {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"0123456789").unwrap();
 
-        for (range, content_range, expected_body) in [
-            ("bytes=0-1", "bytes 0-1/10", "01"),
-            ("bytes=-2", "bytes 8-9/10", "89"),
-            ("bytes=8-", "bytes 8-9/10", "89"),
-            ("bytes=0-1, 2-3", "bytes 0-1/10", "01"),
-            ("bytes= 0-1 \t,\t 2-3 \t", "bytes 0-1/10", "01"),
-            ("bytes= -2 \t,\t 0-1", "bytes 8-9/10", "89"),
-            ("bytes= 8- \t,\t 0-1", "bytes 8-9/10", "89"),
-            ("bytes=20-30, 0-1", "bytes 0-1/10", "01"),
-            ("bytes=, 0-1 , , 2-3,", "bytes 0-1/10", "01"),
-        ] {
-            let req = TestRequest::get()
-                .insert_header((header::RANGE, range))
-                .to_http_request();
-            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+        let req = TestRequest::get()
+            .insert_header((header::RANGE, range))
+            .to_http_request();
+        let response = NamedFile::open(file.path()).unwrap().into_response(&req);
 
-            assert_eq!(
-                response.status(),
-                StatusCode::PARTIAL_CONTENT,
-                "Range {range:?} should return 206"
-            );
-            assert_eq!(
-                response.headers().get(header::CONTENT_RANGE).unwrap(),
-                content_range,
-                "Range {range:?} should return Content-Range: {content_range}"
-            );
-            assert_eq!(
-                body::to_bytes(response.into_body()).await.unwrap(),
-                expected_body,
-                "Range {range:?} should return the requested bytes"
-            );
-        }
+        assert_eq!(
+            response.status(),
+            StatusCode::PARTIAL_CONTENT,
+            "Range {range:?} should return 206"
+        );
+        assert_eq!(
+            response.headers().get(header::CONTENT_RANGE).unwrap(),
+            content_range,
+            "Range {range:?} should return Content-Range: {content_range}"
+        );
+        assert_eq!(
+            body::to_bytes(response.into_body()).await.unwrap(),
+            expected_body,
+            "Range {range:?} should return the requested bytes"
+        );
     }
 
     #[tokio::test(flavor = "local")]
@@ -1998,50 +2000,47 @@ mod tests {
         assert!(body.contains("<a href=\"/nested/folder%20%26%20more\">folder &amp; more/</a>"));
     }
 
+    #[test_case("mydir", "/mydir/", "mydir"; "plain name")]
+    #[test_case("my dir", "/my%20dir/", "my dir"; "space")]
+    #[test_case("猫", "/%E7%8C%AB/", "猫"; "non ASCII")]
+    #[test_case("100%", "/100%25/", "100%"; "percent")]
+    #[test_case("a&b", "/a%26b/", "a&amp;b"; "ampersand")]
+    #[test_case("%20", "/%2520/", "%20"; "literal percent escape")]
     #[tokio::test(flavor = "local")]
-    async fn test_directory_listing_encoded_parent() {
+    async fn test_directory_listing_encoded_parent(name: &str, path: &str, display: &str) {
         let root = tempfile::tempdir().unwrap();
         let service = test::init_service(
             App::new().service(Files::new("/", root.path()).show_files_listing()),
         )
         .await;
 
-        for (name, path, display) in [
-            ("mydir", "/mydir/", "mydir"),
-            ("my dir", "/my%20dir/", "my dir"),
-            ("猫", "/%E7%8C%AB/", "猫"),
-            ("100%", "/100%25/", "100%"),
-            ("a&b", "/a%26b/", "a&amp;b"),
-            ("%20", "/%2520/", "%20"),
-        ] {
-            let dir = root.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            fs::write(dir.join("file.txt"), "hello").unwrap();
+        let dir = root.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("file.txt"), "hello").unwrap();
 
-            let req = TestRequest::with_uri(path).to_request();
-            let resp = test::call_service(&service, req).await;
-            assert_eq!(resp.status(), StatusCode::OK);
+        let req = TestRequest::with_uri(path).to_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
 
-            let body = test::read_body(resp).await;
-            let body = str::from_utf8(&body).unwrap();
-            assert!(
-                body.contains(&format!("<title>Index of /{display}/</title>")),
-                "{body}"
-            );
-            assert!(
-                body.contains(&format!("<h1>Index of /{display}/</h1>")),
-                "{body}"
-            );
+        let body = test::read_body(resp).await;
+        let body = str::from_utf8(&body).unwrap();
+        assert!(
+            body.contains(&format!("<title>Index of /{display}/</title>")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("<h1>Index of /{display}/</h1>")),
+            "{body}"
+        );
 
-            let (_, anchor) = body.split_once("<a href=\"").unwrap();
-            let (href, _) = anchor.split_once('"').unwrap();
+        let (_, anchor) = body.split_once("<a href=\"").unwrap();
+        let (href, _) = anchor.split_once('"').unwrap();
 
-            let req = TestRequest::with_uri(href).to_request();
-            let resp = test::call_service(&service, req).await;
-            assert_eq!(resp.status(), StatusCode::OK, "GET {href}");
-            assert_eq!(href, format!("{path}file.txt"));
-            assert_eq!(test::read_body(resp).await, "hello");
-        }
+        let req = TestRequest::with_uri(href).to_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK, "GET {href}");
+        assert_eq!(href, format!("{path}file.txt"));
+        assert_eq!(test::read_body(resp).await, "hello");
     }
 
     #[test]

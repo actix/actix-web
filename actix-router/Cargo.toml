@@ -34,6 +34,7 @@ divan = { package = "codspeed-divan-compat", version = "4" }
 http = "0.2.7"
 percent-encoding = "2.1"
 serde = { version = "1", features = ["derive"] }
+test-case.workspace = true
 
 [lints.rust]
 # Cargo cannot override inherited workspace lints.

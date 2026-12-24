@@ -699,6 +699,8 @@ impl Decoder for PayloadDecoder {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
     use crate::{header::SET_COOKIE, HttpMessage as _};
 
@@ -1104,29 +1106,24 @@ mod tests {
         assert_eq!(req.head().connection_type(), ConnectionType::Upgrade);
     }
 
-    #[test]
-    fn test_conn_multi_value() {
-        for (connection, expected) in [
-            ("keep-alive, Upgrade", ConnectionType::Upgrade),
-            ("keep-alive\r\nconnection: Upgrade", ConnectionType::Upgrade),
-            ("close, upgrade", ConnectionType::Close),
-            ("upgrade, close", ConnectionType::Close),
-            ("close\r\nconnection: upgrade", ConnectionType::Close),
-            ("upgrade\r\nconnection: close", ConnectionType::Close),
-            ("not-upgrade", ConnectionType::KeepAlive),
-        ] {
-            let raw = format!(
-                "GET /test HTTP/1.1\r\nHost: localhost\r\nconnection: {connection}\r\n\r\n"
-            );
-            let req = parse_ready!(&mut BytesMut::from(raw.as_str()));
-            assert_eq!(req.head().connection_type(), expected, "{connection:?}");
-            assert_eq!(
-                req.upgrade(),
-                expected == ConnectionType::Upgrade,
-                "{connection:?}"
-            );
-            assert_eq!(req.head().upgrade(), req.upgrade(), "{connection:?}");
-        }
+    #[test_case("keep-alive, Upgrade", ConnectionType::Upgrade; "keep alive and upgrade")]
+    #[test_case("keep-alive\r\nconnection: Upgrade", ConnectionType::Upgrade; "separate upgrade")]
+    #[test_case("close, upgrade", ConnectionType::Close; "close before upgrade")]
+    #[test_case("upgrade, close", ConnectionType::Close; "upgrade before close")]
+    #[test_case("close\r\nconnection: upgrade", ConnectionType::Close; "close then upgrade header")]
+    #[test_case("upgrade\r\nconnection: close", ConnectionType::Close; "upgrade then close header")]
+    #[test_case("not-upgrade", ConnectionType::KeepAlive; "unrelated token")]
+    fn test_conn_multi_value(connection: &str, expected: ConnectionType) {
+        let raw =
+            format!("GET /test HTTP/1.1\r\nHost: localhost\r\nconnection: {connection}\r\n\r\n");
+        let req = parse_ready!(&mut BytesMut::from(raw.as_str()));
+        assert_eq!(req.head().connection_type(), expected, "{connection:?}");
+        assert_eq!(
+            req.upgrade(),
+            expected == ConnectionType::Upgrade,
+            "{connection:?}"
+        );
+        assert_eq!(req.head().upgrade(), req.upgrade(), "{connection:?}");
     }
 
     #[test]

@@ -130,6 +130,7 @@ where
 mod tests {
     use bytes::Bytes;
     use encoding_rs::ISO_8859_2;
+    use test_case::test_case;
 
     use super::*;
     use crate::test::TestRequest;
@@ -244,20 +245,16 @@ mod tests {
         assert!(req.chunked().is_err());
     }
 
-    #[test]
-    fn test_chunked_empty_list_elements() {
-        for (value, expected) in [
-            ("chunked,", true),
-            (", gzip, , ChUnKeD, \t, ", true),
-            ("chunked, gzip, ", false),
-            (", ,", false),
-        ] {
-            let req = TestRequest::default()
-                .insert_header((header::TRANSFER_ENCODING, value))
-                .finish();
+    #[test_case("chunked,", true; "trailing comma")]
+    #[test_case(", gzip, , ChUnKeD, \t, ", true; "empty elements around chunked")]
+    #[test_case("chunked, gzip, ", false; "gzip after chunked")]
+    #[test_case(", ,", false; "only empty elements")]
+    fn test_chunked_empty_list_elements(value: &str, expected: bool) {
+        let req = TestRequest::default()
+            .insert_header((header::TRANSFER_ENCODING, value))
+            .finish();
 
-            assert_eq!(req.chunked().unwrap(), expected, "{value:?}");
-        }
+        assert_eq!(req.chunked().unwrap(), expected, "{value:?}");
     }
 
     #[test]

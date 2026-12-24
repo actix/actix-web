@@ -65,6 +65,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use http::Uri;
+    use test_case::test_case;
 
     use super::*;
     use crate::{Path, ResourceDef};
@@ -113,21 +114,17 @@ mod tests {
         assert_eq!(path.get("id").unwrap(), "qwe%25rty");
     }
 
-    #[test]
-    fn path_parameters_are_decoded_once() {
-        for (url, captured, expected) in [
-            ("/a/%2541", "%2541", "%41"),
-            ("/a/%2F", "%2F", "/"),
-            ("/a/%%34%31", "%2541", "%41"),
-            ("/a/%%32%46", "%252F", "%2F"),
-            ("/a/%4%31", "%2541", "%41"),
-            ("/a/%%341", "%2541", "%41"),
-            ("/a/%%34x", "%4x", "%4x"),
-        ] {
-            let path = match_url("/a/{id}", url);
-            assert_eq!(path.load::<String>().unwrap(), expected, "{url}");
-            assert_eq!(path.get("id"), Some(captured), "{url}");
-        }
+    #[test_case("/a/%2541", "%2541", "%41"; "encoded percent")]
+    #[test_case("/a/%2F", "%2F", "/"; "encoded slash")]
+    #[test_case("/a/%%34%31", "%2541", "%41"; "escaped digits")]
+    #[test_case("/a/%%32%46", "%252F", "%2F"; "escaped slash digits")]
+    #[test_case("/a/%4%31", "%2541", "%41"; "escaped second digit")]
+    #[test_case("/a/%%341", "%2541", "%41"; "escaped first digit")]
+    #[test_case("/a/%%34x", "%4x", "%4x"; "invalid second digit")]
+    fn path_parameters_are_decoded_once(url: &str, captured: &str, expected: &str) {
+        let path = match_url("/a/{id}", url);
+        assert_eq!(path.load::<String>().unwrap(), expected, "{url}");
+        assert_eq!(path.get("id"), Some(captured), "{url}");
     }
 
     #[test]

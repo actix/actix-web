@@ -181,6 +181,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     #[test]
@@ -197,17 +199,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn float_conversion_rounds_to_nearest_thousandth() {
-        for (value, expected) in [
-            (0.0004, Quality::ZERO),
-            (0.0005, Quality::MIN),
-            (0.2344, Quality(234)),
-            (0.2345, Quality(235)),
-            (0.9995, Quality::MAX),
-        ] {
-            assert_eq!(Quality::try_from(value).unwrap(), expected, "{value}");
-        }
+    #[test_case(0.0004, Quality::ZERO; "round down to zero")]
+    #[test_case(0.0005, Quality::MIN; "round up to minimum")]
+    #[test_case(0.2344, Quality(234); "round down")]
+    #[test_case(0.2345, Quality(235); "round up")]
+    #[test_case(0.9995, Quality::MAX; "round up to maximum")]
+    fn float_conversion_rounds_to_nearest_thousandth(value: f32, expected: Quality) {
+        assert_eq!(Quality::try_from(value).unwrap(), expected, "{value}");
     }
 
     #[test]

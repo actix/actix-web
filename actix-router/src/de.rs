@@ -602,6 +602,7 @@ impl<'de> de::SeqAccess<'de> for ValueSeq<'de> {
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
+    use test_case::test_case;
 
     use super::*;
     use crate::{router::Router, ResourceDef};
@@ -886,8 +887,13 @@ mod tests {
         assert_eq!(i.tail, vec!["one".to_owned(), "two".to_owned()]);
     }
 
-    #[test]
-    fn captured_bytes_are_percent_decoded() {
+    #[test_case("/bytes", b"bytes"; "plain bytes")]
+    #[test_case("/%62ytes", b"bytes"; "encoded first byte")]
+    #[test_case("/%41%42", b"AB"; "encoded ASCII")]
+    #[test_case("/%C3%A9", b"\xC3\xA9"; "encoded UTF-8")]
+    #[test_case("/%FF", b"\xFF"; "invalid UTF-8")]
+    #[test_case("/%00%FF%FE", b"\x00\xFF\xFE"; "null and invalid bytes")]
+    fn captured_bytes_are_percent_decoded(input: &str, expected: &[u8]) {
         #[derive(Debug, PartialEq)]
         struct Bytes(Vec<u8>);
 
@@ -929,20 +935,11 @@ mod tests {
 
         let resource = ResourceDef::new("/{value}");
 
-        for (input, expected) in [
-            ("/bytes", b"bytes".as_slice()),
-            ("/%62ytes", b"bytes"),
-            ("/%41%42", b"AB"),
-            ("/%C3%A9", b"\xC3\xA9"),
-            ("/%FF", b"\xFF"),
-            ("/%00%FF%FE", b"\x00\xFF\xFE"),
-        ] {
-            let mut path = Path::new(input);
-            assert!(resource.capture_match_info(&mut path));
+        let mut path = Path::new(input);
+        assert!(resource.capture_match_info(&mut path));
 
-            let bytes = path.load::<Bytes>().unwrap();
-            assert_eq!(bytes.0, expected, "{input}");
-        }
+        let bytes = path.load::<Bytes>().unwrap();
+        assert_eq!(bytes.0, expected, "{input}");
     }
 
     #[test]

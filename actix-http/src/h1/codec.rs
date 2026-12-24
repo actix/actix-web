@@ -198,6 +198,8 @@ impl Encoder<Message<(Response<()>, BodySize)>> for Codec {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
     use crate::{
         header::{HeaderValue, UPGRADE},
@@ -224,39 +226,40 @@ mod tests {
         }
     }
 
+    #[test_case("HTTP/1.1", false, "connection: upgrade\r\n"; "HTTP 1.1 lowercase")]
+    #[test_case("HTTP/1.1", true, "Connection: Upgrade\r\n"; "HTTP 1.1 camel case")]
+    #[test_case("HTTP/1.0", false, "connection: keep-alive, upgrade\r\n"; "HTTP 1.0 lowercase")]
+    #[test_case("HTTP/1.0", true, "Connection: keep-alive, upgrade\r\n"; "HTTP 1.0 camel case")]
     #[tokio::test(flavor = "local")]
-    async fn upgrade_advertisement_preserves_keep_alive() {
-        for (version, camel_case, connection) in [
-            ("HTTP/1.1", false, "connection: upgrade\r\n"),
-            ("HTTP/1.1", true, "Connection: Upgrade\r\n"),
-            ("HTTP/1.0", false, "connection: keep-alive, upgrade\r\n"),
-            ("HTTP/1.0", true, "Connection: keep-alive, upgrade\r\n"),
-        ] {
-            let mut codec = Codec::default();
-            let mut request = BytesMut::from(
-                format!("GET / {version}\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-                    .as_bytes(),
-            );
-            codec.decode(&mut request).unwrap().unwrap();
+    async fn upgrade_advertisement_preserves_keep_alive(
+        version: &str,
+        camel_case: bool,
+        connection: &str,
+    ) {
+        let mut codec = Codec::default();
+        let mut request = BytesMut::from(
+            format!("GET / {version}\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+                .as_bytes(),
+        );
+        codec.decode(&mut request).unwrap().unwrap();
 
-            let mut response = Response::with_body(StatusCode::OK, ());
-            response.head_mut().set_camel_case_headers(camel_case);
-            response
-                .headers_mut()
-                .insert(UPGRADE, HeaderValue::from_static("websocket"));
+        let mut response = Response::with_body(StatusCode::OK, ());
+        response.head_mut().set_camel_case_headers(camel_case);
+        response
+            .headers_mut()
+            .insert(UPGRADE, HeaderValue::from_static("websocket"));
 
-            let mut output = BytesMut::new();
-            codec
-                .encode(Message::Item((response, BodySize::Sized(0))), &mut output)
-                .unwrap();
-            let output = std::str::from_utf8(&output).unwrap();
+        let mut output = BytesMut::new();
+        codec
+            .encode(Message::Item((response, BodySize::Sized(0))), &mut output)
+            .unwrap();
+        let output = std::str::from_utf8(&output).unwrap();
 
-            assert!(
-                output.contains(connection),
-                "missing {connection:?}: {output}"
-            );
-            assert!(codec.keep_alive());
-        }
+        assert!(
+            output.contains(connection),
+            "missing {connection:?}: {output}"
+        );
+        assert!(codec.keep_alive());
     }
 
     #[tokio::test(flavor = "local")]

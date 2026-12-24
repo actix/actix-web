@@ -261,6 +261,7 @@ impl TryIntoHeaderValue for EntityTag {
 #[cfg(test)]
 mod tests {
     use actix_http::test::TestRequest;
+    use test_case::test_case;
 
     use super::EntityTag;
     use crate::http::header::{Header, IfMatch, IfNoneMatch, IF_MATCH, IF_NONE_MATCH};
@@ -318,21 +319,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stray_quote_does_not_hide_later_tags() {
-        for (line, tag) in [
-            (r#"x", "a""#, EntityTag::new_strong("a".to_owned())),
-            (r#"x", W/"a""#, EntityTag::new_weak("a".to_owned())),
-            (r#"*, x", W/"a,b""#, EntityTag::new_weak("a,b".to_owned())),
-        ] {
-            let tags = vec![tag];
+    #[test_case(r#"x", "a""#, EntityTag::new_strong("a".to_owned()); "strong tag")]
+    #[test_case(r#"x", W/"a""#, EntityTag::new_weak("a".to_owned()); "weak tag")]
+    #[test_case(r#"*, x", W/"a,b""#, EntityTag::new_weak("a,b".to_owned()); "weak tag with comma")]
+    fn stray_quote_does_not_hide_later_tags(line: &str, tag: EntityTag) {
+        let tags = vec![tag];
 
-            assert_eq!(
-                parse_conditions(&[line]),
-                (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
-                "{line:?}"
-            );
-        }
+        assert_eq!(
+            parse_conditions(&[line]),
+            (IfMatch::Items(tags.clone()), IfNoneMatch::Items(tags)),
+            "{line:?}"
+        );
     }
 
     #[test]

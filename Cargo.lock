@@ -222,6 +222,7 @@ dependencies = [
  "regex",
  "regex-lite",
  "serde",
+ "test-case",
  "tracing",
 ]
 

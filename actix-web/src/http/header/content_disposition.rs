@@ -636,6 +636,8 @@ impl fmt::Display for ContentDisposition {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::{ContentDisposition, DispositionParam, DispositionType};
     use crate::http::header::{Charset, ExtendedValue, HeaderValue, TryIntoHeaderValue as _};
 
@@ -967,18 +969,14 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    #[test]
-    fn test_from_raw_empty_parameters() {
-        for (raw, filename) in [
-            ("attachment;; filename=\"x.pdf\"", "x.pdf"),
-            ("attachment; ; filename=\"x.pdf\"", "x.pdf"),
-            ("form-data; name=a;; filename=b", "b"),
-            ("attachment; ;;\tfilename=\"a;;b\";;", "a;;b"),
-        ] {
-            let parsed = ContentDisposition::from_raw(&HeaderValue::from_static(raw)).unwrap();
+    #[test_case("attachment;; filename=\"x.pdf\"", "x.pdf"; "empty parameter")]
+    #[test_case("attachment; ; filename=\"x.pdf\"", "x.pdf"; "whitespace only")]
+    #[test_case("form-data; name=a;; filename=b", "b"; "between form parameters")]
+    #[test_case("attachment; ;;\tfilename=\"a;;b\";;", "a;;b"; "quoted semicolons")]
+    fn test_from_raw_empty_parameters(raw: &'static str, filename: &str) {
+        let parsed = ContentDisposition::from_raw(&HeaderValue::from_static(raw)).unwrap();
 
-            assert_eq!(parsed.get_filename(), Some(filename), "{raw}");
-        }
+        assert_eq!(parsed.get_filename(), Some(filename), "{raw}");
     }
 
     #[test]
@@ -1066,32 +1064,28 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_form_data_name_round_trip() {
-        for (name, encoded) in [
-            ("a;b", r#""a;b""#),
-            ("", r#""""#),
-            ("\"q\"", r#""\"q\"""#),
-            (" x", r#"" x""#),
-            ("x ", r#""x ""#),
-            ("a b", r#""a b""#),
-            (r"a\b", r#""a\\b""#),
-            ("field", "field"),
-        ] {
-            let cd = ContentDisposition {
-                disposition: DispositionType::FormData,
-                parameters: vec![
-                    DispositionParam::Name(name.to_owned()),
-                    DispositionParam::Filename("f.txt".to_owned()),
-                ],
-            };
+    #[test_case("a;b", r#""a;b""#; "semicolon")]
+    #[test_case("", r#""""#; "empty")]
+    #[test_case("\"q\"", r#""\"q\"""#; "quotes")]
+    #[test_case(" x", r#"" x""#; "leading space")]
+    #[test_case("x ", r#""x ""#; "trailing space")]
+    #[test_case("a b", r#""a b""#; "internal space")]
+    #[test_case(r"a\b", r#""a\\b""#; "backslash")]
+    #[test_case("field", "field"; "token")]
+    fn test_form_data_name_round_trip(name: &str, encoded: &str) {
+        let cd = ContentDisposition {
+            disposition: DispositionType::FormData,
+            parameters: vec![
+                DispositionParam::Name(name.to_owned()),
+                DispositionParam::Filename("f.txt".to_owned()),
+            ],
+        };
 
-            let value = cd.clone().try_into_value().unwrap();
-            let expected = format!(r#"form-data; name={encoded}; filename="f.txt""#);
+        let value = cd.clone().try_into_value().unwrap();
+        let expected = format!(r#"form-data; name={encoded}; filename="f.txt""#);
 
-            assert_eq!(value, expected);
-            assert_eq!(ContentDisposition::from_raw(&value).unwrap(), cd);
-        }
+        assert_eq!(value, expected);
+        assert_eq!(ContentDisposition::from_raw(&value).unwrap(), cd);
     }
 
     #[test]
