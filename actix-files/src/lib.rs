@@ -1208,6 +1208,11 @@ mod tests {
         let resp = test::call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
 
+        let req = TestRequest::with_uri("//tests").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/");
+
         // should redirect if files listing is enabled
         let srv = test::init_service(
             App::new().service(
@@ -1225,6 +1230,42 @@ mod tests {
         let req = TestRequest::with_uri("/not_existing").to_request();
         let resp = test::call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_slash_directory_stays_same_origin() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("tests/nested")).unwrap();
+
+        #[cfg(unix)]
+        #[expect(
+            clippy::join_absolute_paths,
+            reason = "the leading backslash is part of the directory name on Unix"
+        )]
+        std::fs::create_dir(root.path().join(r"\tests")).unwrap();
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .show_files_listing()
+                    .redirect_to_slash_directory(),
+            ),
+        )
+        .await;
+
+        for (uri, expected) in [
+            ("//tests", "/tests/"),
+            ("//tests//nested", "/tests//nested/"),
+            ("///tests?x=1", "/tests/?x=1"),
+            #[cfg(unix)]
+            (r"/\tests", "/%5Ctests/"),
+        ] {
+            let req = TestRequest::with_uri(uri).to_request();
+            let resp = test::call_service(&srv, req).await;
+
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(resp.headers().get(header::LOCATION).unwrap(), expected);
+        }
     }
 
     #[tokio::test(flavor = "local")]

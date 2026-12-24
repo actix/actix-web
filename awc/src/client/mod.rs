@@ -112,19 +112,23 @@ impl Client {
         req
     }
 
-    /// Create `ClientRequest` from `RequestHead`
+    /// Creates a request for the given URL using the method and headers from `head`.
     ///
-    /// It is useful for proxy requests. This implementation
-    /// copies all headers and the method.
+    /// This is useful for proxy requests. The client copies all values for each header in order,
+    /// unless it has a default header with the same name. In that case, it keeps the default values.
     pub fn request_from<U>(&self, url: U, head: &RequestHead) -> ClientRequest
     where
         Uri: TryFrom<U>,
         <Uri as TryFrom<U>>::Error: Into<HttpError>,
     {
         let mut req = self.request(head.method.clone(), url);
-        for header in head.headers.iter() {
-            req = req.insert_header_if_none(header);
+
+        for (name, value) in &head.headers {
+            if !self.0.default_headers.contains_key(name) {
+                req = req.append_header((name, value));
+            }
         }
+
         req
     }
 
@@ -228,7 +232,43 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use actix_http::header::{HeaderValue, X_FORWARDED_FOR};
+
     use super::*;
+
+    #[test]
+    fn request_from_preserves_repeated_headers() {
+        let mut head = RequestHead::default();
+        for value in ["a", "b"] {
+            head.headers
+                .append(X_FORWARDED_FOR, HeaderValue::from_static(value));
+        }
+
+        let req = Client::new().request_from("http://h/", &head);
+
+        assert_eq!(
+            req.headers().get_all(X_FORWARDED_FOR).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
+    fn request_from_keeps_client_defaults() {
+        let client = Client::builder()
+            .add_default_header((X_FORWARDED_FOR, "default"))
+            .finish();
+
+        let mut head = RequestHead::default();
+        head.headers
+            .append(X_FORWARDED_FOR, HeaderValue::from_static("a"));
+
+        let req = client.request_from("http://h/", &head);
+
+        assert_eq!(
+            req.headers().get_all(X_FORWARDED_FOR).collect::<Vec<_>>(),
+            ["default"]
+        );
+    }
 
     #[test]
     fn client_query_builds_query_request() {

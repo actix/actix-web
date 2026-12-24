@@ -96,7 +96,7 @@ impl ClientCodec {
         self.inner.conn_type == ConnectionType::KeepAlive
     }
 
-    /// Check last request's message type
+    /// Returns the message type of the current response.
     pub fn message_type(&self) -> MessageType {
         if self.inner.flags.contains(Flags::STREAM) {
             MessageType::Stream
@@ -144,6 +144,8 @@ impl Decoder for ClientCodec {
                     conn_type
                 };
             }
+
+            self.inner.flags.remove(Flags::STREAM);
 
             if self.inner.flags.contains(Flags::CONNECT) && req.status.is_success() {
                 // RFC 9112 §6.3: the tunnel starts right after the headers. Its bytes are
@@ -338,6 +340,32 @@ mod tests {
         let mut buf = BytesMut::from(response);
         codec.decode(&mut buf).unwrap().expect("response head");
         (codec.into_payload_codec(), buf)
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn message_type_after_upgrade() {
+        for (response, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+                MessageType::Payload,
+            ),
+            ("HTTP/1.1 204 No Content\r\n\r\n", MessageType::None),
+        ] {
+            let mut codec = ClientCodec::default();
+            let mut buf = BytesMut::from(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+            );
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), MessageType::Stream);
+
+            let mut payload = codec.into_payload_codec();
+            assert!(payload.decode_eof(&mut buf).unwrap().is_none());
+
+            let mut codec = payload.into_message_codec();
+            buf.extend_from_slice(response.as_bytes());
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), expected);
+        }
     }
 
     #[tokio::test(flavor = "local")]

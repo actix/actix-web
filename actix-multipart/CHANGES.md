@@ -2,12 +2,16 @@
 
 ## Unreleased
 
-- Decode `Text<T>` fields using the charset in the field's `Content-Type` header. Use UTF-8 when the charset is absent.
-- Add `TextError::UnsupportedCharset` (415) and `TextError::Decode` (400) for unsupported charsets and invalid non-UTF-8 data.
-- Fix a stall when the multipart payload stream yields consecutive empty chunks.
-- Fix `Multipart` losing the body of a part with no headers and the headers of the next part.
-- Leave all limits unchanged when `form::Limits::try_consume_limits()` rejects a chunk.
-- Quote field names and filenames only when needed in multipart test payloads. Escape double quotes and backslashes.
+## 0.8.12
+
+- The `Multipart` stream now preserves the body of a headerless part and the next part's headers.
+- The `Multipart` stream no longer stalls on consecutive empty chunks.
+- The `form::Limits::try_consume_limits()` method no longer changes limits when it rejects a chunk.
+- The `Text<T>` field reader now uses the charset in the field's `Content-Type` header, defaulting to UTF-8.
+- Add `TextError::UnsupportedCharset` variant for unsupported charsets (`415 Unsupported Media Type`).
+- Add `TextError::Decode` variant for invalid data in a non-UTF-8 charset (`400 Bad Request`).
+- The `test` module's form data helpers now quote field names and filenames only when needed.
+- The `test` module's form data helpers now escape double quotes and backslashes in field names and filenames.
 
 ## 0.8.11
 

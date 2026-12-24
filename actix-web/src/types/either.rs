@@ -48,6 +48,12 @@ use crate::{
 /// }
 /// ```
 ///
+/// ## Automatic Decompression
+///
+/// The `Either` extractor does not support automatic decompression of request bodies. When `Either`
+/// decompresses a body during buffering, it keeps the original `Content-Encoding` header. This can
+/// cause both the primary and fallback extractors to try to decompress the body again.
+///
 /// # Responder
 /// It may be desirable to use a concrete type for a response with multiple branches. As long as
 /// both types implement `Responder`, so will the `Either` type, enabling it to be used as a

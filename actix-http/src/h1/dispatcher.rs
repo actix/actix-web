@@ -391,6 +391,13 @@ where
         matches!(self.messages.back(), Some(DispatcherMessage::Upgrade(_)))
     }
 
+    /// Returns true if the HTTP decoder can consume bytes from the read buffer.
+    ///
+    /// Stop decoding after an error or a queued upgrade. In the latter case, all remaining bytes
+    /// belong to the upgrade service, even if an earlier request is still being processed.
+    ///
+    /// If a request payload is active, respect its backpressure. A dropped payload can still be
+    /// decoded and discarded.
     fn can_decode(&self, cx: &mut Context<'_>) -> bool {
         if self.error.is_some() || self.upgrade_pending() {
             false

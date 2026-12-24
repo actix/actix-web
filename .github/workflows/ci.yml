@@ -58,7 +58,7 @@ jobs:
         uses: rui314/setup-mold@v1
 
       - name: Install Rust (${{ env.TOOLCHAIN }})
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: ${{ env.TOOLCHAIN }}
 
@@ -130,7 +130,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust (nightly)
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: nightly
 

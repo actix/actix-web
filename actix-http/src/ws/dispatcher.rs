@@ -85,7 +85,7 @@ mod inner {
     use crate::{body::BoxBody, Response};
 
     /// Limit active service calls and queued replies per connection.
-    const MAX_IN_FLIGHT: usize = 16;
+    pub(super) const MAX_IN_FLIGHT: usize = 16;
 
     /// Framed transport errors
     pub enum DispatcherError<E, U, I>
@@ -166,8 +166,32 @@ mod inner {
         /// Message item.
         Item(T),
 
+        /// The service task ended without a reply.
+        Cancelled,
+
         /// Signal from service to flush all messages and stop processing.
         Close,
+    }
+
+    struct ServiceCall<I, E> {
+        tx: mpsc::Sender<Result<Message<I>, E>>,
+        completed: bool,
+    }
+
+    impl<I, E> ServiceCall<I, E> {
+        fn complete(mut self, result: Result<I, E>) {
+            self.completed = true;
+            let _ = self.tx.send(result.map(Message::Item));
+        }
+    }
+
+    impl<I, E> Drop for ServiceCall<I, E> {
+        fn drop(&mut self) {
+            // Wake the dispatcher to release the slot if the service future panics or is dropped.
+            if !self.completed {
+                let _ = self.tx.send(Ok(Message::Cancelled));
+            }
+        }
     }
 
     pin_project! {
@@ -203,6 +227,7 @@ mod inner {
         Error(DispatcherError<S::Error, U, I>),
         FramedError(DispatcherError<S::Error, U, I>),
         FlushAndStop,
+        Draining,
         Stopping,
     }
 
@@ -302,7 +327,11 @@ mod inner {
             self.in_flight >= MAX_IN_FLIGHT || self.framed.is_write_buf_full()
         }
 
-        /// Read from framed object.
+        /// Reads frames and dispatches them to the service.
+        ///
+        /// Returns `true` if EOF or an error changed the dispatcher state. Restart the dispatch
+        /// loop immediately to handle the new state. On `false`, reads are pending or blocked. Call
+        /// `poll_write()` next, even if this call dispatched frames.
         fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
@@ -329,17 +358,20 @@ mod inner {
                             }
                             Poll::Pending => return false,
                             Poll::Ready(None) => {
-                                *this.state = State::Stopping;
+                                *this.state = State::Draining;
                                 return true;
                             }
                         };
 
-                        let tx = this.tx.clone();
-                        *this.in_flight += 1;
                         let fut = this.service.call(item);
+                        let call = ServiceCall {
+                            tx: this.tx.clone(),
+                            completed: false,
+                        };
+
+                        *this.in_flight += 1;
                         spawn_local(async move {
-                            let item = fut.await;
-                            let _ = tx.send(item.map(Message::Item));
+                            call.complete(fut.await);
                         });
                     }
                     Poll::Pending => return false,
@@ -351,7 +383,11 @@ mod inner {
             }
         }
 
-        /// Write to framed object.
+        /// Encodes service replies and flushes the transport.
+        ///
+        /// Returns `true` if the dispatcher changed state or writes unblocked reads. Restart the
+        /// dispatch loop immediately in either case. On `false`, return `Poll::Pending` and wait
+        /// for a wake-up, even if this call wrote replies.
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
@@ -376,6 +412,9 @@ mod inner {
 
                             *this.in_flight -= 1;
                         }
+                        Poll::Ready(Some(Ok(Message::Cancelled))) => {
+                            *this.in_flight -= 1;
+                        }
                         Poll::Ready(Some(Ok(Message::Close))) => {
                             *this.state = State::FlushAndStop;
                             return true;
@@ -386,6 +425,12 @@ mod inner {
                         }
                         Poll::Ready(None) | Poll::Pending => break,
                     }
+                }
+
+                // After EOF, flush the transport once all replies have been encoded.
+                if matches!(this.state, State::Draining) && *this.in_flight == 0 {
+                    *this.state = State::Stopping;
+                    return true;
                 }
 
                 if !this.framed.is_write_buf_empty() {
@@ -454,7 +499,14 @@ mod inner {
                         }
                     }
                     State::FramedError(_) => Poll::Ready(Err(this.state.take_framed_error())),
-                    State::Stopping => Poll::Ready(Ok(())),
+                    State::Draining => {
+                        if self.as_mut().poll_write(cx) {
+                            continue;
+                        }
+
+                        Poll::Pending
+                    }
+                    State::Stopping => this.framed.flush(cx).map_err(DispatcherError::Encoder),
                 };
             }
         }
@@ -462,7 +514,7 @@ mod inner {
 }
 
 #[cfg(test)]
-mod backpressure_tests {
+mod tests {
     use std::{
         cell::Cell,
         future::{poll_fn, Future},
@@ -470,13 +522,71 @@ mod backpressure_tests {
         pin::pin,
         rc::Rc,
         task::{Context, Poll},
+        time::Duration,
     };
 
+    use actix_codec::Framed;
     use actix_service::fn_service;
     use bytes::Bytes;
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio_util::future::FutureExt as _;
 
-    use crate::ws::{Dispatcher, Message};
+    use super::inner::MAX_IN_FLIGHT;
+    use crate::ws::{Codec, Dispatcher, Frame, Message};
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn dispatcher_resumes_reading_after_service_panics() {
+        let (server, client) = duplex(1024);
+        let mut client = Framed::new(client, Codec::new().client_mode());
+        let service = fn_service(|frame| async move {
+            let Frame::Ping(payload) = frame else {
+                panic!("expected a ping");
+            };
+
+            assert!(!payload.is_empty(), "intentional service panic");
+            Ok::<_, io::Error>(Message::Pong(payload))
+        });
+
+        tokio::task::spawn_local(Dispatcher::new(server, service));
+
+        for _ in 0..MAX_IN_FLIGHT {
+            client.send(Message::Ping(Bytes::new())).await.unwrap();
+        }
+
+        client.send(Message::Ping("hello".into())).await.unwrap();
+
+        let reply = client
+            .next()
+            .timeout(Duration::from_secs(1))
+            .await
+            .expect("dispatcher stopped reading after service panics");
+
+        assert!(matches!(reply, Some(Ok(Frame::Pong(payload))) if payload == "hello"));
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn dispatcher_writes_replies_before_finishing_on_eof() {
+        let (mut peer, io) = duplex(64);
+
+        // Send three masked, empty pings and close only the peer's write side.
+        peer.write_all(&[0x89, 0x80, 0, 0, 0, 0].repeat(3))
+            .await
+            .unwrap();
+        peer.shutdown().await.unwrap();
+
+        let service = fn_service(|_| async { Ok::<_, io::Error>(Message::Pong(Bytes::new())) });
+
+        Dispatcher::new(io, service)
+            .timeout(Duration::from_secs(1))
+            .await
+            .expect("dispatcher did not finish after EOF")
+            .unwrap();
+
+        let mut replies = Vec::new();
+        peer.read_to_end(&mut replies).await.unwrap();
+        assert_eq!(replies, [0x8a, 0].repeat(3));
+    }
 
     /// Transport that always accepts reads and never accepts writes.
     struct SilentWrite {
