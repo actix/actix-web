@@ -5,6 +5,7 @@ words:
   - ALPN
   - bytestring
   - httparse
+  - mbrotli
   - MSRV
   - realip
   - rustls

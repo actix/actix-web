@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Request body decompression now returns an error for truncated `br` and `zstd` bodies.
+- The `Compress` middleware and request body decompression now keep up to four idle `br` and `zstd` codecs of each kind per worker thread for reuse.
+
 ## 4.25.0
 
 - The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.

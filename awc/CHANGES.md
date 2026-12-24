@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Response body decompression now returns an error for truncated `br` and `zstd` bodies.
+- Response body decompression now keeps up to four idle `br` and `zstd` decoders of each kind per thread for reuse.
+
 ## 3.12.0
 
 - The HTTP/1.1 client now reads response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.

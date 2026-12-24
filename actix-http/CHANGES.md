@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `encoding::Decoder` stream now returns the `PayloadError::Incomplete` variant for truncated `br` and `zstd` bodies.
+- The `encoding::Decoder` stream now yields large decompressed `br` and `zstd` payloads in chunks of up to 256 KiB.
+- The `encoding::Encoder` and `encoding::Decoder` structs now keep up to four idle `br` and `zstd` codecs of each kind per thread for reuse.
+
 ## 3.24.0
 
 - HTTP/1 connections now stay open for pipelined requests queued behind an empty response.
