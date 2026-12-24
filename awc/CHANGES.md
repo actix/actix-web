@@ -13,6 +13,7 @@
 - End the response stream after one `ClientResponse::timeout()` error and cancel the deadline when the body ends.
 - Report an incomplete HTTP/1 response if the connection closes during the status line or headers.
 - Skip interim HTTP/1 responses, including 103 Early Hints, while waiting for the final response.
+- Preserve repeated header values in `Client::request_from()` when the client has no default for that header.
 - Wait at most one second for 100 Continue before sending an HTTP/1.1 request body.
 - Read HTTP/1 responses during uploads and avoid reusing connections with unfinished requests.
 - Finish reading partial HTTP/1 response headers after an upload write fails.
