@@ -303,7 +303,11 @@ mod inner {
             self.in_flight >= MAX_IN_FLIGHT || self.framed.is_write_buf_full()
         }
 
-        /// Read from framed object.
+        /// Reads frames and dispatches them to the service.
+        ///
+        /// Returns `true` if EOF or an error changed the dispatcher state. Restart the dispatch
+        /// loop immediately to handle the new state. On `false`, reads are pending or blocked. Call
+        /// `poll_write()` next, even if this call dispatched frames.
         fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
@@ -352,7 +356,11 @@ mod inner {
             }
         }
 
-        /// Write to framed object.
+        /// Encodes service replies and flushes the transport.
+        ///
+        /// Returns `true` if the dispatcher changed state or writes unblocked reads. Restart the
+        /// dispatch loop immediately in either case. On `false`, return `Poll::Pending` and wait
+        /// for a wake-up, even if this call wrote replies.
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> bool
         where
             S: Service<<U as Decoder>::Item, Response = I>,
