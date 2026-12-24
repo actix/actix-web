@@ -25,14 +25,18 @@ fn request_cookie_encoding() {
 }
 
 #[test]
-fn response_cookies_preserve_percent_escapes() {
+fn response_cookie_encoding() {
     let mut res = HttpResponse::Ok().finish();
     res.add_cookie_0_18(&Cookie::new("k%41", "a%41b")).unwrap();
 
     let cookie = res.cookies_0_18().next().unwrap();
-    assert_eq!(cookie.name_value(), ("k%41", "a%41b"));
+    assert_eq!(cookie.name_value(), ("kA", "aAb"));
 
-    assert_eq!(res.del_cookie("k%41"), 1);
+    let raw = res.cookies_raw_0_18().next().unwrap();
+    assert_eq!(raw.name_value(), ("k%41", "a%41b"));
+
+    assert_eq!(res.del_cookie("k%41"), 0);
+    assert_eq!(res.del_cookie_raw("k%41"), 1);
     assert_eq!(res.cookies_0_18().count(), 0);
 }
 
