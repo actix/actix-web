@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.12.0
+
 - The HTTP/1.1 client now reads response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.
 - The HTTP/1 client now skips interim responses, including `103 Early Hints`.
 - The HTTP/1 connection pool now releases the slot as soon as a close-delimited body ends.
