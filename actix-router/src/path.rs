@@ -61,14 +61,21 @@ impl<T: ResourcePath> Path<T> {
         self.path.path()
     }
 
-    /// Returns unprocessed part of the path.
+    /// Returns the unprocessed part of the path.
     ///
-    /// Returns empty string if no more is to be processed.
+    /// If the byte offset falls inside a UTF-8 character, the slice includes the whole character
+    /// without changing the offset. Returns an empty string if the path is exhausted.
     #[inline]
     pub fn unprocessed(&self) -> &str {
-        // clamp skip to path length
-        let skip = self.skip.min(self.as_str().len());
-        &self.path.path()[skip..]
+        self.unprocessed_with_offset().0
+    }
+
+    #[inline]
+    pub(crate) fn unprocessed_with_offset(&self) -> (&str, usize) {
+        let path = self.as_str();
+        let offset = clamp_to_char_boundary(path, self.skip);
+
+        (&path[offset..], offset)
     }
 
     /// Returns unprocessed part of the path.
@@ -76,13 +83,7 @@ impl<T: ResourcePath> Path<T> {
     #[deprecated(since = "0.6.0", note = "Use `.as_str()` or `.unprocessed()`.")]
     #[inline]
     pub fn path(&self) -> &str {
-        let skip = self.skip;
-        let path = self.path.path();
-        if skip <= path.len() {
-            &path[skip..]
-        } else {
-            ""
-        }
+        self.unprocessed()
     }
 
     /// Set new path.
@@ -380,6 +381,28 @@ mod tests {
         let mut path = Path::new("/new");
         path.skip_bytes(100);
         assert_eq!(path.path(), "");
+    }
+
+    #[test]
+    #[expect(deprecated)]
+    fn deprecated_path_handles_skip_inside_utf8_character() {
+        let mut path = Path::new("/é");
+        path.skip(2);
+
+        assert_eq!(path.path(), "é");
+    }
+
+    #[test]
+    fn skip_inside_utf8_character_preserves_byte_count() {
+        let mut path = Path::new("/é/tail");
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "é/tail");
+
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "é/tail");
+
+        path.skip_bytes(1);
+        assert_eq!(path.unprocessed(), "/tail");
     }
 
     #[test]
