@@ -141,7 +141,7 @@ actix-http-test = { version = "3", features = ["openssl"] }
 actix-rt = "2.2"
 actix-server = "2"
 actix-tls = { version = "3.4", features = ["openssl", "rustls-0_23-webpki-roots"] }
-actix-web = "4"
+actix-web = "4.25"
 awc = { version = "3", default-features = false, features = ["openssl"] }
 
 async-stream = "0.3"
