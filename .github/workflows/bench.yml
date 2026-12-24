@@ -131,7 +131,7 @@ jobs:
         run: tar --zstd -xf benchmarks.tar.zst
 
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@v5.8.1
+        uses: CodSpeedHQ/action@v5.8.3
         env:
           DIVAN_MIN_TIME: "1"
           DIVAN_MAX_TIME: "1"
