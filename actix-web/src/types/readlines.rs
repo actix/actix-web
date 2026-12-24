@@ -11,6 +11,7 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use futures_core::{ready, stream::Stream};
+use memchr::memmem;
 
 use crate::{
     dev::Payload,
@@ -84,19 +85,17 @@ where
             return memchr::memchr(b'\n', bytes).map(|i| i + 1);
         };
 
-        // If the last chunk ended mid-unit, check that unit before scanning aligned pairs.
+        // If the last chunk ended mid-unit, check that unit first.
         let offset = self.buf.len() % 2;
         if offset == 1 && self.buf.last() == Some(&newline[0]) && bytes.first() == Some(&newline[1])
         {
             return Some(1);
         }
 
-        let (units, _) = bytes.get(offset..)?.as_chunks::<2>();
-
-        units
-            .iter()
-            .position(|unit| unit == newline)
-            .map(|i| offset + (i + 1) * 2)
+        // A match that straddles two code units is not a newline.
+        memmem::find_iter(bytes, newline)
+            .find(|&i| i % 2 == offset)
+            .map(|i| i + 2)
     }
 
     /// Decodes one complete logical line using the request's configured encoding.
@@ -250,6 +249,25 @@ mod tests {
             assert_eq!(stream.next().await.unwrap().unwrap(), "a\n");
             assert_eq!(stream.next().await.unwrap().unwrap(), "b\n");
             assert!(stream.next().await.is_none());
+        }
+    }
+
+    #[test]
+    fn test_readlines_utf16_skips_unaligned_newline() {
+        // The first match starts at byte 1. The newline starts at byte 4.
+        for (charset, body, expected) in [
+            ("utf-16le", b"\x2a\n\0\x01\n\0b\0", "\u{0a2a}\u{0100}\n"),
+            ("utf-16be", b"\x01\0\n\x2a\0\n\0b", "\u{0100}\u{0a2a}\n"),
+        ] {
+            let mut req = TestRequest::default()
+                .insert_header(("content-type", format!("text/plain; charset={charset}")))
+                .set_payload(body.as_slice())
+                .to_request();
+            let mut stream = Readlines::new(&mut req);
+            let mut cx = Context::from_waker(noop_waker_ref());
+
+            assert_line!(stream, cx, expected);
+            assert_line!(stream, cx, "b");
         }
     }
 
