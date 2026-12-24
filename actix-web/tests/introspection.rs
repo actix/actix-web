@@ -1,6 +1,6 @@
 #![cfg(feature = "experimental-introspection")]
 
-use actix_web::{guard, test, web, App, HttpResponse};
+use actix_web::{guard, http::StatusCode, test, web, App, HttpResponse};
 
 async fn introspection_handler(
     tree: web::Data<actix_web::introspection::IntrospectionTree>,
@@ -64,6 +64,44 @@ async fn nested_external_report_matches_url_for() {
             "origin_scope": "/outer/inner",
         }])
     );
+}
+
+#[tokio::test(flavor = "local")]
+async fn duplicate_scopes_do_not_flag_shared_routes() {
+    let app = test::init_service(
+        App::new()
+            .service(web::scope("/api").route("/x", web::get().to(|| async { "first" })))
+            .service(
+                web::scope("/api")
+                    .route("/x", web::get().to(|| async { "second" }))
+                    .route("/y", web::get().to(HttpResponse::Ok)),
+            )
+            .route("/introspection", web::get().to(introspection_handler)),
+    )
+    .await;
+
+    let req = test::TestRequest::get().uri("/api/x").to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(test::read_body(resp).await, "first");
+
+    let req = test::TestRequest::get().uri("/api/y").to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let req = test::TestRequest::get().uri("/introspection").to_request();
+    let items: Vec<serde_json::Value> = test::call_and_read_body_json(&app, req).await;
+
+    let flagged = items
+        .iter()
+        .filter(|item| item["potentially_unreachable"] == true)
+        .map(|item| item["full_path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(flagged, ["/api/y"]);
+    assert!(find_item(&items, "/api/x")
+        .get("reachability_notes")
+        .is_none());
 }
 
 #[tokio::test(flavor = "local")]
