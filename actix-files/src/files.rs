@@ -304,12 +304,28 @@ impl Files {
     }
 
     /// Set custom directory renderer.
+    ///
+    /// Use [`Directory::entries()`] to iterate visible directory entries without reimplementing
+    /// hidden-file filtering and percent-encoding.
     pub fn files_listing_renderer<F>(mut self, f: F) -> Self
     where
         for<'r, 's> F:
             Fn(&'r Directory, &'s HttpRequest) -> Result<ServiceResponse, io::Error> + 'static,
     {
         self.renderer = Rc::new(move |dir, req, _| f(dir, req));
+        self
+    }
+
+    /// Set custom directory renderer with path-filter access.
+    ///
+    /// Pass `path_filter` to [`Directory::entries()`] so custom renderers respect
+    /// [`Files::path_filter()`] and the configured hidden-file policy.
+    pub fn files_listing_renderer_with_filter<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Directory, &HttpRequest, Option<&PathFilter>) -> Result<ServiceResponse, io::Error>
+            + 'static,
+    {
+        self.renderer = Rc::new(f);
         self
     }
 
@@ -678,5 +694,50 @@ mod tests {
             actual_path,
             expected_path
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn custom_files_listing_renderer_uses_entries() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("visible.txt"), "ok").unwrap();
+        std::fs::write(root.path().join(".secret"), "no").unwrap();
+        std::fs::write(root.path().join("skip.log"), "no").unwrap();
+        std::fs::create_dir(root.path().join(".well-known")).unwrap();
+        std::fs::write(root.path().join(".well-known/token"), "ok").unwrap();
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .show_files_listing()
+                    .path_filter(|path, _| path.extension().is_none_or(|ext| ext != "log"))
+                    .files_listing_renderer(|dir, req| {
+                        let mut names: Vec<_> = dir
+                            .entries(req)?
+                            .into_iter()
+                            .map(|entry| {
+                                assert!(entry.url.starts_with('/'));
+                                assert!(!entry.name.is_empty());
+                                entry.name
+                            })
+                            .collect();
+                        names.sort();
+                        Ok(ServiceResponse::new(
+                            req.clone(),
+                            HttpResponse::Ok().body(names.join(",")),
+                        ))
+                    }),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = test::read_body(res).await;
+        let names = std::str::from_utf8(&body).unwrap();
+        assert!(names.contains("visible.txt"));
+        assert!(names.contains(".well-known"));
+        assert!(!names.contains(".secret"));
+        assert!(!names.contains("skip.log"));
     }
 }

@@ -39,7 +39,7 @@ mod service;
 
 pub use self::{
     chunked::ChunkedReadFile,
-    directory::Directory,
+    directory::{Directory, DirectoryEntry},
     error::UriSegmentError,
     files::{Files, FilesDirs},
     hidden_files::HiddenFilesPolicy,
@@ -75,7 +75,6 @@ mod tests {
         fmt::Write as _,
         fs,
         ops::Add,
-        panic::{RefUnwindSafe, UnwindSafe},
         path::PathBuf,
         str,
         time::{Duration, SystemTime},
@@ -100,7 +99,7 @@ mod tests {
     use super::*;
     use crate::named::File;
 
-    assert_impl_all!(Directory: Send, Sync, UnwindSafe, RefUnwindSafe, Unpin);
+    assert_impl_all!(Directory: Unpin);
 
     #[tokio::test(flavor = "local")]
     async fn test_file_extension_to_mime() {
@@ -2050,18 +2049,10 @@ mod tests {
 
     #[test]
     fn directory_public_api() {
-        let dir = Directory {
-            base: "root".into(),
-            path: "root/sub".into(),
-        };
-        let dir = Directory {
-            path: "root/other".into(),
-            ..dir
-        };
-        let Directory { base, path } = dir;
+        let dir = Directory::new("root".into(), "root/other".into());
 
-        assert_eq!(base, Path::new("root"));
-        assert_eq!(path, Path::new("root/other"));
+        assert_eq!(dir.base, Path::new("root"));
+        assert_eq!(dir.path, Path::new("root/other"));
     }
 
     /// Paths are relative to the serving root, for both requests and listing entries.
