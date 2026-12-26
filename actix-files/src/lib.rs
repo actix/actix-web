@@ -75,7 +75,6 @@ mod tests {
         fmt::Write as _,
         fs,
         ops::Add,
-        panic::{RefUnwindSafe, UnwindSafe},
         path::PathBuf,
         str,
         time::{Duration, SystemTime},
