@@ -120,7 +120,7 @@ impl Directory {
             }
 
             if let Some(filter) = &self.path_filter {
-                let entry_path = self.path.join(&name);
+                let entry_path = entry.path();
                 let Ok(relative_path) = entry_path.strip_prefix(&self.base) else {
                     continue;
                 };
