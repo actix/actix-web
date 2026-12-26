@@ -203,7 +203,7 @@ impl FilesService {
     }
 
     fn show_index(&self, req: ServiceRequest, base: PathBuf, path: PathBuf) -> ServiceResponse {
-        let dir = Directory::new(base, path);
+        let dir = Directory::with_options(base, path, self.hidden_files, self.path_filter.clone());
 
         let (req, _) = req.into_parts();
 

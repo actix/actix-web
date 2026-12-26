@@ -1,18 +1,30 @@
-use std::{fmt::Write, fs::DirEntry, fs::Metadata, io, path::PathBuf};
+use std::{fmt::Write, fs::DirEntry, fs::Metadata, io, path::PathBuf, rc::Rc};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
-use crate::PathFilter;
+use crate::{HiddenFilesPolicy, PathFilter};
 
 /// A directory; responds with the generated directory listing.
-#[derive(Debug)]
 pub struct Directory {
     /// Base directory.
     pub base: PathBuf,
 
     /// Path of subdirectory to generate listing for.
     pub path: PathBuf,
+
+    hidden_files: HiddenFilesPolicy,
+    path_filter: Option<Rc<PathFilter>>,
+}
+
+impl std::fmt::Debug for Directory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Directory")
+            .field("base", &self.base)
+            .field("path", &self.path)
+            .field("hidden_files", &self.hidden_files)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A visible entry in a directory listing.
@@ -35,45 +47,82 @@ pub struct DirectoryEntry {
 impl Directory {
     /// Create a new directory
     pub fn new(base: PathBuf, path: PathBuf) -> Directory {
-        Directory { base, path }
+        Self::with_options(base, path, HiddenFilesPolicy::default(), None)
+    }
+
+    pub(crate) fn with_options(
+        base: PathBuf,
+        path: PathBuf,
+        hidden_files: HiddenFilesPolicy,
+        path_filter: Option<Rc<PathFilter>>,
+    ) -> Directory {
+        Directory {
+            base,
+            path,
+            hidden_files,
+            path_filter,
+        }
     }
 
     /// Is this entry visible from this directory?
     pub fn is_visible(&self, entry: &io::Result<DirEntry>) -> bool {
         if let Ok(ref entry) = *entry {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with('.') {
-                    return false;
-                }
-            }
             if let Ok(ref md) = entry.metadata() {
-                let ft = md.file_type();
-                return ft.is_dir() || ft.is_file() || ft.is_symlink();
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    return false;
+                };
+                return self.is_visible_name(name, md);
             }
         }
         false
     }
 
+    fn is_visible_name(&self, name: &str, metadata: &Metadata) -> bool {
+        let is_first = self
+            .path
+            .strip_prefix(&self.base)
+            .unwrap_or(std::path::Path::new(""))
+            .components()
+            .next()
+            .is_none();
+
+        let ft = metadata.file_type();
+        self.hidden_files.allows_segment(name, is_first)
+            && (ft.is_dir() || ft.is_file() || ft.is_symlink())
+    }
+
     /// Returns visible directory entries in read-dir order.
     ///
-    /// Entries use the same visibility rules as the default directory listing. Each URL is
-    /// percent-encoded and is not HTML-escaped. Hidden files and entries with unreadable metadata
-    /// are omitted.
+    /// Entries follow the configured hidden-file policy and path filter. Each URL is
+    /// percent-encoded and is not HTML-escaped. Entries with unreadable metadata are omitted.
     pub fn entries(&self, req: &HttpRequest) -> io::Result<Vec<DirectoryEntry>> {
         let base = req.path().trim_end_matches('/');
         let mut entries = Vec::new();
 
         for entry in self.path.read_dir()? {
-            if !self.is_visible(&entry) {
+            let Ok(entry) = entry else {
                 continue;
-            }
-
-            let entry = entry?;
+            };
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
 
             let name = entry.file_name().to_string_lossy().into_owned();
+            if !self.is_visible_name(&name, &metadata) {
+                continue;
+            }
+
+            if let Some(filter) = &self.path_filter {
+                let entry_path = self.path.join(&name);
+                let Ok(relative_path) = entry_path.strip_prefix(&self.base) else {
+                    continue;
+                };
+                if !filter(relative_path, req.head()) {
+                    continue;
+                }
+            }
+
             let encoded_name = utf8_percent_encode(&name, PATH_SEGMENT);
             let url = format!("{base}/{encoded_name}");
 
@@ -109,17 +158,6 @@ pub(crate) fn directory_listing(
     let mut body = String::new();
 
     for entry in dir.entries(req)? {
-        if let Some(filter) = path_filter {
-            let entry_path = dir.path.join(&entry.name);
-            let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
-                continue;
-            };
-
-            if !filter(relative_path, req.head()) {
-                continue;
-            }
-        }
-
         let suffix = if entry.is_dir { "/" } else { "" };
 
         let _ = write!(

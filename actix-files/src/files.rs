@@ -316,6 +316,19 @@ impl Files {
         self
     }
 
+    /// Set custom directory renderer with path-filter access.
+    ///
+    /// Pass `path_filter` to [`Directory::entries()`] so custom renderers respect
+    /// [`Files::path_filter()`] and the configured hidden-file policy.
+    pub fn files_listing_renderer_with_filter<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Directory, &HttpRequest, Option<&PathFilter>) -> Result<ServiceResponse, io::Error>
+            + 'static,
+    {
+        self.renderer = Rc::new(f);
+        self
+    }
+
     /// Specifies MIME override callback.
     pub fn mime_override<F>(mut self, f: F) -> Self
     where
@@ -685,10 +698,18 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn custom_files_listing_renderer_uses_entries() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("visible.txt"), "ok").unwrap();
+        std::fs::write(root.path().join(".secret"), "no").unwrap();
+        std::fs::write(root.path().join("skip.log"), "no").unwrap();
+        std::fs::create_dir(root.path().join(".well-known")).unwrap();
+        std::fs::write(root.path().join(".well-known/token"), "ok").unwrap();
+
         let srv = test::init_service(
             App::new().service(
-                Files::new("/", "./tests")
+                Files::new("/", root.path())
                     .show_files_listing()
+                    .path_filter(|path, _| path.extension().is_none_or(|ext| ext != "log"))
                     .files_listing_renderer(|dir, req| {
                         let mut names: Vec<_> = dir
                             .entries(req)?
@@ -711,11 +732,12 @@ mod tests {
 
         let req = TestRequest::with_uri("/").to_request();
         let res = test::call_service(&srv, req).await;
-
         assert_eq!(res.status(), StatusCode::OK);
         let body = test::read_body(res).await;
         let names = std::str::from_utf8(&body).unwrap();
-        assert!(names.contains("test.png"));
-        assert!(!names.split(',').any(|name| name.starts_with('.')));
+        assert!(names.contains("visible.txt"));
+        assert!(names.contains(".well-known"));
+        assert!(!names.contains(".secret"));
+        assert!(!names.contains("skip.log"));
     }
 }
