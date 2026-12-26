@@ -1,4 +1,4 @@
-use std::{fmt::Write, fs::DirEntry, io, path::PathBuf};
+use std::{fmt::Write, fs::DirEntry, fs::Metadata, io, path::PathBuf};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -13,6 +13,23 @@ pub struct Directory {
 
     /// Path of subdirectory to generate listing for.
     pub path: PathBuf,
+}
+
+/// A visible entry in a directory listing.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct DirectoryEntry {
+    /// File name.
+    pub name: String,
+
+    /// Percent-encoded URL for this entry, relative to the request base path.
+    pub url: String,
+
+    /// Whether this entry is a directory.
+    pub is_dir: bool,
+
+    /// File metadata.
+    pub metadata: Metadata,
 }
 
 impl Directory {
@@ -36,6 +53,40 @@ impl Directory {
         }
         false
     }
+
+    /// Returns visible directory entries in read-dir order.
+    ///
+    /// Entries use the same visibility rules as the default directory listing. Each URL is
+    /// percent-encoded and is not HTML-escaped. Hidden files and entries with unreadable metadata
+    /// are omitted.
+    pub fn entries(&self, req: &HttpRequest) -> io::Result<Vec<DirectoryEntry>> {
+        let base = req.path().trim_end_matches('/');
+        let mut entries = Vec::new();
+
+        for entry in self.path.read_dir()? {
+            if !self.is_visible(&entry) {
+                continue;
+            }
+
+            let entry = entry?;
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let encoded_name = utf8_percent_encode(&name, PATH_SEGMENT);
+            let url = format!("{base}/{encoded_name}");
+
+            entries.push(DirectoryEntry {
+                name,
+                url,
+                is_dir: metadata.is_dir(),
+                metadata,
+            });
+        }
+
+        Ok(entries)
+    }
 }
 
 pub(crate) type DirectoryRenderer =
@@ -57,39 +108,26 @@ pub(crate) fn directory_listing(
     let index_of = format!("Index of {}", v_html5escape::escape_fmt(&display_path));
     let mut body = String::new();
 
-    // The request path is already URL-encoded. Only the entry name needs percent-encoding.
-    let base = v_html5escape::escape_fmt(req.path().trim_end_matches('/'));
-
-    for entry in dir.path.read_dir()? {
-        if dir.is_visible(&entry) {
-            let entry = entry.unwrap();
-
-            if let Some(filter) = path_filter {
-                let entry_path = entry.path();
-                let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
-                    continue;
-                };
-
-                if !filter(relative_path, req.head()) {
-                    continue;
-                }
-            }
-
-            let Ok(metadata) = entry.metadata() else {
+    for entry in dir.entries(req)? {
+        if let Some(filter) = path_filter {
+            let entry_path = dir.path.join(&entry.name);
+            let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
                 continue;
             };
 
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let suffix = if metadata.is_dir() { "/" } else { "" };
-
-            let _ = write!(
-                body,
-                "<li><a href=\"{base}/{}\">{}{suffix}</a></li>",
-                utf8_percent_encode(&name, PATH_SEGMENT),
-                v_htmlescape::escape_fmt(&name),
-            );
+            if !filter(relative_path, req.head()) {
+                continue;
+            }
         }
+
+        let suffix = if entry.is_dir { "/" } else { "" };
+
+        let _ = write!(
+            body,
+            "<li><a href=\"{}\">{}{suffix}</a></li>",
+            v_html5escape::escape_fmt(&entry.url),
+            v_htmlescape::escape_fmt(&entry.name),
+        );
     }
 
     let html = format!(

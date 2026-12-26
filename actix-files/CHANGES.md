@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Directory::entries()` method and `DirectoryEntry` struct for custom directory listing renderers.
+
 ## 0.7.11
 
 - The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.

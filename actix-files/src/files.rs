@@ -304,6 +304,9 @@ impl Files {
     }
 
     /// Set custom directory renderer.
+    ///
+    /// Use [`Directory::entries()`] to iterate visible directory entries without reimplementing
+    /// hidden-file filtering and percent-encoding.
     pub fn files_listing_renderer<F>(mut self, f: F) -> Self
     where
         for<'r, 's> F:
@@ -678,5 +681,41 @@ mod tests {
             actual_path,
             expected_path
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn custom_files_listing_renderer_uses_entries() {
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", "./tests")
+                    .show_files_listing()
+                    .files_listing_renderer(|dir, req| {
+                        let mut names: Vec<_> = dir
+                            .entries(req)?
+                            .into_iter()
+                            .map(|entry| {
+                                assert!(entry.url.starts_with('/'));
+                                assert!(!entry.name.is_empty());
+                                entry.name
+                            })
+                            .collect();
+                        names.sort();
+                        Ok(ServiceResponse::new(
+                            req.clone(),
+                            HttpResponse::Ok().body(names.join(",")),
+                        ))
+                    }),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/").to_request();
+        let res = test::call_service(&srv, req).await;
+
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = test::read_body(res).await;
+        let names = std::str::from_utf8(&body).unwrap();
+        assert!(names.contains("test.png"));
+        assert!(!names.split(',').any(|name| name.starts_with('.')));
     }
 }
