@@ -1,4 +1,10 @@
-use std::{fmt::Write, fs::DirEntry, fs::Metadata, io, path::PathBuf, rc::Rc};
+use std::{
+    fmt::Write,
+    fs::{DirEntry, Metadata},
+    io,
+    path::PathBuf,
+    rc::Rc,
+};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -151,7 +157,7 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 pub(crate) fn directory_listing(
     dir: &Directory,
     req: &HttpRequest,
-    path_filter: Option<&PathFilter>,
+    _path_filter: Option<&PathFilter>,
 ) -> Result<ServiceResponse, io::Error> {
     let display_path = percent_decode_str(req.path()).decode_utf8_lossy();
     let index_of = format!("Index of {}", v_html5escape::escape_fmt(&display_path));
