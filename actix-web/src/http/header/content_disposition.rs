@@ -330,37 +330,60 @@ pub struct ContentDisposition {
 impl ContentDisposition {
     /// Constructs a Content-Disposition header suitable for downloads.
     ///
-    /// Includes a `filename` parameter and adds a UTF-8 encoded `filename*` parameter if the
-    /// filename contains non-ASCII characters.
+    /// The `filename` parameter preserves visible ASCII characters, spaces, and horizontal tabs.
+    /// It replaces all other characters with `_`. If any character is replaced, the `filename*`
+    /// parameter carries the original filename encoded in UTF-8.
     ///
     /// # Examples
     /// ```
     /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
     ///
-    /// let cd = ContentDisposition::attachment("files.zip");
+    /// let cd = ContentDisposition::attachment("café.pdf");
     ///
     /// let cd_val = cd.try_into_value().unwrap();
-    /// assert_eq!(cd_val, "attachment; filename=\"files.zip\"");
+    /// assert_eq!(cd_val, "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf");
     /// ```
     pub fn attachment(filename: impl Into<String>) -> Self {
-        let filename = filename.into();
-        let is_ascii = filename.is_ascii();
+        Self::with_filename(DispositionType::Attachment, filename.into())
+    }
 
-        let mut parameters = Vec::new();
+    /// Constructs an `inline` disposition with the given filename.
+    ///
+    /// The filename is handled as in [`attachment()`](Self::attachment).
+    ///
+    /// # Examples
+    /// ```
+    /// use actix_web::http::header::{ContentDisposition, TryIntoHeaderValue as _};
+    ///
+    /// let cd = ContentDisposition::inline("image.png");
+    ///
+    /// let cd_val = cd.try_into_value().unwrap();
+    /// assert_eq!(cd_val, "inline; filename=\"image.png\"");
+    /// ```
+    pub fn inline(filename: impl Into<String>) -> Self {
+        Self::with_filename(DispositionType::Inline, filename.into())
+    }
 
-        if is_ascii {
-            parameters.push(DispositionParam::Filename(filename));
+    fn with_filename(disposition: DispositionType, filename: String) -> Self {
+        let needs_replacement = |ch: char| !matches!(ch, '\t' | ' '..='~');
+
+        let parameters = if filename.contains(needs_replacement) {
+            let fallback = filename.replace(needs_replacement, "_");
+
+            vec![
+                DispositionParam::Filename(fallback),
+                DispositionParam::FilenameExt(ExtendedValue {
+                    charset: header::Charset::Ext(String::from("UTF-8")),
+                    language_tag: None,
+                    value: filename.into_bytes(),
+                }),
+            ]
         } else {
-            parameters.push(DispositionParam::Filename(filename.clone()));
-            parameters.push(DispositionParam::FilenameExt(ExtendedValue {
-                charset: header::Charset::Ext(String::from("UTF-8")),
-                language_tag: None,
-                value: filename.into_bytes(),
-            }));
-        }
+            vec![DispositionParam::Filename(filename)]
+        };
 
         Self {
-            disposition: DispositionType::Attachment,
+            disposition,
             parameters,
         }
     }
@@ -383,6 +406,11 @@ impl ContentDisposition {
         };
 
         while !left.is_empty() {
+            if let Some(rest) = left.strip_prefix(';') {
+                left = rest.trim_start();
+                continue;
+            }
+
             let (param_name, new_left) = split_once_and_trim(left, '=');
             if param_name.is_empty() || param_name == "*" || new_left.is_empty() {
                 return Err(crate::error::ParseError::Header);
@@ -574,7 +602,9 @@ impl fmt::Display for DispositionParam {
             Lazy::new(|| Regex::new("[\x00-\x08\x10-\x1F\x7F\"\\\\]").unwrap());
 
         match self {
-            DispositionParam::Name(ref value) => write!(f, "name={}", value),
+            DispositionParam::Name(ref value) => {
+                write!(f, "name={}", header::display_parameter_value(value))
+            }
 
             DispositionParam::Filename(ref value) => {
                 write!(f, "filename=\"{}\"", RE.replace_all(value, "\\$0").as_ref())
@@ -619,14 +649,68 @@ mod tests {
     }
 
     #[test]
+    fn test_inline_ascii() {
+        let header = ContentDisposition::inline("file name.zip")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"file name.zip\"");
+    }
+
+    #[test]
+    fn test_control_character_gets_a_fallback_and_an_extended_filename() {
+        let header = ContentDisposition::inline("a\x01b.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "inline; filename=\"a_b.txt\"; filename*=UTF-8''a%01b.txt"
+        );
+    }
+
+    #[test]
+    fn test_control_character_in_a_non_ascii_name() {
+        let header = ContentDisposition::inline("café\x01.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "inline; filename=\"caf__.txt\"; filename*=UTF-8''caf%C3%A9%01.txt"
+        );
+    }
+
+    #[test]
+    fn test_line_breaks_get_the_same_treatment() {
+        let header = ContentDisposition::attachment("a\n\x0B\x0C\rb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(
+            header,
+            "attachment; filename=\"a____b.txt\"; filename*=UTF-8''a%0A%0B%0C%0Db.txt"
+        );
+    }
+
+    #[test]
+    fn test_tab_stays_in_the_fallback() {
+        let header = ContentDisposition::inline("a\tb.txt")
+            .try_into_value()
+            .unwrap();
+
+        assert_eq!(header, "inline; filename=\"a\tb.txt\"");
+    }
+
+    #[test]
     fn test_attachment_non_ascii() {
         let header = ContentDisposition::attachment("café.pdf")
             .try_into_value()
             .unwrap();
 
         assert_eq!(
-            header.as_bytes(),
-            "attachment; filename=\"café.pdf\"; filename*=UTF-8''caf%C3%A9.pdf".as_bytes()
+            header,
+            "attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf"
         );
     }
 
@@ -884,6 +968,20 @@ mod tests {
     }
 
     #[test]
+    fn test_from_raw_empty_parameters() {
+        for (raw, filename) in [
+            ("attachment;; filename=\"x.pdf\"", "x.pdf"),
+            ("attachment; ; filename=\"x.pdf\"", "x.pdf"),
+            ("form-data; name=a;; filename=b", "b"),
+            ("attachment; ;;\tfilename=\"a;;b\";;", "a;;b"),
+        ] {
+            let parsed = ContentDisposition::from_raw(&HeaderValue::from_static(raw)).unwrap();
+
+            assert_eq!(parsed.get_filename(), Some(filename), "{raw}");
+        }
+    }
+
+    #[test]
     fn test_from_raw_unnecessary_percent_decode() {
         // In fact, RFC 7578 (multipart/form-data) Section 2 and 4.2 suggests that filename with
         // non-ASCII characters MAY be percent-encoded.
@@ -966,6 +1064,34 @@ mod tests {
             "attachment; filename=\"colourful.csv\"".to_owned(),
             display_rendered
         );
+    }
+
+    #[test]
+    fn test_form_data_name_round_trip() {
+        for (name, encoded) in [
+            ("a;b", r#""a;b""#),
+            ("", r#""""#),
+            ("\"q\"", r#""\"q\"""#),
+            (" x", r#"" x""#),
+            ("x ", r#""x ""#),
+            ("a b", r#""a b""#),
+            (r"a\b", r#""a\\b""#),
+            ("field", "field"),
+        ] {
+            let cd = ContentDisposition {
+                disposition: DispositionType::FormData,
+                parameters: vec![
+                    DispositionParam::Name(name.to_owned()),
+                    DispositionParam::Filename("f.txt".to_owned()),
+                ],
+            };
+
+            let value = cd.clone().try_into_value().unwrap();
+            let expected = format!(r#"form-data; name={encoded}; filename="f.txt""#);
+
+            assert_eq!(value, expected);
+            assert_eq!(ContentDisposition::from_raw(&value).unwrap(), cd);
+        }
     }
 
     #[test]

@@ -87,14 +87,29 @@ where
                     RequestHeadType::Owned(ref head) => {
                         (head.uri.clone(), head.method.clone(), head.headers.clone())
                     }
-                    RequestHeadType::Rc(ref head, ..) => {
-                        (head.uri.clone(), head.method.clone(), head.headers.clone())
+                    RequestHeadType::Rc(ref head, ref extra_headers) => {
+                        let mut headers = head.headers.clone();
+
+                        // extra headers replace head headers of the same name, as they do when
+                        // the request is sent
+                        if let Some(extra_headers) = extra_headers {
+                            for name in extra_headers.keys() {
+                                headers.remove(name);
+                            }
+
+                            for (name, value) in extra_headers.iter() {
+                                headers.append(name.clone(), value.clone());
+                            }
+                        }
+
+                        (head.uri.clone(), head.method.clone(), headers)
                     }
                 };
 
                 let body_opt = match body {
+                    AnyBody::None => Some(Bytes::new()),
                     AnyBody::Bytes { ref body } => Some(body.clone()),
-                    _ => None,
+                    AnyBody::Body { .. } => None,
                 };
 
                 let fut = connector.call(ConnectRequest::Client(head, body, addr));
@@ -129,7 +144,10 @@ pin_project! {
             uri: Option<Uri>,
             method: Option<Method>,
             headers: Option<header::HeaderMap>,
+            // None means the body cannot be replayed. An empty body can be replayed.
             body: Option<Bytes>,
+            // Socket address supplied by the caller for this origin. DNS resolution in the
+            // connector never populates this field.
             addr: Option<SocketAddr>,
             connector: Option<Rc<S>>,
         }
@@ -176,44 +194,62 @@ where
                             _ => false,
                         };
 
+                        let mut body = body.take();
+                        let body_new = if reuse_body {
+                            let Some(bytes) = &body else {
+                                return Poll::Ready(Ok(ConnectResponse::Client(res)));
+                            };
+
+                            AnyBody::Bytes {
+                                body: bytes.clone(),
+                            }
+                        } else {
+                            // A later redirect can repeat this request without a body.
+                            body = Some(Bytes::new());
+                            AnyBody::None
+                        };
+
                         let prev_uri = uri.take().unwrap();
 
                         // rebuild uri from the location header value.
                         let next_uri = build_next_uri(&res, &prev_uri)?;
+
+                        // The caller may have validated this address. Do not reuse it for a
+                        // different origin or bypass that validation by resolving a new host.
+                        if addr.is_some() && is_cross_origin(&prev_uri, &next_uri) {
+                            return Poll::Ready(Ok(ConnectResponse::Client(res)));
+                        }
 
                         // take ownership of states that could be reused
                         let addr = addr.take();
                         let connector = connector.take();
 
                         // reset method
+                        let prev_method = method.take().unwrap();
                         let method = if reuse_body {
-                            method.take().unwrap()
+                            prev_method.clone()
                         } else {
-                            let method = method.take().unwrap();
-                            match method {
-                                Method::GET | Method::HEAD => method,
+                            match prev_method {
+                                Method::GET | Method::HEAD => prev_method.clone(),
                                 _ => Method::GET,
                             }
                         };
 
-                        let mut body = body.take();
-                        let body_new = if reuse_body {
-                            // try to reuse saved body
-                            match body {
-                                Some(ref bytes) => AnyBody::Bytes {
-                                    body: bytes.clone(),
-                                },
-
-                                // body was a non-reusable type so send an empty body instead
-                                _ => AnyBody::empty(),
-                            }
-                        } else {
-                            body = None;
-                            // remove body since we're downgrading to a GET
-                            AnyBody::None
-                        };
-
                         let mut headers = headers.take().unwrap();
+
+                        // the body is not sent again, so drop the headers that describe it
+                        // (RFC 9110 §15.4)
+                        if method != prev_method {
+                            headers.remove(header::CONTENT_TYPE);
+                            headers.remove(header::CONTENT_ENCODING);
+                            headers.remove(header::CONTENT_LANGUAGE);
+                            headers.remove(header::CONTENT_LOCATION);
+                        }
+
+                        // no 100 Continue to wait for without a body (RFC 9110 §10.1.1)
+                        if !matches!(body_new, AnyBody::Bytes { ref body } if !body.is_empty()) {
+                            headers.remove(header::EXPECT);
+                        }
 
                         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
 
@@ -295,14 +331,20 @@ fn build_next_uri(res: &ClientResponse, prev_uri: &Uri) -> Result<Uri, SendReque
     Ok(uri)
 }
 
-fn remove_sensitive_headers(headers: &mut header::HeaderMap, prev_uri: &Uri, next_uri: &Uri) {
-    if next_uri.host() != prev_uri.host()
+fn is_cross_origin(prev_uri: &Uri, next_uri: &Uri) -> bool {
+    next_uri.host() != prev_uri.host()
         || next_uri.port() != prev_uri.port()
         || next_uri.scheme() != prev_uri.scheme()
-    {
+}
+
+fn remove_sensitive_headers(headers: &mut header::HeaderMap, prev_uri: &Uri, next_uri: &Uri) {
+    if is_cross_origin(prev_uri, next_uri) {
         headers.remove(header::COOKIE);
         headers.remove(header::AUTHORIZATION);
         headers.remove(header::PROXY_AUTHORIZATION);
+
+        // an explicit Host would still name the previous origin
+        headers.remove(header::HOST);
     }
 }
 
@@ -339,6 +381,39 @@ mod tests {
         let res = client.get(srv.url("/")).send().await.unwrap();
 
         assert_eq!(res.status().as_u16(), 400);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn redirect_with_explicit_address_stops_at_origin_change() {
+        let target = actix_test::start(|| {
+            App::new().default_service(web::to(|| async { HttpResponse::Ok().finish() }))
+        });
+        let location = target.url("/end");
+
+        let source = actix_test::start(move || {
+            App::new()
+                .service(web::redirect("/start", "/next"))
+                .service(
+                    web::redirect("/next", location.clone()).using_status_code(StatusCode::FOUND),
+                )
+        });
+
+        let client = ClientBuilder::new().finish();
+        let res = client
+            .get("http://source.invalid/start")
+            .address(source.addr())
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(res.status(), StatusCode::FOUND);
+        assert_eq!(
+            res.headers().get(header::LOCATION).unwrap(),
+            target.url("/end").as_str()
+        );
+
+        let res = client.get(target.url("/end")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "local")]
@@ -444,6 +519,66 @@ mod tests {
 
         let res = srv.post("/").send_body("Hello").await.unwrap();
         assert_eq!(res.status().as_u16(), 200);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn redirect_does_not_replay_streamed_put() {
+        for status in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let srv = actix_test::start(move || {
+                App::new()
+                    .route(
+                        "/upload",
+                        web::put().to(move |body: Bytes| async move {
+                            assert_eq!(body, "data");
+
+                            HttpResponse::build(status)
+                                .insert_header((header::LOCATION, "/store"))
+                                .finish()
+                        }),
+                    )
+                    .route(
+                        "/store",
+                        web::put().to(|body: Bytes| async move { HttpResponse::Ok().body(body) }),
+                    )
+            });
+
+            let mut res = srv.put("/upload").send_body("data").await.unwrap();
+            assert_eq!(res.body().await.unwrap(), "data");
+
+            let stream = futures_util::stream::once(async {
+                Ok::<_, std::io::Error>(Bytes::from_static(b"data"))
+            });
+            let res = srv.put("/upload").send_stream(stream).await.unwrap();
+
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/store");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn redirect_can_repeat_get_after_streamed_put() {
+        let srv = actix_test::start(|| {
+            App::new()
+                .service(web::redirect("/upload", "/next").using_status_code(StatusCode::SEE_OTHER))
+                .service(
+                    web::redirect("/next", "/end")
+                        .using_status_code(StatusCode::TEMPORARY_REDIRECT),
+                )
+                .route(
+                    "/end",
+                    web::get().to(|| async { HttpResponse::Ok().finish() }),
+                )
+        });
+
+        let stream = futures_util::stream::once(async {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"data"))
+        });
+        let res = srv.put("/upload").send_stream(stream).await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "local")]
@@ -697,6 +832,7 @@ mod tests {
                 HeaderValue::from_str("value").unwrap(),
             );
             headers.insert(header::COOKIE, HeaderValue::from_str("value").unwrap());
+            headers.insert(header::HOST, HeaderValue::from_str("value").unwrap());
             headers
         }
 
@@ -705,7 +841,7 @@ mod tests {
         let next_uri = Uri::from_str("https://host/path2").unwrap();
         let mut headers = gen_headers();
         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
-        assert_eq!(headers.len(), 4);
+        assert_eq!(headers.len(), 5);
 
         // different schema
         let prev_uri = Uri::from_str("http://host/").unwrap();
@@ -734,5 +870,131 @@ mod tests {
         let mut headers = gen_headers();
         remove_sensitive_headers(&mut headers, &prev_uri, &next_uri);
         assert_eq!(headers.len(), 1);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_keeps_frozen_request_extra_headers() {
+        let srv = actix_test::start(|| {
+            async fn root() -> HttpResponse {
+                HttpResponse::TemporaryRedirect()
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn test(req: HttpRequest, body: Bytes) -> HttpResponse {
+                let header = |name| {
+                    req.headers()
+                        .get(name)
+                        .map(|val| val.to_str().unwrap().to_owned())
+                        .unwrap_or_default()
+                };
+
+                HttpResponse::Ok().body(format!(
+                    "{} {} {}",
+                    header(header::CONTENT_TYPE),
+                    header(header::HeaderName::from_static("x-extra")),
+                    String::from_utf8_lossy(&body),
+                ))
+            }
+
+            App::new()
+                .service(web::resource("/").route(web::to(root)))
+                .service(web::resource("/test").route(web::to(test)))
+        });
+
+        let req = srv.post("/").freeze().unwrap();
+
+        let mut res = req
+            .extra_header(("x-extra", "1"))
+            .send_json("Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "application/json 1 \"Hello\"");
+
+        // an extra header replaces a head header of the same name
+        let req = srv
+            .post("/")
+            .insert_header((header::CONTENT_TYPE, "text/plain"))
+            .freeze()
+            .unwrap();
+
+        let mut res = req
+            .extra_header((header::CONTENT_TYPE, "application/json"))
+            .send_body("{}")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "application/json  {}");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_get_drops_body_headers() {
+        let srv = actix_test::start(|| {
+            async fn root(req: HttpRequest) -> HttpResponse {
+                let status = match req.query_string() {
+                    "303" => StatusCode::SEE_OTHER,
+                    "307" => StatusCode::TEMPORARY_REDIRECT,
+                    _ => StatusCode::FOUND,
+                };
+
+                HttpResponse::build(status)
+                    .append_header(("location", "/test"))
+                    .finish()
+            }
+
+            async fn test(req: HttpRequest) -> HttpResponse {
+                let mut names = [
+                    header::CONTENT_TYPE,
+                    header::CONTENT_ENCODING,
+                    header::CONTENT_LANGUAGE,
+                    header::CONTENT_LOCATION,
+                    header::EXPECT,
+                ]
+                .into_iter()
+                .filter(|name| req.headers().contains_key(name))
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>();
+                names.insert(0, req.method().to_string());
+
+                HttpResponse::Ok().body(names.join(" "))
+            }
+
+            App::new()
+                .service(web::resource("/").route(web::to(root)))
+                .service(web::resource("/test").route(web::to(test)))
+        });
+
+        // 302 changes POST to GET
+        let mut res = srv
+            .post("/")
+            .insert_header((header::CONTENT_LANGUAGE, "en"))
+            .insert_header((header::CONTENT_ENCODING, "identity"))
+            .insert_header((header::CONTENT_LOCATION, "/doc"))
+            .send_json(&"Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // the extra headers of a frozen request too
+        let req = srv.post("/").freeze().unwrap();
+        let mut res = req.send_form(&[("a", "b")]).await.unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // 303 changes PUT to GET, and there is no body left to expect a 100 Continue for
+        let mut res = srv
+            .put("/?303")
+            .insert_header((header::EXPECT, "100-continue"))
+            .send_body("Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "GET");
+
+        // 307 repeats the body, so its headers stay
+        let mut res = srv
+            .put("/?307")
+            .insert_header((header::EXPECT, "100-continue"))
+            .send_json(&"Hello")
+            .await
+            .unwrap();
+        assert_eq!(res.body().await.unwrap(), "PUT content-type expect");
     }
 }

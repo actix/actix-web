@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 4.8.0
+
+- Add support for type and const parameters in route handlers defined with attribute macros.
+- The `#[route]` attribute macro now generates method guards in declaration order for reproducible builds.
+
 ## 4.7.0
 
 - Add `logger!` macro to validate `Logger` format strings at compile time.

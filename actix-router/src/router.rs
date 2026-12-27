@@ -87,6 +87,17 @@ impl<T, U> Router<T, U> {
 
         None
     }
+
+    /// Iterates over routes whose [`ResourceDef`] matches `path`, in registration order.
+    pub fn matching_routes<'a, 'p>(
+        &'a self,
+        path: &'p str,
+    ) -> impl Iterator<Item = (&'a ResourceDef, &'a T, &'a U)> + use<'a, 'p, T, U> {
+        self.routes
+            .iter()
+            .filter(move |(rdef, _, _)| rdef.is_match(path))
+            .map(|(rdef, val, ctx)| (rdef, val, ctx))
+    }
 }
 
 /// Builder for an ordered [routing](Router) list.
@@ -171,56 +182,43 @@ mod tests {
         let mut path = Path::new("/unknown");
         assert!(router.recognize_mut(&mut path).is_none());
 
-        let mut path = Path::new("/name");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 10);
-        assert_eq!(info, ResourceId(0));
+        macro_rules! assert_route {
+            ($input:literal => $handler:expr, $id:expr) => {{
+                let mut path = Path::new($input);
+                let (handler, id) = router.recognize_mut(&mut path).expect($input);
+
+                assert_eq!(*handler, $handler);
+                assert_eq!(id, $id);
+                path
+            }};
+        }
+
+        let path = assert_route!("/name" => 10, ResourceId(0));
         assert!(path.is_empty());
 
-        let mut path = Path::new("/name/value");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 11);
-        assert_eq!(info, ResourceId(1));
-        assert_eq!(path.get("val").unwrap(), "value");
+        let path = assert_route!("/name/value" => 11, ResourceId(1));
+        assert_eq!(path.get("val"), Some("value"));
         assert_eq!(&path["val"], "value");
 
-        let mut path = Path::new("/name/value2/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 12);
-        assert_eq!(info, ResourceId(2));
-        assert_eq!(path.get("val").unwrap(), "value2");
+        let path = assert_route!("/name/value2/index.html" => 12, ResourceId(2));
+        assert_eq!(path.get("val"), Some("value2"));
 
-        let mut path = Path::new("/file/file.gz");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 13);
-        assert_eq!(info, ResourceId(3));
-        assert_eq!(path.get("file").unwrap(), "file");
-        assert_eq!(path.get("ext").unwrap(), "gz");
+        let path = assert_route!("/file/file.gz" => 13, ResourceId(3));
+        assert_eq!(path.get("file"), Some("file"));
+        assert_eq!(path.get("ext"), Some("gz"));
 
-        let mut path = Path::new("/v2/ttt/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 14);
-        assert_eq!(info, ResourceId(4));
-        assert_eq!(path.get("val").unwrap(), "2");
-        assert_eq!(path.get("val2").unwrap(), "ttt");
+        let path = assert_route!("/v2/ttt/index.html" => 14, ResourceId(4));
+        assert_eq!(path.get("val"), Some("2"));
+        assert_eq!(path.get("val2"), Some("ttt"));
 
-        let mut path = Path::new("/v/blah-blah/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 15);
-        assert_eq!(info, ResourceId(5));
-        assert_eq!(path.get("tail").unwrap(), "blah-blah/index.html");
+        let path = assert_route!("/v/blah-blah/index.html" => 15, ResourceId(5));
+        assert_eq!(path.get("tail"), Some("blah-blah/index.html"));
 
-        let mut path = Path::new("/test2/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 16);
-        assert_eq!(info, ResourceId(6));
-        assert_eq!(path.get("test").unwrap(), "index");
+        let path = assert_route!("/test2/index.html" => 16, ResourceId(6));
+        assert_eq!(path.get("test"), Some("index"));
 
-        let mut path = Path::new("/bbb/index.html");
-        let (h, info) = router.recognize_mut(&mut path).unwrap();
-        assert_eq!(*h, 17);
-        assert_eq!(info, ResourceId(7));
-        assert_eq!(path.get("test").unwrap(), "bbb");
+        let path = assert_route!("/bbb/index.html" => 17, ResourceId(7));
+        assert_eq!(path.get("test"), Some("bbb"));
     }
 
     #[test]
@@ -247,16 +245,16 @@ mod tests {
         let mut router = router.finish();
 
         let mut path = Path::new("/name");
-        path.skip(5);
+        path.skip_bytes(5);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test/name");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test/name/value");
-        path.skip(5);
+        path.skip_bytes(5);
         let (h, id) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(id, ResourceId(1));
@@ -271,20 +269,20 @@ mod tests {
 
         // test skip beyond path length
         let mut path = Path::new("/name");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 10);
 
         let mut path = Path::new("/test2/name-test");
-        path.skip(6);
+        path.skip_bytes(6);
         assert!(router.recognize_mut(&mut path).is_none());
 
         let mut path = Path::new("/test2/name/ttt");
-        path.skip(6);
+        path.skip_bytes(6);
         let (h, _) = router.recognize_mut(&mut path).unwrap();
         assert_eq!(*h, 11);
         assert_eq!(&path["val"], "ttt");
@@ -393,5 +391,21 @@ mod tests {
         let mut path = Path::new("/prefix/child");
         let (value, _) = router.recognize(&mut path).unwrap();
         assert_eq!(*value, 9);
+    }
+
+    #[test]
+    fn matching_routes_yields_only_path_matches_in_order() {
+        let mut builder = Router::<&'static str, &'static str>::build();
+        *builder.path("/items", "get_items").2 = "GET";
+        *builder.path("/other", "post_other").2 = "POST";
+        *builder.prefix("/items", "prefix_items").2 = "DELETE";
+        let router = builder.finish();
+
+        let matches: Vec<_> = router
+            .matching_routes("/items")
+            .map(|(_, val, ctx)| (*val, *ctx))
+            .collect();
+        assert_eq!(matches, [("get_items", "GET"), ("prefix_items", "DELETE")]);
+        assert_eq!(router.matching_routes("/missing").count(), 0);
     }
 }

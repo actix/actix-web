@@ -207,8 +207,16 @@ impl FilesService {
 
         let (req, _) = req.into_parts();
 
-        (self.renderer)(&dir, &req).unwrap_or_else(|err| ServiceResponse::from_err(err, req))
+        (self.renderer)(&dir, &req, self.path_filter.as_deref())
+            .unwrap_or_else(|err| ServiceResponse::from_err(err, req))
     }
+}
+
+fn is_path_miss(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
 }
 
 impl Service<ServiceRequest> for FilesService {
@@ -231,10 +239,13 @@ impl Service<ServiceRequest> for FilesService {
 
         Box::pin(async move {
             if !is_method_valid {
+                let mut res = HttpResponse::MethodNotAllowed();
+                res.insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8));
+                if this.guards.is_none() {
+                    res.insert_header(header::Allow(vec![Method::GET, Method::HEAD]));
+                }
                 return Ok(req.into_response(
-                    HttpResponse::MethodNotAllowed()
-                        .insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8))
-                        .body("Request did not meet this resource's requirements."),
+                    res.body("Request did not meet this resource's requirements."),
                 ));
             }
 
@@ -278,10 +289,7 @@ impl Service<ServiceRequest> for FilesService {
                 }
 
                 if let Err(err) = resolved {
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) {
+                    if is_path_miss(&err) {
                         last_miss = Some(err);
                         continue;
                     }
@@ -294,7 +302,18 @@ impl Service<ServiceRequest> for FilesService {
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
                     {
-                        let redirect_to = format!("{}/", req.path());
+                        // Start with one slash so browsers keep the current host. Browsers
+                        // also treat a leading backslash as a slash in HTTP URLs.
+                        let path = req.path().trim_start_matches('/');
+                        let (prefix, path) = match path.strip_prefix('\\') {
+                            Some(rest) => ("/%5C", rest),
+                            None => ("/", path),
+                        };
+
+                        let redirect_to = match req.uri().query() {
+                            Some(query) => format!("{prefix}{path}/?{query}"),
+                            None => format!("{prefix}{path}/"),
+                        };
 
                         let response = if this.with_permanent_redirect {
                             HttpResponse::PermanentRedirect()
@@ -310,6 +329,21 @@ impl Service<ServiceRequest> for FilesService {
                     match &this.index {
                         Some(index) => {
                             let named_path = path.join(index);
+
+                            let index_allowed = this.path_filter.as_ref().is_none_or(|filter| {
+                                named_path
+                                    .strip_prefix(directory)
+                                    .is_ok_and(|relative| filter(relative, req.head()))
+                            });
+
+                            if !index_allowed {
+                                if this.show_index && first_index_listing.is_none() {
+                                    first_index_listing = Some((directory.to_path_buf(), path));
+                                }
+
+                                continue;
+                            }
+
                             if this.try_compressed {
                                 if let Some((named_file, encoding)) =
                                     find_compressed(&req, &named_path, &this, directory).await
@@ -322,12 +356,7 @@ impl Service<ServiceRequest> for FilesService {
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                                Err(err)
-                                    if matches!(
-                                        err.kind(),
-                                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                                    ) =>
-                                {
+                                Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =
                                             Some((directory.to_path_buf(), path.clone()));
@@ -352,12 +381,7 @@ impl Service<ServiceRequest> for FilesService {
                 } else {
                     match NamedFile::open(&path) {
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                        Err(err)
-                            if matches!(
-                                err.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) =>
-                        {
+                        Err(err) if is_path_miss(&err) => {
                             last_miss = Some(err);
                         }
                         Err(err) => return this.handle_err(err, req).await,
@@ -376,7 +400,9 @@ impl Service<ServiceRequest> for FilesService {
                 ));
             }
 
+            // Only NotFound maps to a 404 when there is no default handler.
             let err = last_miss
+                .filter(|err| err.kind() == io::ErrorKind::NotFound)
                 .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
             this.handle_err(err, req).await
         })

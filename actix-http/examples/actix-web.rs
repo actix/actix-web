@@ -1,3 +1,5 @@
+use std::net::TcpListener;
+
 use actix_http::HttpService;
 use actix_server::Server;
 use actix_service::map_config;
@@ -10,16 +12,16 @@ async fn index() -> impl Responder {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:8080")?;
+    let local_addr = listener.local_addr()?;
+
     Server::build()
-        .bind("hello-world", "127.0.0.1:8080", || {
-            // construct actix-web app
+        .listen("hello-world", listener, move || {
             let app = App::new().service(index);
 
             HttpService::build()
-                // pass the app to service builder
-                // map_config is used to map App's configuration to ServiceBuilder
-                // h1 will configure server to only use HTTP/1.1
-                .h1(map_config(app, |_| AppConfig::default()))
+                .local_addr(local_addr)
+                .h1(map_config(app, move |_| AppConfig::new(local_addr)))
                 .tcp()
         })?
         .run()

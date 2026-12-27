@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.7.11
+
+- The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
+- The `Files::path_filter()` method now filters index files served for directory requests.
+- The `Files::path_filter()` method now filters default directory listings.
+- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original.
+- The `ChunkedReadFile` stream no longer panics when polled after a read error.
+- Directory listing links now preserve percent-encoded paths.
+- Directory listing titles and headings now show decoded paths.
+
+## 0.7.10
+
+- Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
+
+## 0.7.9
+
+- Include `Allow: GET, HEAD` header on the `Files` service default 405 Method Not Allowed.
+- Include the original query string in the `Files` service trailing-slash redirects.
+- Respond with 404 when the `Files` service receives extremely long paths and paths that try to traverse through a file path like a directory.
+- Prevent overflow for impossibly old files when generating an `ETag`.
+
 ## 0.7.8
 
 - Always respond with 200 OK when serving zero-length files, ignoring `Range` headers.

@@ -52,14 +52,14 @@ jobs:
           echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
 
       - name: Install Rust (${{ matrix.version.name }})
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: ${{ matrix.version.version }}
 
-      - name: Install just, cargo-hack, cargo-nextest, cargo-ci-cache-clean
-        uses: taiki-e/install-action@v2.90.17
+      - name: Install just, cargo-hack, cargo-nextest
+        uses: taiki-e/install-action@v2.91.1
         with:
-          tool: just,cargo-hack,cargo-nextest,cargo-ci-cache-clean
+          tool: just,cargo-hack,cargo-nextest
 
       - name: check minimal
         run: just check-min
@@ -70,9 +70,6 @@ jobs:
       - name: tests
         timeout-minutes: 60
         run: just test
-
-      - name: CI cache clean
-        run: cargo-ci-cache-clean
 
   ci_feature_powerset_check:
     strategy:
@@ -92,12 +89,12 @@ jobs:
         uses: rui314/setup-mold@v1
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           cache-key: feature-powerset-${{ matrix.partition }}
 
       - name: Install just, cargo-hack
-        uses: taiki-e/install-action@v2.90.17
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: just,cargo-hack
 

@@ -3,11 +3,11 @@
 <!-- prettier-ignore-start -->
 
 [![crates.io](https://img.shields.io/crates/v/actix-multipart?label=latest)](https://crates.io/crates/actix-multipart)
-[![Documentation](https://docs.rs/actix-multipart/badge.svg?version=0.8.11)](https://docs.rs/actix-multipart/0.8.11)
+[![Documentation](https://docs.rs/actix-multipart/badge.svg?version=0.8.12)](https://docs.rs/actix-multipart/0.8.12)
 ![Version](https://img.shields.io/badge/rustc-1.89+-ab6000.svg)
 ![MIT or Apache 2.0 licensed](https://img.shields.io/crates/l/actix-multipart.svg)
 <br />
-[![dependency status](https://deps.rs/crate/actix-multipart/0.8.11/status.svg)](https://deps.rs/crate/actix-multipart/0.8.11)
+[![dependency status](https://deps.rs/crate/actix-multipart/0.8.12/status.svg)](https://deps.rs/crate/actix-multipart/0.8.12)
 [![Download](https://img.shields.io/crates/d/actix-multipart.svg)](https://crates.io/crates/actix-multipart)
 [![Chat on Discord](https://img.shields.io/discord/771444961383153695?label=chat&logo=discord)](https://discord.gg/NWpN5mmg3x)
 
@@ -23,12 +23,15 @@ Due to additional requirements for `multipart/form-data` requests, the higher le
 
 ## Examples
 
+Enable the `env-filter` feature of `tracing-subscriber` to configure logging with `RUST_LOG`.
+
 ```rust
 use actix_multipart::form::{
     json::Json as MpJson, tempfile::TempFile, MultipartForm, MultipartFormConfig,
 };
 use actix_web::{middleware::Logger, post, App, HttpServer, Responder};
 use serde::Deserialize;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[derive(Debug, Deserialize)]
 struct Metadata {
@@ -55,7 +58,15 @@ async fn post_video(MultipartForm(form): MultipartForm<UploadForm>) -> impl Resp
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
 
     HttpServer::new(move || {
         App::new()
@@ -87,7 +98,18 @@ curl -v --request POST \
 ## Sponsors
 
 <a href="https://www.blacksmith.sh/">
-  <img src="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/blacksmith.png" alt="CI powered by Blacksmith" width="280" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/blacksmith-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/blacksmith-logo-light.svg" />
+    <img alt="CI powered by Blacksmith" src="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/blacksmith-logo-light.svg" width="280" />
+  </picture>
+</a>
+<a href="https://codspeed.io/?utm_source=oss-sponsorship&utm_medium=actix">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/codspeed-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/codspeed-logo-light.svg" />
+    <img alt="CodSpeed logo" src="https://raw.githubusercontent.com/actix/actix-web/main/.github/sponsors/codspeed-logo-light.svg" width="280" />
+  </picture>
 </a>
 
 [`MultipartForm`]: struct@form::MultipartForm

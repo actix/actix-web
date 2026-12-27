@@ -1,4 +1,4 @@
-use std::{pin::pin, task::Poll};
+use std::{cmp, pin::pin, task::Poll};
 
 use actix_utils::future::poll_fn;
 use bytes::{Bytes, BytesMut};
@@ -30,7 +30,7 @@ use super::{BodySize, MessageBody};
 /// # });
 /// ```
 pub async fn to_bytes<B: MessageBody>(body: B) -> Result<Bytes, B::Error> {
-    to_bytes_limited(body, usize::MAX)
+    collect_body(body, None)
         .await
         .expect("Body should never yield more than usize::MAX bytes")
 }
@@ -71,16 +71,32 @@ pub async fn to_bytes_limited<B: MessageBody>(
     body: B,
     limit: usize,
 ) -> Result<Result<Bytes, B::Error>, BodyLimitExceeded> {
+    collect_body(body, Some(limit)).await
+}
+
+async fn collect_body<B: MessageBody>(
+    body: B,
+    limit: Option<usize>,
+) -> Result<Result<Bytes, B::Error>, BodyLimitExceeded> {
     /// Sensible default (32kB) for initial, bounded allocation when collecting body bytes.
     const INITIAL_ALLOC_BYTES: usize = 32 * 1024;
 
     let cap = match body.size() {
         BodySize::None | BodySize::Sized(0) => return Ok(Ok(Bytes::new())),
-        BodySize::Sized(size) if size as usize > limit => return Err(BodyLimitExceeded),
-        BodySize::Sized(size) => (size as usize).min(INITIAL_ALLOC_BYTES),
+        BodySize::Sized(size) => {
+            if limit.is_some_and(|limit| size > limit as u64) {
+                return Err(BodyLimitExceeded);
+            }
+
+            cmp::min(
+                usize::try_from(size).unwrap_or(usize::MAX),
+                INITIAL_ALLOC_BYTES,
+            )
+        }
         BodySize::Stream => INITIAL_ALLOC_BYTES,
     };
 
+    let limit = limit.unwrap_or(usize::MAX);
     let mut exceeded_limit = false;
     let mut buf = BytesMut::with_capacity(cap);
 
@@ -92,7 +108,7 @@ pub async fn to_bytes_limited<B: MessageBody>(
         match ready!(body.poll_next(cx)) {
             Some(Ok(bytes)) => {
                 // if limit is exceeded...
-                if buf.len() + bytes.len() > limit {
+                if bytes.len() > limit - buf.len() {
                     // ...set flag to true and break out of poll_fn
                     exceeded_limit = true;
                     return Poll::Ready(Ok(()));
@@ -164,6 +180,14 @@ mod tests {
             .is_err());
         assert!(to_bytes_limited(Bytes::from_static(b"12"), 2).await.is_ok());
         assert!(to_bytes_limited(Bytes::from_static(b"12"), 3).await.is_ok());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn oversized_size_hint_respects_explicit_limits() {
+        let body = || SizedStream::new(1_u64 << 32, stream::empty().map(Ok::<_, Error>));
+
+        assert!(to_bytes_limited(body(), 1024).await.is_err());
+        assert!(to_bytes(body()).await.unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "local")]

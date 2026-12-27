@@ -5,6 +5,22 @@
 - Optimize `Router::recognize_fn` and `Router::recognize_mut_fn` by evaluating guard predicates before dynamic path matching.
 - Decouple `ResourceDef::capture_match_info` from `capture_match_info_fn` to eliminate dummy closure overhead.
 - Auto-detect slash-bounded dynamic routes to bypass regex DFA execution via fast-path segment slicing.
+- Add `Router::matching_routes()` method.
+
+## 0.5.10
+
+- The router no longer decodes path parameters twice when a bare `%` precedes encoded hex digits.
+- The `Path::load()` method now preserves non-UTF-8 bytes when percent-decoding parameters into byte buffers.
+- The router now percent-decodes path parameters before matching enum variants.
+- Implement the `ExactSizeIterator` trait for the iterator returned by the `ResourceDef::pattern_iter()` method.
+- The iterator returned by the `ResourceDef::pattern_iter()` method now reports the remaining pattern count in its size hint.
+- The `Path::skip_bytes()` method now keeps the path exhausted when repeated calls exceed `usize::MAX`.
+
+## 0.5.9
+
+- Add `Path::skip_bytes(usize)` method.
+- Deprecate `Path::skip()` method.
+- Fix incorrect captures and prevent panics when routing paths longer than 64 KiB. [GHSA-5g43-j5fj-2jw8](https://github.com/actix/actix-web/security/advisories/GHSA-5g43-j5fj-2jw8)
 
 ## 0.5.8
 

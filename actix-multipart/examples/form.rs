@@ -3,6 +3,7 @@ use actix_multipart::form::{
 };
 use actix_web::{middleware::Logger, post, App, HttpServer, Responder};
 use serde::Deserialize;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[derive(Debug, Deserialize)]
 struct Metadata {
@@ -29,7 +30,15 @@ async fn post_video(MultipartForm(form): MultipartForm<UploadForm>) -> impl Resp
 
 #[tokio::main(flavor = "local")]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
 
     HttpServer::new(move || {
         App::new()

@@ -19,6 +19,7 @@ use actix_service::{
 use cookie::{Cookie, ParseError as CookieParseError};
 
 use crate::{
+    app_service::{FallbackRouters, ServiceRouter},
     config::{AppConfig, AppService},
     dev::ensure_leading_slash,
     guard::{Guard, GuardContext},
@@ -450,10 +451,32 @@ impl ServiceRequest {
         self.req.resource_path()
     }
 
+    #[inline]
+    pub(crate) fn push_fallback_router(&self, router: Rc<ServiceRouter>, path_offset: usize) {
+        self.req.push_fallback_router(router, path_offset);
+    }
+
+    #[inline]
+    pub(crate) fn take_fallback_routers(&self) -> FallbackRouters {
+        self.req.take_fallback_routers()
+    }
+
     /// Creates a context object for use with a routing [guard](crate::guard).
     #[inline]
     pub fn guard_ctx(&self) -> GuardContext<'_> {
-        GuardContext { req: self }
+        GuardContext {
+            req: self,
+            record_methods: true,
+        }
+    }
+
+    /// Creates a guard context that skips recording rejected HTTP methods into request extensions.
+    #[inline]
+    pub(crate) fn guard_ctx_no_record(&self) -> GuardContext<'_> {
+        GuardContext {
+            req: self,
+            record_methods: false,
+        }
     }
 }
 
@@ -492,24 +515,7 @@ impl HttpMessage for ServiceRequest {
 
 impl fmt::Debug for ServiceRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "\nServiceRequest {:?} {}:{}",
-            self.head().version,
-            self.head().method,
-            self.path()
-        )?;
-        if !self.query_string().is_empty() {
-            writeln!(f, "  query: ?{:?}", self.query_string())?;
-        }
-        if !self.match_info().is_empty() {
-            writeln!(f, "  params: {:?}", self.match_info())?;
-        }
-        writeln!(f, "  headers:")?;
-        for (key, val) in self.headers().iter() {
-            writeln!(f, "    {:?}: {:?}", key, val)?;
-        }
-        Ok(())
+        self.req.fmt_debug(f, "ServiceRequest")
     }
 }
 
@@ -561,6 +567,12 @@ impl<B> ServiceResponse<B> {
     #[inline]
     pub fn response_mut(&mut self) -> &mut HttpResponse<B> {
         &mut self.response
+    }
+
+    /// Retrieve the source `error` for this response, leaving a `None` in its place.
+    #[inline]
+    pub fn take_error(&mut self) -> Option<Error> {
+        self.response.take_error()
     }
 
     /// Returns response status code.
@@ -880,6 +892,35 @@ mod tests {
         let req = TestRequest::with_uri("/test").to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
+    }
+
+    #[test]
+    fn test_take_error() {
+        let res = HttpResponse::from_error(crate::error::ErrorBadRequest("error"));
+        let mut res = TestRequest::default().to_srv_response(res);
+        assert!(res.response().error().is_some());
+
+        let err = res.take_error();
+        assert!(err.is_some());
+        assert!(res.response().error().is_none());
+    }
+
+    #[test]
+    fn service_request_debug_redacts_sensitive_headers() {
+        let req = TestRequest::get()
+            .insert_header((http::header::AUTHORIZATION, "Bearer test-auth"))
+            .insert_header((http::header::PROXY_AUTHORIZATION, "Basic test-proxy"))
+            .insert_header((http::header::COOKIE, "session=test-cookie"))
+            .insert_header((http::header::ACCEPT, "text/plain"))
+            .to_srv_request();
+
+        let debug = format!("{req:?}");
+
+        assert!(!debug.contains("test-auth"));
+        assert!(!debug.contains("test-proxy"));
+        assert!(!debug.contains("test-cookie"));
+        assert_eq!(debug.matches("*redacted*").count(), 3);
+        assert!(debug.contains("text/plain"));
     }
 
     #[test]

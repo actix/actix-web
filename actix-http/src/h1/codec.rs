@@ -205,6 +205,26 @@ mod tests {
     };
 
     #[tokio::test(flavor = "local")]
+    async fn informational_responses_omit_framing_headers() {
+        for code in 100..200 {
+            let status = StatusCode::from_u16(code).unwrap();
+
+            for size in [BodySize::Stream, BodySize::Sized(0)] {
+                let response = Response::with_body(status, ());
+                let mut output = BytesMut::new();
+
+                Codec::default()
+                    .encode(Message::Item((response, size)), &mut output)
+                    .unwrap();
+
+                let head = std::str::from_utf8(&output).unwrap().to_ascii_lowercase();
+                assert!(!head.contains("\r\ncontent-length:"), "{head:?}");
+                assert!(!head.contains("\r\ntransfer-encoding:"), "{head:?}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn upgrade_advertisement_preserves_keep_alive() {
         for (version, camel_case, connection) in [
             ("HTTP/1.1", false, "connection: upgrade\r\n"),
@@ -276,6 +296,16 @@ mod tests {
         let req = item.message();
         assert_eq!(*req.method(), Method::POST);
         assert!(req.chunked().unwrap());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn request_rejects_oversized_header_name() {
+        let mut codec = Codec::default();
+        let mut buf = BytesMut::from("GET / HTTP/1.1\r\nHost: localhost\r\n");
+        buf.resize(buf.len() + 65_536, b'a');
+        buf.extend_from_slice(b": x\r\n\r\n");
+
+        assert!(matches!(codec.decode(&mut buf), Err(ParseError::Header)));
     }
 
     #[tokio::test(flavor = "local")]

@@ -164,255 +164,208 @@ where
                 .disable_signals()
                 .system_exit();
 
+            #[allow(
+                deprecated,
+                reason = "support actix-web versions before AppConfig::new()"
+            )]
+            let app_config =
+                move |_| AppConfig::__priv_test_new(tls, local_addr.to_string(), local_addr);
+
             let srv = match srv_cfg.stream {
                 StreamType::Tcp => match srv_cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .tcp()
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .tcp()
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .tcp()
                     }),
                 },
                 #[cfg(feature = "openssl")]
                 StreamType::Openssl(acceptor) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .openssl(acceptor.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .openssl(acceptor.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .openssl(acceptor.clone())
                     }),
                 },
                 #[cfg(feature = "rustls-0_20")]
                 StreamType::Rustls020(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .rustls(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .rustls(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .rustls(config.clone())
                     }),
                 },
                 #[cfg(feature = "rustls-0_21")]
                 StreamType::Rustls021(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .rustls_021(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .rustls_021(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .rustls_021(config.clone())
                     }),
                 },
                 #[cfg(feature = "rustls-0_22")]
                 StreamType::Rustls022(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .rustls_0_22(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .rustls_0_22(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .rustls_0_22(config.clone())
                     }),
                 },
                 #[cfg(feature = "rustls-0_23")]
                 StreamType::Rustls023(config) => match cfg.tp {
                     HttpVer::Http1 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h1(map_config(fac, move |_| app_cfg.clone()))
+                            .h1(map_config(fac, app_config))
                             .rustls_0_23(config.clone())
                     }),
                     HttpVer::Http2 => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .h2(map_config(fac, move |_| app_cfg.clone()))
+                            .h2(map_config(fac, app_config))
                             .rustls_0_23(config.clone())
                     }),
                     HttpVer::Both => builder.listen("test", tcp, move || {
-                        let app_cfg =
-                            AppConfig::__priv_test_new(false, local_addr.to_string(), local_addr);
-
                         let fac = factory()
                             .into_factory()
                             .map_err(|err| err.into().error_response());
 
                         HttpService::build()
                             .client_request_timeout(timeout)
-                            .finish(map_config(fac, move |_| app_cfg.clone()))
+                            .finish(map_config(fac, app_config))
                             .rustls_0_23(config.clone())
                     }),
                 },

@@ -43,11 +43,8 @@ use crate::{
 /// );
 /// ```
 ///
-/// If no matching route is found, an empty 405 response is returned which includes an
-/// [appropriate Allow header][RFC 9110 §15.5.6]. This default behavior can be overridden using
-/// [`default_service()`](Self::default_service).
-///
-/// [RFC 9110 §15.5.6]: https://www.rfc-editor.org/info/rfc9110/#section-15.5.6
+/// If no route matches, the resource returns `405 Method Not Allowed` by default. See
+/// [`default_service()`](Self::default_service) for details and how to override this behavior.
 pub struct Resource<T = ResourceEndpoint> {
     endpoint: T,
     rdef: Patterns,
@@ -75,6 +72,7 @@ impl Resource {
             default: boxed::factory(fn_service(|req: ServiceRequest| async {
                 use crate::HttpMessage as _;
 
+                crate::app_service::collect_fallback_methods(&req);
                 let allowed = req.extensions().get::<guard::RegisteredMethods>().cloned();
 
                 if let Some(methods) = allowed {
@@ -333,8 +331,8 @@ where
     /// Unlike [`Scope`]s, a `Resource` does _not_ inherit its parent's default service. You can
     /// use a [`Route`] as default service.
     ///
-    /// If a custom default service is not registered, an empty `405 Method Not Allowed` response
-    /// with an appropriate Allow header will be sent instead.
+    /// The built-in default service returns `405 Method Not Allowed`. It includes an
+    /// [`Allow` header](crate::guard#the-allow-header) only if a method guard rejected the request.
     ///
     /// # Examples
     /// ```
@@ -563,7 +561,7 @@ impl Service<ServiceRequest> for ResourceService {
     fn call(&self, mut req: ServiceRequest) -> Self::Future {
         for route in &self.routes {
             if route.check(&mut req) {
-                return route.call(req);
+                return route.call_matched(req);
             }
         }
 
@@ -767,6 +765,69 @@ mod tests {
             .to_request();
         let resp = call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn default_route_checks_method() {
+        struct Checked;
+
+        let srv = init_service(
+            App::new().service(
+                web::resource("/test")
+                    .route(
+                        web::post()
+                            .guard(guard::fn_guard(|ctx| {
+                                ctx.req_data_mut().insert(Checked).is_none()
+                            }))
+                            .to(HttpResponse::Created),
+                    )
+                    .default_service(web::get().to(HttpResponse::Ok)),
+            ),
+        )
+        .await;
+
+        // A matching route must check its guards only once.
+        let req = TestRequest::post().uri("/test").to_request();
+        assert_eq!(call_service(&srv, req).await.status(), StatusCode::CREATED);
+
+        let req = TestRequest::get().uri("/test").to_request();
+        assert_eq!(call_service(&srv, req).await.status(), StatusCode::OK);
+
+        let req = TestRequest::delete().uri("/test").to_request();
+        let res = call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(res.headers().get(header::ALLOW).unwrap(), "POST, GET");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn default_route_checks_header() {
+        let guarded = || {
+            web::route()
+                .guard(guard::Header("a", "b"))
+                .to(HttpResponse::Ok)
+        };
+
+        let srv = init_service(
+            App::new()
+                .service(web::resource("/test").default_service(guarded()))
+                .service(web::scope("/scope").default_service(guarded()))
+                .default_service(guarded()),
+        )
+        .await;
+
+        for path in ["/test", "/scope/missing", "/missing"] {
+            let req = TestRequest::get()
+                .uri(path)
+                .insert_header(("a", "b"))
+                .to_request();
+            assert_eq!(call_service(&srv, req).await.status(), StatusCode::OK);
+
+            let req = TestRequest::get().uri(path).to_request();
+            assert_eq!(
+                call_service(&srv, req).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 
     #[tokio::test(flavor = "local")]

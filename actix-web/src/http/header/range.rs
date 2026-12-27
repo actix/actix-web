@@ -8,6 +8,19 @@ use actix_http::{error::ParseError, header, HttpMessage};
 
 use super::{Header, HeaderName, HeaderValue, InvalidHeaderValue, TryIntoHeaderValue, Writer};
 
+/// Parses a byte position or a suffix length, which [RFC 9110 §14.1.1] defines as `1*DIGIT`.
+///
+/// `u64::from_str` additionally accepts a leading `+`, which the grammar does not allow.
+///
+/// [RFC 9110 §14.1.1]: https://www.rfc-editor.org/info/rfc9110/#section-14.1.1
+pub(super) fn parse_byte_pos(val: &str) -> Result<u64, ParseError> {
+    if val.is_empty() || !val.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ParseError::Header);
+    }
+
+    val.parse().map_err(|_| ParseError::Header)
+}
+
 /// `Range` header, defined
 /// in [RFC 7233 §3.1](https://www.rfc-editor.org/info/rfc7233/#section-3.1)
 ///
@@ -223,7 +236,7 @@ impl FromStr for Range {
         let (unit, val) = s.split_once('=').ok_or(ParseError::Header)?;
 
         match (unit, val) {
-            ("bytes", ranges) => {
+            (unit, ranges) if unit.eq_ignore_ascii_case("bytes") => {
                 let ranges = from_comma_delimited(ranges);
 
                 if ranges.is_empty() {
@@ -248,17 +261,11 @@ impl FromStr for ByteRangeSpec {
         let (start, end) = s.split_once('-').ok_or(ParseError::Header)?;
 
         match (start, end) {
-            ("", end) => end
-                .parse()
-                .or(Err(ParseError::Header))
-                .map(ByteRangeSpec::Last),
+            ("", end) => parse_byte_pos(end).map(ByteRangeSpec::Last),
 
-            (start, "") => start
-                .parse()
-                .or(Err(ParseError::Header))
-                .map(ByteRangeSpec::From),
+            (start, "") => parse_byte_pos(start).map(ByteRangeSpec::From),
 
-            (start, end) => match (start.parse(), end.parse()) {
+            (start, end) => match (parse_byte_pos(start), parse_byte_pos(end)) {
                 (Ok(start), Ok(end)) if start <= end => Ok(ByteRangeSpec::FromTo(start, end)),
                 _ => Err(ParseError::Header),
             },
@@ -342,6 +349,13 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_bytes_unit_case_insensitive() {
+        for raw in ["bytes=0-99", "Bytes=0-99", "BYTES=0-99"] {
+            assert_eq!(raw.parse::<Range>().unwrap(), Range::bytes(0, 99), "{raw}");
+        }
+    }
+
+    #[test]
     fn test_parse_unregistered_range_valid() {
         let r: Range = Header::parse(&req("custom=1-100,-100")).unwrap();
         let r2 = Range::Unregistered("custom".to_owned(), "1-100,-100".to_owned());
@@ -378,6 +392,24 @@ mod tests {
 
         let r: Result<Range, ParseError> = Header::parse(&req("=1-100"));
         assert_eq!(r.ok(), None);
+    }
+
+    #[test]
+    fn test_parse_rejects_signed_byte_positions() {
+        for raw in [
+            "bytes=+1-2",
+            "bytes=1-+2",
+            "bytes=+1-+2",
+            "bytes=+1-",
+            "bytes=-+2",
+        ] {
+            let r: Result<Range, ParseError> = Header::parse(&req(raw));
+            assert!(r.is_err(), "Range {raw:?} should be rejected, got {r:?}");
+        }
+
+        // as with any other invalid spec, a malformed element is dropped from a list
+        let r: Range = Header::parse(&req("bytes=1-2,+3-4")).unwrap();
+        assert_eq!(r, Range::Bytes(vec![ByteRangeSpec::FromTo(1, 2)]));
     }
 
     #[test]

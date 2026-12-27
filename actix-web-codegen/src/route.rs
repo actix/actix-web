@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use actix_router::ResourceDef;
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -60,7 +58,7 @@ macro_rules! standard_method_type {
         $($variant:ident, $upper:ident, $lower:ident,)+
     ) => {
         #[doc(hidden)]
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum MethodType {
             $(
                 $variant,
@@ -120,7 +118,7 @@ impl ToTokens for MethodType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum MethodTypeExt {
     Standard(MethodType),
     Custom(LitStr),
@@ -231,7 +229,8 @@ struct Args {
     guard_objs: Vec<syn::Expr>,
     app_data: Vec<syn::Expr>,
     wrappers: Vec<syn::Expr>,
-    methods: HashSet<MethodTypeExt>,
+    // Keep declaration order so repeated builds emit the same guard chain.
+    methods: Vec<MethodTypeExt>,
 }
 
 impl Args {
@@ -241,11 +240,11 @@ impl Args {
         let mut guard_objs = Vec::new();
         let mut app_data = Vec::new();
         let mut wrappers = Vec::new();
-        let mut methods = HashSet::new();
+        let mut methods = Vec::new();
 
         let is_route_macro = method.is_none();
         if let Some(method) = method {
-            methods.insert(MethodTypeExt::Standard(method));
+            methods.push(MethodTypeExt::Standard(method));
         }
 
         for nv in args.options {
@@ -314,12 +313,16 @@ impl Args {
                     ..
                 }) = nv.value.clone()
                 {
-                    if !methods.insert(MethodTypeExt::try_from(&lit)?) {
+                    let method = MethodTypeExt::try_from(&lit)?;
+
+                    if methods.contains(&method) {
                         return Err(syn::Error::new_spanned(
                             nv.value,
                             format!("HTTP method defined more than once: `{}`", lit.value()),
                         ));
                     }
+
+                    methods.push(method);
                 } else {
                     return Err(syn::Error::new_spanned(
                         nv.value,
@@ -358,7 +361,7 @@ pub struct Route {
     /// AST of the handler function being annotated.
     ast: syn::ItemFn,
 
-    /// The doc comment attributes to copy to generated struct, if any.
+    /// The doc comment attributes to copy to the generated service, if any.
     doc_attributes: Vec<syn::Attribute>,
 }
 
@@ -443,6 +446,62 @@ impl ToTokens for Route {
         #[cfg(feature = "compat-routing-macros-force-pub")]
         let vis = syn::Visibility::Public(<Token![pub]>::default());
 
+        // Let Rust infer handler lifetimes, including late-bound lifetimes.
+        let params = ast
+            .sig
+            .generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                syn::GenericParam::Type(ty) => Some(&ty.ident),
+                syn::GenericParam::Const(param) => Some(&param.ident),
+                syn::GenericParam::Lifetime(_) => None,
+            })
+            .collect::<Vec<_>>();
+
+        let mut generics = syn::Generics::default();
+        let (service, definition, handler) = if params.is_empty() {
+            // Keep the unit struct for existing handlers, including lifetime-only handlers.
+            let definition = quote! {
+                #(#doc_attributes)*
+                #[allow(non_camel_case_types)]
+                #vis struct #name;
+            };
+
+            (name.clone(), definition, quote!(#name))
+        } else {
+            generics = ast.sig.generics.clone();
+            for ty in generics.type_params_mut() {
+                ty.bounds.push(syn::parse_quote!('static));
+            }
+
+            let service = quote::format_ident!("__actix_web_service_{}", name);
+            let types = generics.type_params().map(|ty| &ty.ident);
+            let lifetimes = generics.lifetimes().map(|lt| &lt.lifetime);
+            let where_clause = &generics.where_clause;
+
+            // A unit variant can be used as `handler::<T>`. The uninhabited variant lets
+            // the enum carry the generic parameters without a constructor or a Default impl.
+            let definition = quote! {
+                #[doc(hidden)]
+                #[allow(non_camel_case_types)]
+                #vis enum #service #generics #where_clause {
+                    Service,
+                    __Marker(
+                        ::core::convert::Infallible,
+                        ::core::marker::PhantomData<fn() -> (#(&#lifetimes (),)* #(*const #types,)*)>,
+                    ),
+                }
+
+                #(#doc_attributes)*
+                #vis use #service::Service as #name;
+            };
+
+            (service, definition, quote!(#name::<#(#params),*>))
+        };
+
+        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
         let registrations: TokenStream2 = args
             .iter()
             .map(|args| {
@@ -485,18 +544,18 @@ impl ToTokens for Route {
                         #(.guard(#guard_objs))*
                         #(.app_data(#app_data))*
                         #(.wrap(#wrappers))*
-                        .to(#name);
+                        .to(#handler);
                     ::actix_web::dev::HttpServiceFactory::register(__resource, __config);
                 }
             })
             .collect();
 
         let stream = quote! {
-            #(#doc_attributes)*
-            #[allow(non_camel_case_types)]
-            #vis struct #name;
+            #definition
 
-            impl ::actix_web::dev::HttpServiceFactory for #name {
+            impl #impl_generics ::actix_web::dev::HttpServiceFactory for #service #ty_generics
+            #where_clause
+            {
                 fn register(self, __config: &mut actix_web::dev::AppService) {
                     #ast
                     #registrations
@@ -573,5 +632,46 @@ pub(crate) fn with_methods(input: TokenStream) -> TokenStream {
         Ok(route) => route.into_token_stream().into(),
         // on macro related error, make IDEs happy; see fn docs
         Err(err) => input_and_compile_error(input, err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::parse_quote;
+
+    use super::*;
+
+    #[test]
+    fn method_guards_follow_declaration_order() {
+        let expected = quote! {
+            ::actix_web::guard::Any(::actix_web::guard::Post()).or(::actix_web::guard::Get())
+        }
+        .to_string();
+
+        for _ in 0..32 {
+            let args = parse_quote!("/", method = "POST", method = "GET");
+            let handler = parse_quote!(
+                async fn index() -> String {
+                    String::new()
+                }
+            );
+            let route = Route::new(args, handler, None).unwrap();
+            let output = route.into_token_stream().to_string();
+
+            assert!(output.contains(&expected), "{output}");
+        }
+    }
+
+    #[test]
+    fn duplicate_methods_are_rejected() {
+        for method in ["GET", "CUSTOM"] {
+            let args = parse_quote!("/", method = #method, method = #method);
+            let err = Args::new(args, None).err().unwrap();
+
+            assert_eq!(
+                err.to_string(),
+                format!("HTTP method defined more than once: `{method}`")
+            );
+        }
     }
 }

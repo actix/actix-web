@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, str};
+use std::{num::ParseIntError, str};
 
 use super::common_header;
 use crate::http::header;
@@ -76,6 +76,23 @@ common_header! {
             }
         }
 
+        #[test]
+        fn directive_names_are_case_insensitive() {
+            for (raw, expected) in [
+                ("No-Store", CacheDirective::NoStore),
+                ("PRIVATE", CacheDirective::Private),
+                ("Max-Age=60", CacheDirective::MaxAge(60)),
+                ("S-MaxAge=\"60\"", CacheDirective::SMaxAge(60)),
+                // extension names and arguments keep their original case
+                (
+                    "Community=UCI",
+                    CacheDirective::Extension("Community".to_owned(), Some("UCI".to_owned())),
+                ),
+            ] {
+                assert_eq!(raw.parse::<CacheDirective>(), Ok(expected), "{raw}");
+            }
+        }
+
         common_header_test!(no_headers, [b""; 0], None);
         common_header_test!(empty_header, [b""; 1], None);
         common_header_test!(bad_syntax, [b"foo="], None);
@@ -106,6 +123,28 @@ common_header! {
                 CacheDirective::Extension("bar".to_owned(), Some("baz".to_owned())),
             ]))
         );
+
+        #[test]
+        fn delta_seconds_overflow() {
+            use CacheDirective::*;
+
+            for (raw, expected) in [
+                ("max-age=4294967296, private", vec![MaxAge(u32::MAX), Private]),
+                ("s-maxage=4294967296", vec![SMaxAge(u32::MAX)]),
+                ("max-stale=4294967296", vec![MaxStale(u32::MAX)]),
+                ("min-fresh=18446744073709551616", vec![MinFresh(u32::MAX)]),
+            ] {
+                let req = test::TestRequest::default()
+                    .insert_header((header::CACHE_CONTROL, raw))
+                    .finish();
+
+                assert_eq!(CacheControl::parse(&req).unwrap().0, expected, "{raw}");
+            }
+
+            for invalid in [r#"max-age="""#, "max-age=42949672960x"] {
+                assert!(invalid.parse::<CacheDirective>().is_err(), "{invalid}");
+            }
+        }
 
         #[test]
         fn parse_quote_form() {
@@ -172,95 +211,60 @@ impl_more::impl_display_enum! {
     ProxyRevalidate => "proxy-revalidate",
     SMaxAge(secs) => "s-maxage={secs}",
     Extension(name, None) => "{name}",
-    Extension(name, Some(arg)) => ("{name}={}", DirectiveArgument(arg)),
+    Extension(name, Some(arg)) => ("{name}={}", header::display_parameter_value(arg)),
 }
 
-/// Writes tokens unchanged and quotes other arguments directly into the formatter.
-struct DirectiveArgument<'a>(&'a str);
+fn parse_delta_seconds(value: &str) -> Result<u32, Option<ParseIntError>> {
+    match value.parse() {
+        Ok(seconds) => Ok(seconds),
 
-impl fmt::Display for DirectiveArgument<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let arg = self.0;
-
-        if header::is_token(arg.as_bytes()) {
-            return f.write_str(arg);
+        // Clamp overflow only if the entire value matches 1*DIGIT (RFC 9111 §1.2.2).
+        Err(_) if !value.is_empty() && value.as_bytes().iter().all(u8::is_ascii_digit) => {
+            Ok(u32::MAX)
         }
 
-        f.write_str("\"")?;
-
-        let mut start = 0;
-        for (idx, _) in arg.match_indices(['"', '\\']) {
-            f.write_str(&arg[start..idx])?;
-            f.write_str("\\")?;
-            // Include the escaped character at the start of the next slice.
-            start = idx;
-        }
-
-        f.write_str(&arg[start..])?;
-        f.write_str("\"")
+        Err(err) => Err(Some(err)),
     }
-}
-
-/// Parses the argument after `=`. Returns `Some` with a borrowed token or an owned, unescaped
-/// string for a quoted argument. The quoted argument `""` yields an empty string.
-///
-/// Returns `None` for invalid syntax, including an empty bare argument, an unescaped double
-/// quote inside a quoted string, or a trailing escape.
-fn parse_argument(arg: &str) -> Option<Cow<'_, str>> {
-    if header::is_token(arg.as_bytes()) {
-        return Some(Cow::Borrowed(arg));
-    }
-
-    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
-    let mut chars = inner.chars();
-    let mut value = String::with_capacity(inner.len());
-
-    while let Some(ch) = chars.next() {
-        let ch = match ch {
-            '"' => return None,
-            '\\' => chars.next()?,
-            ch => ch,
-        };
-
-        if ch.is_ascii_control() && ch != '\t' {
-            return None;
-        }
-
-        value.push(ch);
-    }
-
-    Some(Cow::Owned(value))
 }
 
 impl str::FromStr for CacheDirective {
     /// `Some` carries the integer parse error for a numeric directive. `None` indicates invalid
     /// directive or argument syntax.
-    type Err = Option<<u32 as str::FromStr>::Err>;
+    type Err = Option<ParseIntError>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         use self::CacheDirective::*;
 
+        // directive names are case-insensitive (RFC 9111 §5.2)
         match s {
             "" => Err(None),
 
-            "no-cache" => Ok(NoCache),
-            "no-store" => Ok(NoStore),
-            "no-transform" => Ok(NoTransform),
-            "only-if-cached" => Ok(OnlyIfCached),
-            "must-revalidate" => Ok(MustRevalidate),
-            "public" => Ok(Public),
-            "private" => Ok(Private),
-            "proxy-revalidate" => Ok(ProxyRevalidate),
+            s if s.eq_ignore_ascii_case("no-cache") => Ok(NoCache),
+            s if s.eq_ignore_ascii_case("no-store") => Ok(NoStore),
+            s if s.eq_ignore_ascii_case("no-transform") => Ok(NoTransform),
+            s if s.eq_ignore_ascii_case("only-if-cached") => Ok(OnlyIfCached),
+            s if s.eq_ignore_ascii_case("must-revalidate") => Ok(MustRevalidate),
+            s if s.eq_ignore_ascii_case("public") => Ok(Public),
+            s if s.eq_ignore_ascii_case("private") => Ok(Private),
+            s if s.eq_ignore_ascii_case("proxy-revalidate") => Ok(ProxyRevalidate),
 
             _ => match s.split_once('=') {
                 Some((name, arg)) if header::is_token(name.as_bytes()) => {
-                    let arg = parse_argument(arg).ok_or(None)?;
+                    let arg = header::parse_parameter_value(arg).ok_or(None)?;
 
                     match name {
-                        "max-age" => arg.parse().map(MaxAge).map_err(Some),
-                        "max-stale" => arg.parse().map(MaxStale).map_err(Some),
-                        "min-fresh" => arg.parse().map(MinFresh).map_err(Some),
-                        "s-maxage" => arg.parse().map(SMaxAge).map_err(Some),
+                        n if n.eq_ignore_ascii_case("max-age") => {
+                            parse_delta_seconds(&arg).map(MaxAge)
+                        }
+                        n if n.eq_ignore_ascii_case("max-stale") => {
+                            parse_delta_seconds(&arg).map(MaxStale)
+                        }
+                        n if n.eq_ignore_ascii_case("min-fresh") => {
+                            parse_delta_seconds(&arg).map(MinFresh)
+                        }
+                        n if n.eq_ignore_ascii_case("s-maxage") => {
+                            parse_delta_seconds(&arg).map(SMaxAge)
+                        }
                         _ => Ok(Extension(name.to_owned(), Some(arg.into_owned()))),
                     }
                 }

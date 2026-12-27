@@ -1,5 +1,6 @@
 use actix_files::Files;
 use actix_web::{get, guard, middleware, App, HttpServer, Responder};
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 const EXAMPLES_DIR: &str = concat![env!("CARGO_MANIFEST_DIR"), "/examples"];
 
@@ -10,9 +11,17 @@ async fn index() -> impl Responder {
 
 #[tokio::main(flavor = "local")]
 async fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
 
-    log::info!("starting HTTP server at http://localhost:8080");
+    tracing::info!("starting HTTP server at http://localhost:8080");
 
     HttpServer::new(|| {
         App::new()

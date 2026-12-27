@@ -20,7 +20,7 @@ struct Login {
 const JSON: &str = r#"{"username":"ferris","password":"hunter2"}"#;
 const FORM: &str = "username=ferris&password=hunter2";
 
-#[divan::bench]
+#[divan::bench(sample_size = 8)]
 fn actix_web_json_extractor_single_chunk(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
 
@@ -35,7 +35,7 @@ fn actix_web_json_extractor_single_chunk(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 8)]
 fn actix_web_form_extractor_single_chunk(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
 
@@ -50,7 +50,7 @@ fn actix_web_form_extractor_single_chunk(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 8)]
 fn actix_web_bytes_extractor_single_chunk(b: Bencher<'_, '_>) {
     let rt = actix_rt::System::new();
 
@@ -92,7 +92,7 @@ fn multi_chunk_request(req: TestRequest, body: &Bytes) -> (HttpRequest, dev::Pay
     (req, pl.into())
 }
 
-#[divan::bench(args = MULTI_CHUNK_SIZES)]
+#[divan::bench(sample_size = 8, args = MULTI_CHUNK_SIZES)]
 fn actix_web_json_extractor_multi_chunk(b: Bencher<'_, '_>, size: usize) {
     let rt = actix_rt::System::new();
     let body = json_body(size);
@@ -106,7 +106,7 @@ fn actix_web_json_extractor_multi_chunk(b: Bencher<'_, '_>, size: usize) {
     });
 }
 
-#[divan::bench(args = MULTI_CHUNK_SIZES)]
+#[divan::bench(sample_size = 8, args = MULTI_CHUNK_SIZES)]
 fn actix_web_form_extractor_multi_chunk(b: Bencher<'_, '_>, size: usize) {
     let rt = actix_rt::System::new();
     let body = form_body(size);
@@ -120,7 +120,7 @@ fn actix_web_form_extractor_multi_chunk(b: Bencher<'_, '_>, size: usize) {
     });
 }
 
-#[divan::bench(args = MULTI_CHUNK_SIZES)]
+#[divan::bench(sample_size = 8, args = MULTI_CHUNK_SIZES)]
 fn actix_web_bytes_extractor_multi_chunk(b: Bencher<'_, '_>, size: usize) {
     let rt = actix_rt::System::new();
     let body = json_body(size);

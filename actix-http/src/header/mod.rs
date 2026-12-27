@@ -38,6 +38,7 @@ pub mod map;
 mod shared;
 mod utils;
 
+pub(crate) use self::utils::list_elements;
 pub use self::{
     as_name::AsHeaderName,
     // re-export list is explicit so that any updates to `http` do not conflict with this set
@@ -54,7 +55,9 @@ pub use self::{
         Quality, QualityItem,
     },
     utils::{
-        fmt_comma_delimited, from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
+        display_comma_delimited, display_parameter_value, fmt_comma_delimited,
+        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
+        parse_parameter_value,
     },
 };
 
@@ -67,8 +70,9 @@ pub trait Header: TryIntoHeaderValue {
     fn parse<M: HttpMessage>(msg: &M) -> Result<Self, ParseError>;
 }
 
-/// This encode set is used for HTTP header values and is defined at
-/// <https://www.rfc-editor.org/info/rfc5987/#section-3.2>.
+/// All ASCII bytes except `attr-char` as defined in [RFC 8187 §3.2.1].
+///
+/// [RFC 8187 §3.2.1]: https://www.rfc-editor.org/info/rfc8187#section-3.2.1
 pub(crate) const HTTP_VALUE: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -82,9 +86,10 @@ pub(crate) const HTTP_VALUE: &AsciiSet = &CONTROLS
     .add(b':')
     .add(b';')
     .add(b'<')
-    .add(b'-')
+    .add(b'=')
     .add(b'>')
     .add(b'?')
+    .add(b'@')
     .add(b'[')
     .add(b'\\')
     .add(b']')

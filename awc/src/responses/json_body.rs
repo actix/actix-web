@@ -1,7 +1,6 @@
 use std::{
     future::Future,
     marker::PhantomData,
-    mem,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -12,7 +11,7 @@ use futures_core::{ready, Stream};
 use pin_project_lite::pin_project;
 use serde::de::DeserializeOwned;
 
-use super::{read_body::ReadBody, ResponseTimeout, DEFAULT_BODY_LIMIT};
+use super::read_body::ReadBody;
 use crate::{error::JsonPayloadError, ClientResponse};
 
 pin_project! {
@@ -26,7 +25,6 @@ pin_project! {
         #[pin]
         body: Option<ReadBody<S>>,
         length: Option<usize>,
-        timeout: ResponseTimeout,
         err: Option<JsonPayloadError>,
         _phantom: PhantomData<T>,
     }
@@ -50,7 +48,6 @@ where
             return JsonBody {
                 length: None,
                 body: None,
-                timeout: ResponseTimeout::default(),
                 err: Some(JsonPayloadError::ContentType),
                 _phantom: PhantomData,
             };
@@ -63,9 +60,8 @@ where
             .and_then(|len_str| len_str.parse::<usize>().ok());
 
         JsonBody {
-            body: Some(ReadBody::new(res.take_payload(), DEFAULT_BODY_LIMIT)),
+            body: Some(ReadBody::new(res)),
             length,
-            timeout: mem::take(&mut res.timeout),
             err: None,
             _phantom: PhantomData,
         }
@@ -74,7 +70,7 @@ where
     /// Change max size of payload. Default limit is 2 MiB.
     pub fn limit(mut self, limit: usize) -> Self {
         if let Some(ref mut fut) = self.body {
-            fut.limit = limit;
+            fut.set_limit(limit);
         }
 
         self
@@ -97,14 +93,10 @@ where
 
         if let Some(len) = this.length.take() {
             let body = Option::as_ref(&this.body).unwrap();
-            if len > body.limit {
+            if body.exceeds_limit(len) {
                 return Poll::Ready(Err(JsonPayloadError::Payload(PayloadError::Overflow)));
             }
         }
-
-        this.timeout
-            .poll_timeout(cx)
-            .map_err(JsonPayloadError::Payload)?;
 
         let body = ready!(this.body.as_pin_mut().unwrap().poll(cx))?;
         Poll::Ready(serde_json::from_slice::<T>(&body).map_err(JsonPayloadError::from))
