@@ -11,7 +11,9 @@ use crate::header::{Charset, HTTP_VALUE};
 /// - The OPTIONAL language information (`language_tag`).
 /// - A character sequence representing the actual value (`value`), separated by single quotes.
 ///
-/// It is defined in [RFC 5987 §3.2](https://www.rfc-editor.org/info/rfc5987/#section-3.2).
+/// Formatting percent-encodes all bytes in `value` except `attr-char` as defined in [RFC 8187 §3.2.1].
+///
+/// [RFC 8187 §3.2.1]: https://www.rfc-editor.org/info/rfc8187#section-3.2.1
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtendedValue {
     /// The character set that is used to encode the `value` to a string.
@@ -166,6 +168,28 @@ mod tests {
     fn test_parse_extended_value_partially_formatted_blank() {
         let result = parse_extended_value("blank second part'");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_fmt_extended_value_ascii() {
+        let extended_value = ExtendedValue {
+            charset: Charset::Ext("UTF-8".to_owned()),
+            language_tag: None,
+            value: (0..=127).collect(),
+        };
+
+        // RFC 8187 §3.2.1 permits only attr-char bytes to appear unescaped.
+        let mut expected = String::from("UTF-8''");
+
+        for byte in 0u8..=127 {
+            if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+                expected.push(char::from(byte));
+            } else {
+                expected.push_str(&format!("%{byte:02X}"));
+            }
+        }
+
+        assert_eq!(extended_value.to_string(), expected);
     }
 
     #[test]

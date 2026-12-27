@@ -112,7 +112,7 @@ impl HttpRequest {
     ///
     /// # Panics
     ///
-    /// Panics when the reconstructed URL cannot be parsed, such as when the host is malformed.
+    /// Panics if the host contains `/`, `?`, `#`, or `@`, or if the reconstructed URL cannot be parsed.
     ///
     /// # Examples
     ///
@@ -131,6 +131,12 @@ impl HttpRequest {
         let info = self.connection_info();
         let scheme = info.scheme();
         let host = info.host();
+
+        assert!(
+            !host.contains(['/', '?', '#', '@']),
+            "Request host contains a URL delimiter"
+        );
+
         let path_and_query = self
             .uri()
             .path_and_query()
@@ -736,9 +742,15 @@ impl FromRequest for HttpRequest {
 
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_debug(f, "HttpRequest")
+    }
+}
+
+impl HttpRequest {
+    pub(crate) fn fmt_debug(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         writeln!(
             f,
-            "\nHttpRequest {:?} {}:{}",
+            "\n{name} {:?} {}:{}",
             self.inner.head.version,
             self.inner.head.method,
             self.path()
@@ -830,7 +842,11 @@ impl HttpRequestPool {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc};
+    use std::{
+        collections::HashMap,
+        panic::{self, AssertUnwindSafe},
+        sync::Arc,
+    };
 
     use bytes::Bytes;
 
@@ -1490,6 +1506,23 @@ mod tests {
             .to_http_request();
 
         assert!(format!("{:?}", req).contains(location_header));
+    }
+
+    #[test]
+    fn full_url_rejects_host_delimiters() {
+        for (name, value) in [
+            ("host", "example.com#"),
+            ("host", "example.com?"),
+            ("x-forwarded-host", "example.com/x"),
+            ("forwarded", "host=\"u@example.com\""),
+        ] {
+            let req = TestRequest::with_uri("/api?id=4")
+                .insert_header((name, value))
+                .to_http_request();
+
+            let result = panic::catch_unwind(AssertUnwindSafe(|| req.full_url()));
+            assert!(result.is_err(), "accepted {name}: {value}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::str;
+use std::{num::ParseIntError, str};
 
 use super::common_header;
 use crate::http::header;
@@ -125,6 +125,28 @@ common_header! {
         );
 
         #[test]
+        fn delta_seconds_overflow() {
+            use CacheDirective::*;
+
+            for (raw, expected) in [
+                ("max-age=4294967296, private", vec![MaxAge(u32::MAX), Private]),
+                ("s-maxage=4294967296", vec![SMaxAge(u32::MAX)]),
+                ("max-stale=4294967296", vec![MaxStale(u32::MAX)]),
+                ("min-fresh=18446744073709551616", vec![MinFresh(u32::MAX)]),
+            ] {
+                let req = test::TestRequest::default()
+                    .insert_header((header::CACHE_CONTROL, raw))
+                    .finish();
+
+                assert_eq!(CacheControl::parse(&req).unwrap().0, expected, "{raw}");
+            }
+
+            for invalid in [r#"max-age="""#, "max-age=42949672960x"] {
+                assert!(invalid.parse::<CacheDirective>().is_err(), "{invalid}");
+            }
+        }
+
+        #[test]
         fn parse_quote_form() {
             let req = test::TestRequest::default()
                 .insert_header((header::CACHE_CONTROL, "max-age=\"200\""))
@@ -192,10 +214,23 @@ impl_more::impl_display_enum! {
     Extension(name, Some(arg)) => ("{name}={}", header::display_parameter_value(arg)),
 }
 
+fn parse_delta_seconds(value: &str) -> Result<u32, Option<ParseIntError>> {
+    match value.parse() {
+        Ok(seconds) => Ok(seconds),
+
+        // Clamp overflow only if the entire value matches 1*DIGIT (RFC 9111 §1.2.2).
+        Err(_) if !value.is_empty() && value.as_bytes().iter().all(u8::is_ascii_digit) => {
+            Ok(u32::MAX)
+        }
+
+        Err(err) => Err(Some(err)),
+    }
+}
+
 impl str::FromStr for CacheDirective {
     /// `Some` carries the integer parse error for a numeric directive. `None` indicates invalid
     /// directive or argument syntax.
-    type Err = Option<<u32 as str::FromStr>::Err>;
+    type Err = Option<ParseIntError>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         use self::CacheDirective::*;
@@ -219,16 +254,16 @@ impl str::FromStr for CacheDirective {
 
                     match name {
                         n if n.eq_ignore_ascii_case("max-age") => {
-                            arg.parse().map(MaxAge).map_err(Some)
+                            parse_delta_seconds(&arg).map(MaxAge)
                         }
                         n if n.eq_ignore_ascii_case("max-stale") => {
-                            arg.parse().map(MaxStale).map_err(Some)
+                            parse_delta_seconds(&arg).map(MaxStale)
                         }
                         n if n.eq_ignore_ascii_case("min-fresh") => {
-                            arg.parse().map(MinFresh).map_err(Some)
+                            parse_delta_seconds(&arg).map(MinFresh)
                         }
                         n if n.eq_ignore_ascii_case("s-maxage") => {
-                            arg.parse().map(SMaxAge).map_err(Some)
+                            parse_delta_seconds(&arg).map(SMaxAge)
                         }
                         _ => Ok(Extension(name.to_owned(), Some(arg.into_owned()))),
                     }

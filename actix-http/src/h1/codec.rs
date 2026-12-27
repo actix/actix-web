@@ -205,6 +205,26 @@ mod tests {
     };
 
     #[tokio::test(flavor = "local")]
+    async fn informational_responses_omit_framing_headers() {
+        for code in 100..200 {
+            let status = StatusCode::from_u16(code).unwrap();
+
+            for size in [BodySize::Stream, BodySize::Sized(0)] {
+                let response = Response::with_body(status, ());
+                let mut output = BytesMut::new();
+
+                Codec::default()
+                    .encode(Message::Item((response, size)), &mut output)
+                    .unwrap();
+
+                let head = std::str::from_utf8(&output).unwrap().to_ascii_lowercase();
+                assert!(!head.contains("\r\ncontent-length:"), "{head:?}");
+                assert!(!head.contains("\r\ntransfer-encoding:"), "{head:?}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn upgrade_advertisement_preserves_keep_alive() {
         for (version, camel_case, connection) in [
             ("HTTP/1.1", false, "connection: upgrade\r\n"),

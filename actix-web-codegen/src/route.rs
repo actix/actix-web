@@ -361,7 +361,7 @@ pub struct Route {
     /// AST of the handler function being annotated.
     ast: syn::ItemFn,
 
-    /// The doc comment attributes to copy to generated struct, if any.
+    /// The doc comment attributes to copy to the generated service, if any.
     doc_attributes: Vec<syn::Attribute>,
 }
 
@@ -446,6 +446,62 @@ impl ToTokens for Route {
         #[cfg(feature = "compat-routing-macros-force-pub")]
         let vis = syn::Visibility::Public(<Token![pub]>::default());
 
+        // Let Rust infer handler lifetimes, including late-bound lifetimes.
+        let params = ast
+            .sig
+            .generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                syn::GenericParam::Type(ty) => Some(&ty.ident),
+                syn::GenericParam::Const(param) => Some(&param.ident),
+                syn::GenericParam::Lifetime(_) => None,
+            })
+            .collect::<Vec<_>>();
+
+        let mut generics = syn::Generics::default();
+        let (service, definition, handler) = if params.is_empty() {
+            // Keep the unit struct for existing handlers, including lifetime-only handlers.
+            let definition = quote! {
+                #(#doc_attributes)*
+                #[allow(non_camel_case_types)]
+                #vis struct #name;
+            };
+
+            (name.clone(), definition, quote!(#name))
+        } else {
+            generics = ast.sig.generics.clone();
+            for ty in generics.type_params_mut() {
+                ty.bounds.push(syn::parse_quote!('static));
+            }
+
+            let service = quote::format_ident!("__actix_web_service_{}", name);
+            let types = generics.type_params().map(|ty| &ty.ident);
+            let lifetimes = generics.lifetimes().map(|lt| &lt.lifetime);
+            let where_clause = &generics.where_clause;
+
+            // A unit variant can be used as `handler::<T>`. The uninhabited variant lets
+            // the enum carry the generic parameters without a constructor or a Default impl.
+            let definition = quote! {
+                #[doc(hidden)]
+                #[allow(non_camel_case_types)]
+                #vis enum #service #generics #where_clause {
+                    Service,
+                    __Marker(
+                        ::core::convert::Infallible,
+                        ::core::marker::PhantomData<fn() -> (#(&#lifetimes (),)* #(*const #types,)*)>,
+                    ),
+                }
+
+                #(#doc_attributes)*
+                #vis use #service::Service as #name;
+            };
+
+            (service, definition, quote!(#name::<#(#params),*>))
+        };
+
+        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
         let registrations: TokenStream2 = args
             .iter()
             .map(|args| {
@@ -488,18 +544,18 @@ impl ToTokens for Route {
                         #(.guard(#guard_objs))*
                         #(.app_data(#app_data))*
                         #(.wrap(#wrappers))*
-                        .to(#name);
+                        .to(#handler);
                     ::actix_web::dev::HttpServiceFactory::register(__resource, __config);
                 }
             })
             .collect();
 
         let stream = quote! {
-            #(#doc_attributes)*
-            #[allow(non_camel_case_types)]
-            #vis struct #name;
+            #definition
 
-            impl ::actix_web::dev::HttpServiceFactory for #name {
+            impl #impl_generics ::actix_web::dev::HttpServiceFactory for #service #ty_generics
+            #where_clause
+            {
                 fn register(self, __config: &mut actix_web::dev::AppService) {
                     #ast
                     #registrations

@@ -253,8 +253,9 @@ where
     ///
     /// You can use a [`Route`] as default service.
     ///
-    /// If a default service is not registered, an empty `404 Not Found` response will be sent to
-    /// the client instead.
+    /// If a method guard rejected the request, the built-in default service returns
+    /// `405 Method Not Allowed` with an [`Allow` header](crate::guard#the-allow-header). Otherwise,
+    /// it returns `404 Not Found`.
     ///
     /// # Examples
     /// ```

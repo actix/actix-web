@@ -50,6 +50,10 @@ impl HttpResponseBuilder {
 
     /// Insert a header, replacing any that were set with an equivalent field name.
     ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
+    ///
     /// ```
     /// use actix_web::{HttpResponse, http::header};
     ///
@@ -72,6 +76,10 @@ impl HttpResponseBuilder {
     }
 
     /// Append a header, keeping any that were set with an equivalent field name.
+    ///
+    /// Actix manages the `Connection` header and ignores values set here when sending the response.
+    /// To close the HTTP/1 connection after this response, call [`Self::force_close()`]. See also
+    /// [`Self::keep_alive()`] and [`Self::upgrade()`].
     ///
     /// ```
     /// use actix_web::{HttpResponse, http::header};
@@ -178,7 +186,9 @@ impl HttpResponseBuilder {
         self
     }
 
-    /// Force close connection, even if it is marked as keep-alive
+    /// Close the HTTP/1 connection after sending this response, even if keep-alive is enabled.
+    ///
+    /// Setting `Connection: close` in the response headers does not close the connection.
     #[inline]
     pub fn force_close(&mut self) -> &mut Self {
         if let Some(parts) = self.inner() {
@@ -308,17 +318,13 @@ impl HttpResponseBuilder {
     ///
     /// `HttpResponseBuilder` can not be used after this call.
     pub fn message_body<B>(&mut self, body: B) -> Result<HttpResponse<B>, Error> {
+        let res = self.res.take().expect("Cannot reuse response builder");
+
         if let Some(err) = self.error.take() {
             return Err(http_error_into_error(err));
         }
 
-        let res = self
-            .res
-            .take()
-            .expect("Cannot reuse response builder")
-            .set_body(body);
-
-        Ok(HttpResponse::from(res))
+        Ok(HttpResponse::from(res.set_body(body)))
     }
 
     /// Set a streaming body and build the `HttpResponse`.
@@ -456,6 +462,17 @@ mod tests {
             .insert_header(("X-TEST", "value"))
             .finish();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    #[should_panic(expected = "Cannot reuse response builder")]
+    fn finish_after_header_error_consumes_builder() {
+        let mut builder = HttpResponse::Created();
+        builder.insert_header(("x-test", "bad\nvalue"));
+
+        assert_eq!(builder.finish().status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        builder.finish();
     }
 
     #[test]

@@ -116,9 +116,9 @@ impl PayloadBuffer {
             }
         }
 
-        if appended {
-            cx.waker().wake_by_ref();
-        }
+        // We reached the chunk limit without polling the stream to Pending. Schedule another
+        // poll even if all chunks were empty.
+        cx.waker().wake_by_ref();
 
         Ok(())
     }

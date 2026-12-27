@@ -11,7 +11,7 @@ use divan::{AllocProfiler, Bencher};
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_decode_request_head(b: Bencher<'_, '_>) {
     let mut codec = Codec::default();
 
@@ -19,7 +19,7 @@ fn actix_http_h1_decode_request_head(b: Bencher<'_, '_>) {
         .bench_local_refs(|src| codec.decode(src).unwrap().unwrap());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_encode_request_head(b: Bencher<'_, '_>) {
     let mut codec = ClientCodec::default();
     let mut dst = BytesMut::with_capacity(256);
@@ -37,7 +37,7 @@ fn actix_http_h1_encode_request_head(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_decode_response_head(b: Bencher<'_, '_>) {
     let mut codec = ClientCodec::default();
 
@@ -45,7 +45,7 @@ fn actix_http_h1_decode_response_head(b: Bencher<'_, '_>) {
         .bench_local_refs(|src| codec.decode(src).unwrap().unwrap());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 128)]
 fn actix_http_h1_encode_response_head(b: Bencher<'_, '_>) {
     let mut codec = Codec::default();
     let mut dst = BytesMut::with_capacity(256);

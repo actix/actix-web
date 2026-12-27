@@ -54,9 +54,12 @@ impl ResponseHead {
         }
     }
 
-    /// Set connection type of the message
+    /// Sets the connection type of the response, replacing any previous setting.
     #[inline]
     pub fn set_connection_type(&mut self, ctype: ConnectionType) {
+        self.flags
+            .remove(Flags::CLOSE | Flags::KEEP_ALIVE | Flags::UPGRADE);
+
         match ctype {
             ConnectionType::Close => self.flags.insert(Flags::CLOSE),
             ConnectionType::KeepAlive => self.flags.insert(Flags::KEEP_ALIVE),
@@ -186,6 +189,7 @@ impl BoxedResponsePool {
         if let Some(mut head) = self.0.borrow_mut().pop() {
             head.reason = None;
             head.status = status;
+            head.version = Version::HTTP_11;
             head.headers.clear();
             head.flags = Flags::empty();
             BoxedResponseHead { head: Some(head) }
@@ -217,8 +221,21 @@ mod tests {
     use crate::{
         h1::H1Service,
         header::{HeaderName, HeaderValue},
-        Error, Request, Response, ServiceConfig,
+        Error, Request, Response, ServiceConfig, Version,
     };
+
+    #[test]
+    fn pooled_response_head_resets_version() {
+        let mut res = Response::ok();
+        res.head_mut().version = Version::HTTP_10;
+        drop(res);
+
+        let res = Response::ok();
+        assert_eq!(
+            (res.head().version, res.keep_alive()),
+            (Version::HTTP_11, true)
+        );
+    }
 
     #[tokio::test(flavor = "local")]
     async fn camel_case_headers() {
