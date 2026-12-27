@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `JsonPayloadError::Deserialize` variant now returns `422 Unprocessable Entity` for JSON deserialization data errors.
+
 ## 4.25.0
 
 - The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
