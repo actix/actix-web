@@ -100,13 +100,29 @@ impl MessageBody for BoxBody {
 
 #[cfg(test)]
 mod tests {
+    use std::future::poll_fn;
+
+    use futures_util::stream;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
     use super::*;
-    use crate::body::to_bytes;
+    use crate::body::{to_bytes, BodyStream};
 
     assert_impl_all!(BoxBody: fmt::Debug, MessageBody, Unpin);
     assert_not_impl_any!(BoxBody: Send, Sync);
+
+    #[tokio::test(flavor = "local")]
+    async fn forwards_multiple_stream_errors() {
+        let mut body = BoxBody::new(BodyStream::new(stream::iter([Err("first"), Err("second")])));
+
+        for expected in ["first", "second"] {
+            let item = poll_fn(|cx| body.as_pin_mut().poll_next(cx)).await;
+            assert_eq!(item.unwrap().unwrap_err().to_string(), expected);
+        }
+
+        let end = poll_fn(|cx| body.as_pin_mut().poll_next(cx)).await;
+        assert!(end.is_none());
+    }
 
     #[tokio::test(flavor = "local")]
     async fn nested_boxed_body() {

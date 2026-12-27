@@ -37,6 +37,10 @@ type DefaultHandler<B> = Option<Rc<ErrorHandler<B>>>;
 /// Register handlers with the [`ErrorHandlers::handler()`] method to register a custom error handler
 /// for a given status code. Handlers can modify existing responses or create completely new ones.
 ///
+/// This middleware checks the status of responses returned as `Ok(res)`, including responses from
+/// handler errors. If the inner service returns `Err(err)`, this middleware propagates the error
+/// without calling a handler. See [error propagation](crate::middleware#error-propagation).
+///
 /// To register a default handler, use the [`ErrorHandlers::default_handler()`] method. This
 /// handler will be used only if a response has an error status code (400-599) that isn't covered by
 /// a more specific handler (set with the [`handler()`][ErrorHandlers::handler] method). See examples

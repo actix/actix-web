@@ -17,7 +17,7 @@ use bytes::{Bytes, BytesMut};
 use derive_more::{Display, Error, From};
 use futures_core::future::LocalBoxFuture;
 use futures_util::{SinkExt as _, StreamExt as _};
-use tokio_util::codec::Decoder as _;
+use tokio_util::codec::{Decoder as _, Encoder as _};
 
 #[derive(Clone)]
 struct WsService(Cell<bool>);
@@ -288,6 +288,40 @@ async fn simple() {
 
     let item = framed.next().await.unwrap().unwrap();
     assert_eq!(item, Frame::Close(Some(CloseCode::Normal.into())));
+}
+
+#[test]
+fn encoder_rejects_new_data_messages_during_continuation() {
+    let mut encoder = ws::Codec::new().client_mode();
+    let mut decoder = ws::Codec::new();
+    let mut buf = BytesMut::new();
+
+    encoder
+        .encode(Message::Continuation(Item::FirstText("a".into())), &mut buf)
+        .unwrap();
+
+    for message in [Message::Text("b".into()), Message::Binary("b".into())] {
+        assert!(matches!(
+            encoder.encode(message, &mut buf),
+            Err(ws::ProtocolError::ContinuationStarted)
+        ));
+    }
+
+    encoder
+        .encode(Message::Ping("ping".into()), &mut buf)
+        .unwrap();
+    encoder
+        .encode(Message::Continuation(Item::Last("c".into())), &mut buf)
+        .unwrap();
+
+    for frame in [
+        Frame::Continuation(Item::FirstText("a".into())),
+        Frame::Ping("ping".into()),
+        Frame::Continuation(Item::Last("c".into())),
+    ] {
+        assert_eq!(decoder.decode(&mut buf).unwrap(), Some(frame));
+    }
+    assert!(buf.is_empty());
 }
 
 #[test]

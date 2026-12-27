@@ -1,9 +1,12 @@
 //! For middleware documentation, see [`Compress`].
 
 use std::{
+    fmt,
     future::Future,
     marker::PhantomData,
+    panic::RefUnwindSafe,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -25,6 +28,8 @@ use crate::{
     service::{ServiceRequest, ServiceResponse},
     Error, HttpMessage, HttpResponse,
 };
+
+type CompressPredicateFn = Arc<dyn Fn(Option<&HeaderValue>) -> bool + Send + Sync + RefUnwindSafe>;
 
 /// Middleware for compressing response payloads.
 ///
@@ -73,9 +78,61 @@ use crate::{
 /// ```
 ///
 /// [feature flags]: ../index.html#crate-features
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
-pub struct Compress;
+pub struct Compress {
+    predicate: Option<CompressPredicateFn>,
+}
+
+impl Compress {
+    /// Sets the `predicate` function to use when deciding if response should be compressed or not.
+    ///
+    /// The `predicate` function receives the response's current `Content-Type` header, if set.
+    /// Returning false from the predicate will instruct this middleware to leave the response
+    /// uncompressed.
+    ///
+    /// By default, video responses and image responses other than SVG are not compressed (since
+    /// they are typically compressed already), and responses without a Content-Type header will be
+    /// compressed. Custom predicate functions should try to maintain these default rules.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use actix_web::{App, middleware::Compress};
+    ///
+    /// App::new()
+    ///     .wrap(Compress::default().with_predicate(|content_type| {
+    ///         // preserve that missing Content-Type header compresses content
+    ///         let ct = match content_type.and_then(|ct| ct.to_str().ok()) {
+    ///             None => return true,
+    ///             Some(ct) => ct,
+    ///         };
+    ///
+    ///         // parse Content-Type as MIME type
+    ///         let ct_mime = match ct.parse::<mime::Mime>() {
+    ///             Err(_) => return true,
+    ///             Ok(mime) => mime,
+    ///         };
+    ///
+    ///         // compress everything except HTML documents
+    ///         ct_mime.subtype() != mime::HTML
+    ///     }))
+    /// # ;
+    /// ```
+    pub fn with_predicate(
+        mut self,
+        predicate: impl Fn(Option<&HeaderValue>) -> bool + Send + Sync + RefUnwindSafe + 'static,
+    ) -> Self {
+        self.predicate = Some(Arc::new(predicate));
+        self
+    }
+}
+
+impl fmt::Debug for Compress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Compress").finish_non_exhaustive()
+    }
+}
 
 #[expect(deprecated, reason = "preserve the public ready future type")]
 impl<S, B> Transform<S, ServiceRequest> for Compress
@@ -90,12 +147,16 @@ where
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
-        ready(Ok(CompressMiddleware { service }))
+        ready(Ok(CompressMiddleware {
+            service,
+            predicate: self.predicate.clone(),
+        }))
     }
 }
 
 pub struct CompressMiddleware<S> {
     service: S,
+    predicate: Option<CompressPredicateFn>,
 }
 
 #[expect(deprecated, reason = "preserve the public ready future type")]
@@ -122,6 +183,7 @@ where
                 return Either::left(CompressResponse {
                     encoding: Encoding::identity(),
                     fut: self.service.call(req),
+                    predicate: self.predicate.clone(),
                     _phantom: PhantomData,
                 })
             }
@@ -149,6 +211,7 @@ where
             Some(encoding) => Either::left(CompressResponse {
                 fut: self.service.call(req),
                 encoding,
+                predicate: self.predicate.clone(),
                 _phantom: PhantomData,
             }),
         }
@@ -163,6 +226,7 @@ pin_project! {
         #[pin]
         fut: S::Future,
         encoding: Encoding,
+        predicate: Option<CompressPredicateFn>,
         _phantom: PhantomData<B>,
     }
 }
@@ -186,6 +250,8 @@ where
                     }
                 };
 
+                let predicate = this.predicate.as_ref();
+
                 Poll::Ready(Ok(resp.map_body(move |head, body| {
                     let content_type = head.headers.get(header::CONTENT_TYPE);
 
@@ -204,7 +270,12 @@ where
                         }
                     }
 
-                    let enc = if default_compress_predicate(content_type) {
+                    let should_compress = match predicate {
+                        Some(predicate) => predicate(content_type),
+                        None => default_compress_predicate(content_type),
+                    };
+
+                    let enc = if should_compress {
                         enc
                     } else {
                         ContentEncoding::Identity
@@ -271,7 +342,7 @@ static SUPPORTED_ENCODINGS: &[Encoding] = &[
 #[cfg(feature = "compress-gzip")]
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, panic::UnwindSafe};
 
     use static_assertions::assert_impl_all;
 
@@ -284,7 +355,7 @@ mod tests {
     const TEXT_DATA_PART: &str = "hello world ";
     const TEXT_DATA: &str = const_str::repeat!(TEXT_DATA_PART, 100);
 
-    assert_impl_all!(Compress: Send, Sync);
+    assert_impl_all!(Compress: Send, Sync, UnwindSafe, RefUnwindSafe);
 
     pub fn gzip_decode(bytes: impl AsRef<[u8]>) -> Vec<u8> {
         use std::io::Read as _;
@@ -433,6 +504,41 @@ mod tests {
         let res = test::call_service(&app, req.to_request()).await;
         assert_successful_identity_res_with_content_type(&res, "image/jpeg");
         assert_eq!(test::read_body(res).await, TEXT_DATA.as_bytes());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn prevents_compression_custom_predicate() {
+        let uncompressed = HashSet::from(["text/html"]);
+
+        let compress = Compress::default().with_predicate(move |content_type| {
+            match content_type
+                .and_then(|ct| ct.to_str().ok())
+                .and_then(|ct| ct.parse::<Mime>().ok())
+            {
+                Some(mime) => !uncompressed.contains(mime.essence_str()),
+                None => true,
+            }
+        });
+
+        let app = test::init_service(
+            App::new()
+                .wrap(compress)
+                .configure(configure_predicate_test),
+        )
+        .await;
+
+        let req =
+            test::TestRequest::with_uri("/html").insert_header((header::ACCEPT_ENCODING, "gzip"));
+        let res = test::call_service(&app, req.to_request()).await;
+        assert_successful_identity_res_with_content_type(&res, "text/html");
+        assert_eq!(test::read_body(res).await, HTML_DATA.as_bytes());
+
+        let req =
+            test::TestRequest::with_uri("/image").insert_header((header::ACCEPT_ENCODING, "gzip"));
+        let res = test::call_service(&app, req.to_request()).await;
+        assert_successful_gzip_res_with_content_type(&res, "image/jpeg");
+        let bytes = test::read_body(res).await;
+        assert_eq!(gzip_decode(bytes), TEXT_DATA.as_bytes());
     }
 
     #[tokio::test(flavor = "local")]

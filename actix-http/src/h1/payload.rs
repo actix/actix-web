@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     collections::VecDeque,
+    fmt,
     pin::Pin,
     rc::{Rc, Weak},
     task::{Context, Poll, Waker},
@@ -29,9 +30,33 @@ pub enum PayloadStatus {
 /// not notify current task when new data is available.
 ///
 /// Payload can be used as `Response` body stream.
-#[derive(Debug)]
 pub struct Payload {
     inner: Rc<RefCell<Inner>>,
+}
+
+impl fmt::Debug for Payload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Ok(inner) = self.inner.try_borrow() else {
+            return f.write_str("Payload { inner: <borrowed> }");
+        };
+
+        let len = inner.len;
+        let eof = inner.eof;
+        let has_error = inner.err.is_some();
+        let sender_closed = inner.sender_closed;
+        let need_read = inner.need_read;
+
+        // The writer can call back into the sender during formatting.
+        drop(inner);
+
+        f.debug_struct("Payload")
+            .field("len", &len)
+            .field("eof", &eof)
+            .field("has_error", &has_error)
+            .field("sender_closed", &sender_closed)
+            .field("need_read", &need_read)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Payload {
@@ -148,7 +173,6 @@ impl Drop for PayloadSender {
     }
 }
 
-#[derive(Debug)]
 struct Inner {
     // Shared chunks can represent more bytes than fit in the address space.
     len: u128,
@@ -218,9 +242,10 @@ impl Inner {
 
     fn close_sender(&mut self) {
         if !self.sender_closed {
-            self.sender_closed = true;
-            self.set_error(PayloadError::Incomplete(None));
+            self.err = Some(PayloadError::Incomplete(None));
         }
+
+        self.feed_eof();
     }
 
     #[inline]
@@ -266,6 +291,7 @@ impl Inner {
     fn unread_data(&mut self, data: Bytes) {
         self.len += data.len() as u128;
         self.items.push_front(data);
+        self.need_read = self.len < MAX_BUFFER_SIZE;
     }
 }
 
@@ -282,7 +308,7 @@ mod tests {
         task::{spawn_local, JoinHandle},
         time::timeout,
     };
-    use tokio_test::assert_pending;
+    use tokio_test::{assert_pending, assert_ready};
 
     use super::*;
 
@@ -292,6 +318,25 @@ mod tests {
     assert_impl_all!(Inner: Unpin, Send, Sync);
 
     const WAKE_TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn debug_allows_reentrant_feed_data() {
+        use std::fmt::Write as _;
+
+        struct PayloadWriter(PayloadSender);
+
+        impl fmt::Write for PayloadWriter {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0.feed_data(Bytes::copy_from_slice(s.as_bytes()));
+                Ok(())
+            }
+        }
+
+        let (sender, payload) = Payload::create(false);
+
+        write!(PayloadWriter(sender), "{payload:?}").unwrap();
+        assert!(!payload.is_empty());
+    }
 
     fn prepare_waking_test(
         mut payload: Payload,
@@ -362,6 +407,35 @@ mod tests {
         timeout(WAKE_TIMEOUT, handle).await.unwrap().unwrap();
     }
 
+    #[test]
+    fn sender_drop_ends_payload_after_incomplete_error() {
+        let (sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        drop(sender);
+
+        assert!(matches!(
+            payload.poll_next_unpin(&mut cx),
+            Poll::Ready(Some(Err(PayloadError::Incomplete(None))))
+        ));
+        assert!(assert_ready!(payload.poll_next_unpin(&mut cx)).is_none());
+    }
+
+    #[test]
+    fn sender_drop_ends_payload_after_explicit_error() {
+        let (mut sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        sender.set_error(PayloadError::Overflow);
+        drop(sender);
+
+        assert!(matches!(
+            payload.poll_next_unpin(&mut cx),
+            Poll::Ready(Some(Err(PayloadError::Overflow)))
+        ));
+        assert!(assert_ready!(payload.poll_next_unpin(&mut cx)).is_none());
+    }
+
     #[tokio::test(flavor = "local")]
     async fn backpressure_tracks_more_than_four_gibibytes() {
         let (mut sender, mut payload) = Payload::create(false);
@@ -377,6 +451,18 @@ mod tests {
         for _ in 0..4096 {
             payload.next().await.unwrap().unwrap();
         }
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
+
+        payload.next().await.unwrap().unwrap();
+        assert_eq!(sender.need_read(&mut cx), PayloadStatus::Read);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn unread_data_applies_backpressure() {
+        let (sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        payload.unread_data(Bytes::from(vec![0; 40_000]));
         assert_eq!(sender.need_read(&mut cx), PayloadStatus::Pause);
 
         payload.next().await.unwrap().unwrap();

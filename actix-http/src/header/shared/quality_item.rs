@@ -12,7 +12,7 @@ use crate::error::ParseError;
 ///
 /// When parsing, the `q` parameter is recognized at any position outside quoted parameter values.
 /// Other parameters are preserved for the wrapped item's parser. Quoted values can contain
-/// non-ASCII text.
+/// non-ASCII text. Parsing fails if a quoted string is not closed.
 ///
 /// # Ordering
 /// Since this context of use for this type is header value items, ordering is defined for
@@ -137,6 +137,10 @@ impl<T: str::FromStr> str::FromStr for QualityItem<T> {
             }
         }
 
+        if quoted {
+            return Err(ParseError::Header);
+        }
+
         let mut raw_item = Cow::Borrowed(q_item_str);
         let mut quality = Quality::MAX;
 
@@ -217,6 +221,15 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn unterminated_quote_rejects_quality_item() {
+        let original = QualityItem::new(String::from(r#"a"b"#), Quality(500));
+        let shown = original.to_string();
+
+        assert_eq!(shown, r#"a"b; q=0.5"#);
+        shown.parse::<QualityItem<String>>().unwrap_err();
     }
 
     #[test]

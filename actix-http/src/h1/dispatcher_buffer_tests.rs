@@ -1,26 +1,28 @@
 use std::{cell::Cell, convert::Infallible, pin::pin};
 
 use actix_service::fn_service;
+use futures_util::task::noop_waker_ref;
+use memchr::memmem;
 use tokio::io::ReadBuf;
-use tokio_test::assert_pending;
+use tokio_test::{assert_pending, assert_ready_ok};
 
 use super::*;
 use crate::{
     body::BodyStream,
     config::ServiceConfigBuilder,
     h1::{ExpectHandler, UpgradeHandler},
-    test::TestBuffer,
+    test::{test_services::ok_service, TestBuffer, TestSeqBuffer},
 };
 
 /// Stops accepting writes after a shared byte budget is exhausted.
 ///
 /// The test can restore the budget and poll the dispatcher again, as if the socket became writable.
-struct LimitedWriter {
-    io: TestBuffer,
+struct LimitedWriter<T> {
+    io: T,
     allowance: Rc<Cell<usize>>,
 }
 
-impl AsyncRead for LimitedWriter {
+impl<T: AsyncRead + Unpin> AsyncRead for LimitedWriter<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -30,7 +32,7 @@ impl AsyncRead for LimitedWriter {
     }
 }
 
-impl AsyncWrite for LimitedWriter {
+impl<T: AsyncWrite + Unpin> AsyncWrite for LimitedWriter<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -109,7 +111,7 @@ async fn check_buffer_retention(body_len: usize, threshold: usize, partial: bool
         OnConnectData::default(),
     );
     let mut dispatcher = pin!(dispatcher);
-    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    let mut cx = Context::from_waker(noop_waker_ref());
 
     // Pending is expected even after a complete response: the keep-alive
     // connection stays open and waits for another request.
@@ -227,6 +229,177 @@ async fn buffer_above_configured_write_watermark_released() {
     check_buffer_retention(512 * 1024, 256 * 1024, false, true).await;
 }
 
+fn pipeline_dispatcher<S, B>(
+    io: TestSeqBuffer,
+    allowance: Rc<Cell<usize>>,
+    threshold: usize,
+    service: S,
+) -> Dispatcher<LimitedWriter<TestSeqBuffer>, S, B, ExpectHandler, UpgradeHandler>
+where
+    S: Service<Request, Response = Response<B>, Error = Error>,
+    B: MessageBody,
+{
+    Dispatcher::new(
+        LimitedWriter { io, allowance },
+        HttpFlow::new(service, ExpectHandler, None),
+        ServiceConfigBuilder::new()
+            .h1_write_buffer_size(threshold)
+            .build(),
+        None,
+        OnConnectData::default(),
+    )
+}
+
+#[tokio::test(flavor = "local")]
+async fn pipelined_empty_responses_respect_write_buffer_watermark() {
+    check_empty_response_pipeline(false);
+}
+
+#[tokio::test(flavor = "local")]
+async fn pipelined_empty_responses_finish_after_read_eof() {
+    check_empty_response_pipeline(true);
+}
+
+fn check_empty_response_pipeline(half_closed: bool) {
+    const THRESHOLD: usize = 4096;
+    const REQUESTS: usize = 512;
+
+    let request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let io = TestSeqBuffer::new(request.repeat(REQUESTS).as_str());
+    if half_closed {
+        // The dispatcher sees EOF before the first blocked write.
+        io.close_read();
+    }
+
+    let allowance = Rc::new(Cell::new(0));
+    let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), THRESHOLD, ok_service());
+    let mut dispatcher = pin!(dispatcher);
+    let mut cx = Context::from_waker(noop_waker_ref());
+
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+
+    let DispatcherState::Normal { inner } = &dispatcher.inner else {
+        panic!()
+    };
+
+    // Only the head that reaches the watermark can extend past it.
+    let head_len = memmem::find(&inner.write_buf, b"\r\n\r\n").unwrap() + 4;
+    assert_eq!(
+        inner.write_buf.len(),
+        THRESHOLD.div_ceil(head_len) * head_len
+    );
+
+    // Drop below the watermark while the rest of the write is still blocked.
+    allowance.set(head_len);
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(io.write_buf().len(), head_len);
+
+    // No new input is needed to finish the pipeline.
+    allowance.set(usize::MAX);
+
+    let result = dispatcher.as_mut().poll(&mut cx);
+    if half_closed {
+        assert_ready_ok!(result);
+    } else {
+        assert_pending!(result);
+    }
+
+    let responses = io.take_write_buf();
+    assert_eq!(memmem::find_iter(&responses, b"\r\n\r\n").count(), REQUESTS);
+}
+
+#[tokio::test(flavor = "local")]
+async fn incomplete_request_head_at_eof_closes_without_a_400() {
+    // The third request is missing the blank line that terminates the headers.
+    let io = TestSeqBuffer::new(
+        "GET /1 HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         GET /2 HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         GET /3 HTTP/1.1\r\nHost: localhost\r\n",
+    );
+    io.close_read();
+
+    let calls = Cell::new(0);
+    let service = fn_service(|req: Request| {
+        let n = calls.get() + 1;
+        assert_eq!(req.path(), format!("/{n}"));
+        calls.set(n);
+        async { Ok(Response::ok()) }
+    });
+
+    // The one-byte watermark pauses decoding after /1 even though we already reached EOF.
+    let allowance = Rc::new(Cell::new(0));
+    let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), 1, service);
+    let mut dispatcher = pin!(dispatcher);
+    let mut cx = Context::from_waker(noop_waker_ref());
+
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 1);
+    assert!(io.write_buf().is_empty());
+
+    allowance.set(usize::MAX);
+    assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 2);
+
+    let responses = io.take_write_buf();
+    let statuses = std::str::from_utf8(&responses)
+        .unwrap()
+        .split_terminator("\r\n\r\n")
+        .map(|head| head.lines().next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, ["HTTP/1.1 200 OK"; 2]);
+}
+
+#[tokio::test(flavor = "local")]
+async fn queued_empty_responses_resume_in_order() {
+    let last = MAX_PIPELINED_MESSAGES + 2;
+    let request = |n| format!("GET /{n} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let mut io = TestSeqBuffer::empty();
+    for n in 1..last {
+        io.extend_read_buf(request(n));
+    }
+
+    let calls = Cell::new(0);
+    let service = fn_service(|req: Request| {
+        let n = calls.get() + 1;
+        calls.set(n);
+        assert_eq!(req.path(), format!("/{n}"));
+
+        async move {
+            if n == 1 {
+                // Let the decoder fill the queue before the first response is ready.
+                tokio::task::yield_now().await;
+            }
+
+            Ok(Response::ok().set_body(crate::body::None::new()))
+        }
+    });
+
+    let allowance = Rc::new(Cell::new(0));
+    let dispatcher = pipeline_dispatcher(io.clone(), allowance.clone(), 1, service);
+    let mut dispatcher = pin!(dispatcher);
+    let mut cx = Context::from_waker(noop_waker_ref());
+
+    assert_pending!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), 1);
+
+    io.extend_read_buf(request(last));
+    io.close_read();
+
+    // Release one head at a time as the queue gains space and the dispatcher reads EOF.
+    for expected in [2, 3] {
+        let DispatcherState::Normal { inner } = &dispatcher.inner else {
+            panic!()
+        };
+        allowance.set(inner.write_buf.len());
+        assert_pending!(dispatcher.as_mut().poll(&mut cx));
+        assert_eq!(calls.get(), expected);
+    }
+
+    allowance.set(usize::MAX);
+    assert_ready_ok!(dispatcher.as_mut().poll(&mut cx));
+    assert_eq!(calls.get(), last);
+}
+
 #[tokio::test(flavor = "local")]
 async fn blocked_sized_body_retains_write_buffer() {
     const BODY_LEN: usize = 64 * 1024;
@@ -257,7 +430,7 @@ async fn blocked_sized_body_retains_write_buffer() {
             OnConnectData::default(),
         );
         let mut dispatcher = pin!(dispatcher);
-        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+        let mut cx = Context::from_waker(noop_waker_ref());
 
         assert_pending!(dispatcher.as_mut().poll(&mut cx));
 

@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Fix TLS test servers reporting insecure connections and generating HTTP URLs instead of HTTPS URLs.
+## 0.1.7
+
+- The `actix_web::dev::AppConfig::secure()` method now returns `true` on TLS test servers.
+- The `TestServer::url()` method now generates HTTPS URLs when TLS is enabled.
 
 ## 0.1.6
 

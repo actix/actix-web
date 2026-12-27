@@ -396,7 +396,6 @@ where
         // update default resource if needed
         let default = self.default.unwrap_or_else(|| config.default_service());
 
-        // register nested services
         let mut cfg = config.clone_config();
 
         // Update the prefix for the nested scope
@@ -407,25 +406,23 @@ where
             cfg.update_prefix(&self.rdef);
         }
 
-        self.services
-            .into_iter()
-            .for_each(|mut srv| srv.register(&mut cfg));
-
         let mut rmap = ResourceMap::new(ResourceDef::root_prefix(&self.rdef));
 
-        #[cfg(feature = "experimental-introspection")]
-        let origin_scope = cfg.current_prefix.clone();
-
-        // external resources
+        // Register externals before nested services so introspection and URL generation
+        // resolve duplicate names in the same order.
         for mut rdef in mem::take(&mut self.external) {
             #[cfg(feature = "experimental-introspection")]
             {
                 cfg.introspector
                     .borrow_mut()
-                    .register_external(&rdef, &origin_scope);
+                    .register_external(&rdef, &cfg.current_prefix);
             }
             rmap.add(&mut rdef, None);
         }
+
+        self.services
+            .into_iter()
+            .for_each(|mut srv| srv.register(&mut cfg));
 
         // complete scope pipeline creation
         *self.factory_ref.borrow_mut() = Some(ScopeFactory {
@@ -779,12 +776,33 @@ mod tests {
             .to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "GET");
 
         let req = TestRequest::with_uri("/app/path1")
             .method(Method::GET)
             .to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+
+        let req = TestRequest::get().uri("/app/missing").to_request();
+        let resp = srv.call(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert!(!resp.headers().contains_key(header::ALLOW));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_scope_guard_preserves_allowed_methods_from_matching_paths() {
+        let srv = init_service(
+            App::new()
+                .route("/app/items", web::post().to(HttpResponse::Ok))
+                .service(web::scope("/app").guard(guard::Get())),
+        )
+        .await;
+
+        let req = TestRequest::get().uri("/app/items").to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "POST");
     }
 
     #[tokio::test(flavor = "local")]

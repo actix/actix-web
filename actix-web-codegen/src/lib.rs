@@ -62,6 +62,27 @@
 //! }
 //! ```
 //!
+//! # Generic Handlers
+//!
+//! For a handler with type or const parameters, supply the arguments when you register
+//! the service. Each type argument must be `'static`. Rust infers the lifetimes.
+//!
+//! ```
+//! use std::fmt::Display;
+//!
+//! use actix_web::{web, App};
+//! use actix_web_codegen::get;
+//!
+//! #[get("/")]
+//! async fn index<T: Display>(value: web::Data<T>) -> String {
+//!     value.get_ref().to_string()
+//! }
+//!
+//! let app = App::new()
+//!     .app_data(web::Data::new(42u32))
+//!     .service(index::<u32>);
+//! ```
+//!
 //! [actix-web attributes docs]: https://docs.rs/actix-web/latest/actix_web/#attributes
 //! [CONNECT]: macro@macro@connect
 //! [DELETE]: macro@delete

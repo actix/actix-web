@@ -6,7 +6,10 @@ use divan::Bencher;
 
 static BODY: &[u8] = include_bytes!("../Cargo.toml");
 
-#[divan::bench(args = [ContentEncoding::Identity, ContentEncoding::Gzip, ContentEncoding::Brotli, ContentEncoding::Zstd])]
+#[divan::bench(
+    sample_size = 8,
+    args = [ContentEncoding::Identity, ContentEncoding::Gzip, ContentEncoding::Brotli, ContentEncoding::Zstd],
+)]
 fn actix_http_build_encoded_response(b: Bencher<'_, '_>, encoding: ContentEncoding) {
     let rt = actix_rt::Runtime::new().unwrap();
     let service = fn_service(move |_: Request| async move {

@@ -1,13 +1,9 @@
-use std::{
-    fmt::Write,
-    fs::DirEntry,
-    io,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write, fs::DirEntry, io, path::PathBuf};
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use v_htmlescape::escape_fmt;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+
+use crate::PathFilter;
 
 /// A directory; responds with the generated directory listing.
 #[derive(Debug)]
@@ -43,7 +39,7 @@ impl Directory {
 }
 
 pub(crate) type DirectoryRenderer =
-    dyn Fn(&Directory, &HttpRequest) -> Result<ServiceResponse, io::Error>;
+    dyn Fn(&Directory, &HttpRequest, Option<&PathFilter>) -> Result<ServiceResponse, io::Error>;
 
 // Leave only RFC 3986 unreserved characters unencoded within each path segment.
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -52,75 +48,47 @@ const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Returns a percent encoded file URL path escaped for an HTML attribute.
-macro_rules! encode_file_url {
-    ($path:ident) => {
-        escape_fmt(
-            &$path
-                .split('/')
-                .map(|segment| utf8_percent_encode(segment, PATH_SEGMENT).to_string())
-                .collect::<Vec<_>>()
-                .join("/"),
-        )
-        .to_string()
-        // Slashes are safe in a quoted attribute. Keep path separators literal.
-        .replace("&#x2f;", "/")
-    };
-}
-
-/// Returns HTML entity encoded formatter.
-///
-/// ```plain
-/// " => &quot;
-/// & => &amp;
-/// ' => &#x27;
-/// < => &lt;
-/// > => &gt;
-/// / => &#x2f;
-/// ```
-macro_rules! encode_file_name {
-    ($entry:ident) => {
-        escape_fmt(&$entry.file_name().to_string_lossy())
-    };
-}
-
 pub(crate) fn directory_listing(
     dir: &Directory,
     req: &HttpRequest,
+    path_filter: Option<&PathFilter>,
 ) -> Result<ServiceResponse, io::Error> {
-    let index_of = format!("Index of {}", req.path());
+    let display_path = percent_decode_str(req.path()).decode_utf8_lossy();
+    let index_of = format!("Index of {}", v_html5escape::escape_fmt(&display_path));
     let mut body = String::new();
-    let base = Path::new(req.path());
+
+    // The request path is already URL-encoded. Only the entry name needs percent-encoding.
+    let base = v_html5escape::escape_fmt(req.path().trim_end_matches('/'));
 
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
             let entry = entry.unwrap();
-            let p = match entry.path().strip_prefix(&dir.path) {
-                Ok(p) if cfg!(windows) => base.join(p).to_string_lossy().replace('\\', "/"),
-                Ok(p) => base.join(p).to_string_lossy().into_owned(),
-                Err(_) => continue,
+
+            if let Some(filter) = path_filter {
+                let entry_path = entry.path();
+                let Ok(relative_path) = entry_path.strip_prefix(&dir.base) else {
+                    continue;
+                };
+
+                if !filter(relative_path, req.head()) {
+                    continue;
+                }
+            }
+
+            let Ok(metadata) = entry.metadata() else {
+                continue;
             };
 
-            // if file is a directory, add '/' to the end of the name
-            if let Ok(metadata) = entry.metadata() {
-                if metadata.is_dir() {
-                    let _ = write!(
-                        body,
-                        "<li><a href=\"{}\">{}/</a></li>",
-                        encode_file_url!(p),
-                        encode_file_name!(entry),
-                    );
-                } else {
-                    let _ = write!(
-                        body,
-                        "<li><a href=\"{}\">{}</a></li>",
-                        encode_file_url!(p),
-                        encode_file_name!(entry),
-                    );
-                }
-            } else {
-                continue;
-            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let suffix = if metadata.is_dir() { "/" } else { "" };
+
+            let _ = write!(
+                body,
+                "<li><a href=\"{base}/{}\">{}{suffix}</a></li>",
+                utf8_percent_encode(&name, PATH_SEGMENT),
+                v_htmlescape::escape_fmt(&name),
+            );
         }
     }
 
