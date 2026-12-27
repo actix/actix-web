@@ -3,6 +3,7 @@
 use actix_http::uri::{PathAndQuery, Uri};
 use actix_router::Url;
 use actix_service::{Service, Transform};
+#[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
 use bytes::Bytes;
 #[cfg(feature = "unicode")]
@@ -134,6 +135,7 @@ impl NormalizePath {
     }
 }
 
+#[expect(deprecated, reason = "preserve the public ready future type")]
 impl<S, B> Transform<S, ServiceRequest> for NormalizePath
 where
     S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = Error>,
@@ -231,6 +233,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
+
     use actix_http::StatusCode;
     use actix_service::IntoService;
 
@@ -241,7 +245,7 @@ mod tests {
         web, App, HttpResponse,
     };
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_wrap() {
         let app = init_service(
             App::new()
@@ -277,7 +281,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn trim_trailing_slashes() {
         let app = init_service(
             App::new()
@@ -314,7 +318,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn trim_root_trailing_slashes_with_query() {
         let app = init_service(
             App::new().wrap(NormalizePath(TrailingSlash::Trim)).service(
@@ -334,7 +338,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn ensure_trailing_slash() {
         let app = init_service(
             App::new()
@@ -371,7 +375,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn ensure_root_trailing_slash_with_query() {
         let app = init_service(
             App::new()
@@ -393,7 +397,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn keep_trailing_slash_unchanged() {
         let app = init_service(
             App::new()
@@ -434,7 +438,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn scope_dynamic_tail_path_is_reindexed() {
         async fn handler(path: web::Path<String>) -> HttpResponse {
             HttpResponse::Ok().body(path.into_inner())
@@ -456,7 +460,7 @@ mod tests {
         assert_eq!(read_body(res).await, Bytes::from_static(b"uaie/iuaei"));
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn scope_static_prefix_skip_is_reindexed() {
         let app = init_service(
             App::new().service(
@@ -473,7 +477,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn no_path() {
         let app = init_service(
             App::new()
@@ -483,13 +487,13 @@ mod tests {
         .await;
 
         // This URI will be interpreted as an authority form, i.e. there is no path nor scheme
-        // (https://datatracker.ietf.org/doc/html/rfc7230#section-5.3.3)
+        // (https://www.rfc-editor.org/info/rfc7230/#section-5.3.3)
         let req = TestRequest::with_uri("eh").to_request();
         let res = call_service(&app, req).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_in_place_normalization() {
         let srv = |req: ServiceRequest| {
             assert_eq!("/v1/something", req.path());
@@ -515,7 +519,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn should_normalize_nothing() {
         const URI: &str = "/v1/something";
 
@@ -534,7 +538,7 @@ mod tests {
         assert!(res.status().is_success());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn should_normalize_no_trail() {
         let srv = |req: ServiceRequest| {
             assert_eq!("/v1/something", req.path());

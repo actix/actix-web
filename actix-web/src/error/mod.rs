@@ -55,53 +55,60 @@ pub enum UrlGenerationError {
 
 impl ResponseError for UrlGenerationError {}
 
-/// A set of errors that can occur during parsing urlencoded payloads
+/// A set of errors that can occur during parsing URL-encoded payloads
 #[derive(Debug, Display, Error, From)]
 #[non_exhaustive]
 pub enum UrlencodedError {
     /// Can not decode chunked transfer encoding.
-    #[display("Can not decode chunked transfer encoding.")]
+    #[display("Can not decode chunked transfer encoding")]
     Chunked,
 
     /// Payload size is larger than allowed. (default limit: 256kB).
     #[display(
-        "URL encoded payload is larger ({} bytes) than allowed (limit: {} bytes).",
+        "URL-encoded payload is larger ({} bytes) than allowed (limit: {} bytes)",
         size,
         limit
     )]
     Overflow { size: usize, limit: usize },
 
+    /// Payload size is larger than allowed; full size is unknown. (default limit: 256kB).
+    #[display("URL encoded payload is larger than allowed (limit: {} bytes)", limit)]
+    OverflowUnknownLength { limit: usize },
+
     /// Payload size is now known.
-    #[display("Payload size is now known.")]
+    #[display("Payload size is now known")]
     UnknownLength,
 
     /// Content type error.
-    #[display("Content type error.")]
+    #[display("Content type error")]
     ContentType,
 
     /// Parse error.
-    #[display("Parse error: {}.", _0)]
+    #[display("Parse error: {}", _0)]
     Parse(FormDeError),
 
     /// Encoding error.
-    #[display("Encoding error.")]
+    #[display("Encoding error")]
     Encoding,
 
     /// Serialize error.
-    #[display("Serialize error: {}.", _0)]
+    #[display("Serialize error: {}", _0)]
     Serialize(FormError),
 
     /// Payload error.
-    #[display("Error that occur during reading payload: {}.", _0)]
+    #[display("Error that occur during reading payload: {}", _0)]
     Payload(PayloadError),
 }
 
 impl ResponseError for UrlencodedError {
     fn status_code(&self) -> StatusCode {
         match self {
-            Self::Overflow { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Overflow { .. } | Self::OverflowUnknownLength { .. } => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             Self::UnknownLength => StatusCode::LENGTH_REQUIRED,
             Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Serialize(err) => err.status_code(),
             Self::Payload(err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
         }
@@ -114,14 +121,14 @@ impl ResponseError for UrlencodedError {
 pub enum JsonPayloadError {
     /// Payload size is bigger than allowed & content length header set. (default: 2MB)
     #[display(
-        "JSON payload ({} bytes) is larger than allowed (limit: {} bytes).",
+        "JSON payload ({} bytes) is larger than allowed (limit: {} bytes)",
         length,
         limit
     )]
     OverflowKnownLength { length: usize, limit: usize },
 
     /// Payload size is bigger than allowed but no content length header set. (default: 2MB)
-    #[display("JSON payload has exceeded limit ({} bytes).", limit)]
+    #[display("JSON payload has exceeded limit ({} bytes)", limit)]
     Overflow { limit: usize },
 
     /// Content type error
@@ -141,11 +148,7 @@ pub enum JsonPayloadError {
     Payload(PayloadError),
 }
 
-impl From<PayloadError> for JsonPayloadError {
-    fn from(err: PayloadError) -> Self {
-        Self::Payload(err)
-    }
-}
+impl_more::impl_enum_from!(PayloadError => JsonPayloadError::Payload);
 
 impl ResponseError for JsonPayloadError {
     fn status_code(&self) -> StatusCode {
@@ -155,6 +158,7 @@ impl ResponseError for JsonPayloadError {
                 limit: _,
             } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Overflow { limit: _ } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::ContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Serialize(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Payload(err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
@@ -218,6 +222,8 @@ impl ResponseError for ReadlinesError {
     fn status_code(&self) -> StatusCode {
         match *self {
             ReadlinesError::LimitOverflow => StatusCode::PAYLOAD_TOO_LARGE,
+            ReadlinesError::Payload(ref err) => err.status_code(),
+            ReadlinesError::ContentTypeError(ref err) => err.status_code(),
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -248,7 +254,7 @@ mod tests {
         let resp = JsonPayloadError::Overflow { limit: 0 }.error_response();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let resp = JsonPayloadError::ContentType.error_response();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     #[test]
@@ -262,6 +268,15 @@ mod tests {
 
     #[test]
     fn test_readlines_error() {
+        let resp = ReadlinesError::from(PayloadError::Overflow).error_response();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let resp = ReadlinesError::from(ContentTypeError::UnknownEncoding).error_response();
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        let resp = ReadlinesError::from(ContentTypeError::ParseError).error_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
         let resp = ReadlinesError::LimitOverflow.error_response();
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let resp = ReadlinesError::EncodingError.error_response();

@@ -6,7 +6,7 @@ use actix_http::{
     Uri,
 };
 use actix_rt::net::{ActixStream, TcpStream};
-use actix_service::{boxed, Service};
+use actix_service::{boxed, Service, ServiceExt as _};
 use base64::prelude::*;
 
 use crate::{
@@ -27,9 +27,9 @@ pub struct ClientBuilder<S = (), M = ()> {
     max_http_version: Option<http::Version>,
     stream_window_size: Option<u32>,
     conn_window_size: Option<u32>,
-    fundamental_headers: bool,
     default_headers: HeaderMap,
     timeout: Option<Duration>,
+    body_idle_timeout: Option<Duration>,
     connector: Connector<S>,
     middleware: M,
     local_address: Option<IpAddr>,
@@ -56,9 +56,9 @@ impl ClientBuilder {
             max_http_version: None,
             stream_window_size: None,
             conn_window_size: None,
-            fundamental_headers: true,
             default_headers: HeaderMap::new(),
             timeout: Some(Duration::from_secs(5)),
+            body_idle_timeout: None,
             connector: Connector::new(),
             middleware: (),
             local_address: None,
@@ -84,9 +84,9 @@ where
     {
         ClientBuilder {
             middleware: self.middleware,
-            fundamental_headers: self.fundamental_headers,
             default_headers: self.default_headers,
             timeout: self.timeout,
+            body_idle_timeout: self.body_idle_timeout,
             local_address: self.local_address,
             connector,
             max_http_version: self.max_http_version,
@@ -96,10 +96,11 @@ where
         }
     }
 
-    /// Set request timeout
+    /// Sets the time limit for receiving the response headers.
     ///
-    /// Request timeout is the total time before a response must be received.
-    /// Default value is 5 seconds.
+    /// [`Self::body_idle_timeout()`] limits the wait for response body data.
+    ///
+    /// The default is 5 seconds.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -108,6 +109,30 @@ where
     /// Disable request timeout.
     pub fn disable_timeout(mut self) -> Self {
         self.timeout = None;
+        self
+    }
+
+    /// Sets the time limit for socket reads while receiving response body data.
+    ///
+    /// The timer runs only while a read is pending. Each chunk resets the timeout. Time spent
+    /// processing a chunk is not counted.
+    ///
+    /// The idle timeout is disabled by default.
+    /// [`ClientResponse::body_idle_timeout()`](crate::ClientResponse::body_idle_timeout())
+    /// overrides this setting for one response.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// let client = awc::Client::builder()
+    ///     .timeout(Duration::from_secs(5))
+    ///     .body_idle_timeout(Duration::from_secs(30))
+    ///     .finish();
+    /// ```
+    pub fn body_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.body_idle_timeout = Some(timeout);
         self
     }
 
@@ -159,11 +184,13 @@ where
         self
     }
 
-    /// Do not add fundamental default request headers.
+    /// Returns the builder unchanged.
     ///
-    /// By default `Date` and `User-Agent` headers are set.
-    pub fn no_default_headers(mut self) -> Self {
-        self.fundamental_headers = false;
+    /// `awc` does not set `User-Agent` by default. Use [`Self::add_default_header`] to set it.
+    /// This method does not disable the `Date` header added by the HTTP/1 encoder.
+    #[doc(hidden)]
+    #[deprecated(note = "This method has no effect. Remove the call.")]
+    pub fn no_default_headers(self) -> Self {
         self
     }
 
@@ -236,12 +263,12 @@ where
     {
         ClientBuilder {
             middleware: NestTransform::new(self.middleware, mw),
-            fundamental_headers: self.fundamental_headers,
             max_http_version: self.max_http_version,
             stream_window_size: self.stream_window_size,
             conn_window_size: self.conn_window_size,
             default_headers: self.default_headers,
             timeout: self.timeout,
+            body_idle_timeout: self.body_idle_timeout,
             connector: self.connector,
             local_address: self.local_address,
             max_redirects: self.max_redirects,
@@ -285,7 +312,14 @@ where
         }
 
         let connector = DefaultConnector::new(connector.finish());
-        let connector = boxed::rc_service(self.middleware.new_transform(connector));
+        let connector = self.middleware.new_transform(connector);
+        let connector = match self.body_idle_timeout {
+            Some(dur) => boxed::rc_service(connector.map(move |res| match res {
+                ConnectResponse::Client(res) => ConnectResponse::Client(res.body_idle_timeout(dur)),
+                tunnel => tunnel,
+            })),
+            None => boxed::rc_service(connector),
+        };
 
         Client(ClientConfig {
             default_headers: Rc::new(self.default_headers),
@@ -298,6 +332,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(deprecated, reason = "test the deprecated method")]
+    fn no_default_headers_has_no_effect() {
+        let req = Client::new().get("/");
+        assert!(!req.headers().contains_key(header::USER_AGENT));
+
+        let client = ClientBuilder::new()
+            .add_default_header((header::USER_AGENT, "my-app"))
+            .no_default_headers()
+            .finish();
+
+        let req = client.get("/");
+        assert_eq!(req.headers().get(header::USER_AGENT).unwrap(), "my-app");
+    }
 
     #[test]
     fn client_basic_auth() {

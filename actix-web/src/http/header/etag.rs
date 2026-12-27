@@ -2,7 +2,7 @@ use super::{EntityTag, ETAG};
 
 crate::http::header::common_header! {
     /// `ETag` header, defined in
-    /// [RFC 7232 §2.3](https://datatracker.ietf.org/doc/html/rfc7232#section-2.3)
+    /// [RFC 7232 §2.3](https://www.rfc-editor.org/info/rfc7232/#section-2.3)
     ///
     /// The `ETag` header field in a response provides the current entity-tag
     /// for the selected representation, as determined at the conclusion of
@@ -44,9 +44,25 @@ crate::http::header::common_header! {
     ///     ETag(EntityTag::new_weak("xyzzy".to_owned()))
     /// );
     /// ```
-    (ETag, ETAG) => [EntityTag]
+    (ETag, ETAG) => [EntityTag, EntityTag::from_header]
 
     test_parse_and_format {
+        #[test]
+        fn opaque_tag_round_trips_through_etag_and_if_range() {
+            let raw = &b"\"a,\xe9\\\""[..];
+            let req = test::TestRequest::default()
+                .insert_header((ETAG, raw))
+                .insert_header((IF_RANGE, raw))
+                .finish();
+
+            let etag = ETag::parse(&req).unwrap();
+            let range = IfRange::parse(&req).unwrap();
+
+            assert_eq!(range, IfRange::EntityTag(etag.0.clone()));
+            assert_eq!(etag.try_into_value().unwrap().as_bytes(), raw);
+            assert_eq!(range.try_into_value().unwrap().as_bytes(), raw);
+        }
+
         // From the RFC
         crate::http::header::common_header_test!(test1,
             [b"\"xyzzy\""],

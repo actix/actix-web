@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, fmt};
+use std::fmt;
 
 use actix_http::{body::BoxBody, Response};
 
@@ -16,6 +16,9 @@ pub struct Error {
     cause: Box<dyn ResponseError>,
     response_mappers: Vec<Box<dyn Fn(HttpResponse) -> HttpResponse>>,
 }
+
+impl_more::forward_display!(Error => cause);
+impl_more::impl_leaf_error!(Error);
 
 impl Error {
     /// Returns the reference to the underlying `ResponseError`.
@@ -94,21 +97,9 @@ impl Error {
     }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.cause, f)
-    }
-}
-
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.cause)
-    }
-}
-
-impl StdError for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        None
     }
 }
 

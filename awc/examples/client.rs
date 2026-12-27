@@ -4,16 +4,27 @@ extern crate tls_rustls_0_23 as rustls;
 
 use std::{error::Error as StdError, sync::Arc};
 
-use actix_tls::connect::rustls_0_23::webpki_roots_cert_store;
 use rustls::ClientConfig;
+use rustls_platform_verifier::ConfigVerifierExt as _;
+use tracing_subscriber::{filter::LevelFilter, EnvFilter};
 
 #[actix_rt::main]
 async fn main() -> Result<(), Box<dyn StdError>> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .unwrap();
 
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(webpki_roots_cert_store())
-        .with_no_client_auth();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
+
+    let mut config = ClientConfig::with_platform_verifier();
 
     let protos = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     config.alpn_protocols = protos;

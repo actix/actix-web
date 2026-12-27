@@ -5,6 +5,8 @@ use super::{Guard, GuardContext};
 /// Creates a guard that matches requests targeting a specific host.
 ///
 /// # Matching Host
+/// The guard ignores ASCII case when it compares host names.
+///
 /// This guard will:
 /// - match against the `Host` header, if present;
 /// - fall-back to matching against the request target's host, if present;
@@ -97,7 +99,7 @@ impl Guard for HostGuard {
 
         match req_host_uri.host() {
             // fall through to scheme checks
-            Some(uri_host) if self.host == uri_host => {}
+            Some(uri_host) if self.host.eq_ignore_ascii_case(uri_host) => {}
 
             // Either:
             // - request's host does not match guard's host;
@@ -208,6 +210,21 @@ mod tests {
     }
 
     #[test]
+    fn host_ignores_ascii_case() {
+        for (host, value) in [
+            ("example.com", "Example.COM"),
+            ("example.com", "Example.com:8080"),
+            ("Example.com", "example.com"),
+        ] {
+            let req = TestRequest::default()
+                .insert_header((header::HOST, value))
+                .to_srv_request();
+
+            assert!(Host(host).check(&req.guard_ctx()), "{host} vs {value}");
+        }
+    }
+
+    #[test]
     fn host_without_header() {
         let req = TestRequest::default()
             .uri("www.rust-lang.org")
@@ -267,7 +284,7 @@ mod tests {
     #[test]
     fn host_guard_details_include_host_and_scheme() {
         let host = Host("example.com").scheme("https");
-        let details = host.details().expect("missing guard details");
+        let details = host.details().expect("Missing guard details");
 
         assert!(details.iter().any(|detail| match detail {
             crate::guard::GuardDetail::Headers(headers) => headers

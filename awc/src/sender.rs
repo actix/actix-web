@@ -66,7 +66,9 @@ impl From<PrepForSendingError> for SendRequestError {
     }
 }
 
-/// Future that sends request's payload and resolves to a server response.
+/// A future that sends an HTTP request and resolves to the server's response.
+///
+/// The client starts sending the request only when this future is polled.
 #[must_use = "futures do nothing unless polled"]
 pub enum SendClientRequest {
     Fut(

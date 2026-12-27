@@ -11,6 +11,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HttpDate(SystemTime);
 
+impl_more::impl_newtype_from_into!(HttpDate [<=>] SystemTime);
+
 impl FromStr for HttpDate {
     type Err = ParseError;
 
@@ -39,18 +41,6 @@ impl TryIntoHeaderValue for HttpDate {
         write!(wrt, "{}", self).unwrap();
 
         HeaderValue::from_maybe_shared(buf.split().freeze())
-    }
-}
-
-impl From<SystemTime> for HttpDate {
-    fn from(sys_time: SystemTime) -> HttpDate {
-        HttpDate(sys_time)
-    }
-}
-
-impl From<HttpDate> for SystemTime {
-    fn from(HttpDate(sys_time): HttpDate) -> SystemTime {
-        sys_time
     }
 }
 

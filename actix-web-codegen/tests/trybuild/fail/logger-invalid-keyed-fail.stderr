@@ -1,0 +1,59 @@
+error: invalid key 'x' for '%{...}a'; only '%{r}a' is supported
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:4:21
+  |
+4 |     let _ = logger!("%{x}a");
+  |                     ^^^^^^^
+
+error: unclosed '{' in logger format specifier
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:5:21
+  |
+5 |     let _ = logger!("%{User-Agent");
+  |                     ^^^^^^^^^^^^^^
+
+error: empty key in logger format specifier
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:6:21
+  |
+6 |     let _ = logger!("%{}i");
+  |                     ^^^^^^
+
+error: invalid character ' ' in logger format key 'Bad Key'; only ASCII letters, digits, '-', and '_' are allowed
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:7:21
+  |
+7 |     let _ = logger!("%{Bad Key}i");
+  |                     ^^^^^^^^^^^^^
+
+error: missing specifier suffix after '%{User-Agent}'
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:8:21
+  |
+8 |     let _ = logger!("%{User-Agent}");
+  |                     ^^^^^^^^^^^^^^^
+
+error: unknown logger format suffix 'z' for '%{User-Agent}'; expected one of: a, i, o, e, r, U, xi, xo
+ --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:9:21
+  |
+9 |     let _ = logger!("%{User-Agent}z");
+  |                     ^^^^^^^^^^^^^^^^
+
+error: incomplete logger format suffix 'x' for '%{User-Agent}'; expected 'xi' or 'xo'
+  --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:10:21
+   |
+10 |     let _ = logger!("%{User-Agent}x");
+   |                     ^^^^^^^^^^^^^^^^
+
+error: unknown logger format suffix 'xz' for '%{User-Agent}'; expected one of: a, i, o, e, r, U, xi, xo
+  --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:11:21
+   |
+11 |     let _ = logger!("%{User-Agent}xz");
+   |                     ^^^^^^^^^^^^^^^^^
+
+error: invalid key 'other' for '%{...}r'; only '%{redacted}r' and '%{redacted:...}r' are supported
+  --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:12:21
+   |
+12 |     let _ = logger!("%{other}r");
+   |                     ^^^^^^^^^^^
+
+error: invalid key 'other' for '%{...}U'; only '%{redacted}U' and '%{redacted:...}U' are supported
+  --> tests/trybuild/fail/logger-invalid-keyed-fail.rs:13:21
+   |
+13 |     let _ = logger!("%{other}U");
+   |                     ^^^^^^^^^^^

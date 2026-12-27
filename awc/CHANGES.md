@@ -2,11 +2,64 @@
 
 ## Unreleased
 
-- Add camel-case header controls to `WebsocketsRequest` via `camel_case_headers()` and `set_camel_case_headers()`. [#3953]
-- Update `hickory-resolver` dependency to `0.26.1`.
-- Update `rand` dependency to `0.10`.
+## 3.12.0
 
-[#3953]: https://github.com/actix/actix-web/pull/3953
+- The HTTP/1.1 client now reads response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.
+- The HTTP/1 client now skips interim responses, including `103 Early Hints`.
+- The HTTP/1 connection pool now releases the slot as soon as a close-delimited body ends.
+- The HTTP/1 client now reports an incomplete response if the connection closes during the status line or headers.
+- The HTTP/1 client now reads responses during uploads.
+- The HTTP/1 client no longer reuses connections with unfinished requests.
+- The HTTP/1.1 client now waits up to one second for `100 Continue` before sending the body of a request with `Expect: 100-continue`.
+- HTTP/1 uploads now continue when a successful streaming response includes `Connection: close`.
+- The HTTP/1 client now waits up to one second for the rest of a partial response head after an upload write failure.
+- The `Redirect` middleware now returns the redirect response when it cannot replay the required request body.
+- The `WebsocketsRequest::connect()` method now returns an error instead of panicking on invalid protocol header values.
+- The `WebsocketsRequest::{basic_auth, bearer_auth}()` methods now replace existing `Authorization` header values.
+- The `Client::ws()` method now preserves repeated default headers during handshakes.
+- The `ClientResponse::timeout()` method now ends the response stream after one timeout error.
+- The `ClientResponse::timeout()` method now cancels the deadline at EOF.
+- Add `{ClientBuilder, ClientResponse}::body_idle_timeout()` methods to limit the wait for each response body read.
+- The HTTP/1 client now retains non-default ports in the `Host` header, including HTTP on port 443 and HTTPS on port 80.
+- The `ClientRequest::cookie()` method now preserves existing `Cookie` header values.
+- The `Client::request_from()` method now preserves repeated header values unless the client has a default for that header.
+- Add `ConnectRequest::append_header()` method for middleware to append HTTP and WebSocket request headers.
+- Deprecate `ClientBuilder::no_default_headers()` method. It has no effect.
+- The `TestResponse::finish()` method now preserves existing `Set-Cookie` headers when adding cookies.
+
+## 3.11.3
+
+- Retain the extra headers of a `FrozenClientRequest` set by `send_json()` and `send_form()`, when following a redirect.
+- Remove any explicit `Host` headers when redirected to another origin.
+- Remove the `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` headers (and `Expect` when the redirected request has no body) when a redirect changes the method to `GET`.
+- Cross-origin redirect responses are no longer followed when `ClientRequest::address()` is set. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Add the optional `ClientRequest::address()` to the connection pool key. [GHSA-9pph-vqmg-8283](https://github.com/actix/actix-web/security/advisories/GHSA-9pph-vqmg-8283)
+- Passing huge limits above to `Connector::limit()` now panics.
+- Fix bahavior of `Connector::limit(0)` on 32-bit targets.
+
+## 3.11.2
+
+- Report an incomplete body when the response stream closes unexpectedly.
+
+## 3.11.1
+
+- Use the same request method and body when following a 301 or 302 redirect for methods other than `POST`, aligning with RFC 9110 and Fetch specs.
+
+## 3.11.0
+
+- Add `Client::query()` method for constructing HTTP `QUERY` requests.
+- Minimum supported Rust version (MSRV) is now 1.89.
+
+## 3.10.0
+
+- Parse all `Connection` header options when validating WebSocket handshakes.
+- Update `zstd` dependency to `0.14`.
+- Update `brotli` dependency to `9`.
+
+## 3.9.0
+
+- Add camel-case header controls to `WebsocketsRequest` via `camel_case_headers()` and `set_camel_case_headers()`.
+- Update `hickory-resolver` dependency to `0.26`.
 
 ## 3.8.2
 

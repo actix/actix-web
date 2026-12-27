@@ -54,9 +54,12 @@ impl ResponseHead {
         }
     }
 
-    /// Set connection type of the message
+    /// Sets the connection type of the response, replacing any previous setting.
     #[inline]
     pub fn set_connection_type(&mut self, ctype: ConnectionType) {
+        self.flags
+            .remove(Flags::CLOSE | Flags::KEEP_ALIVE | Flags::UPGRADE);
+
         match ctype {
             ConnectionType::Close => self.flags.insert(Flags::CLOSE),
             ConnectionType::KeepAlive => self.flags.insert(Flags::KEEP_ALIVE),
@@ -176,16 +179,22 @@ impl BoxedResponsePool {
     /// Get message from the pool.
     #[inline]
     fn get_message(&self, status: StatusCode) -> BoxedResponseHead {
+        #[cold]
+        fn alloc_message(status: StatusCode) -> BoxedResponseHead {
+            BoxedResponseHead {
+                head: Some(Box::new(ResponseHead::new(status))),
+            }
+        }
+
         if let Some(mut head) = self.0.borrow_mut().pop() {
             head.reason = None;
             head.status = status;
+            head.version = Version::HTTP_11;
             head.headers.clear();
             head.flags = Flags::empty();
             BoxedResponseHead { head: Some(head) }
         } else {
-            BoxedResponseHead {
-                head: Some(Box::new(ResponseHead::new(status))),
-            }
+            alloc_message(status)
         }
     }
 
@@ -212,10 +221,23 @@ mod tests {
     use crate::{
         h1::H1Service,
         header::{HeaderName, HeaderValue},
-        Error, Request, Response, ServiceConfig,
+        Error, Request, Response, ServiceConfig, Version,
     };
 
-    #[actix_rt::test]
+    #[test]
+    fn pooled_response_head_resets_version() {
+        let mut res = Response::ok();
+        res.head_mut().version = Version::HTTP_10;
+        drop(res);
+
+        let res = Response::ok();
+        assert_eq!(
+            (res.head().version, res.keep_alive()),
+            (Version::HTTP_11, true)
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn camel_case_headers() {
         let mut srv = actix_http_test::test_server(|| {
             H1Service::with_config(ServiceConfig::default(), |req: Request| async move {
@@ -238,7 +260,7 @@ mod tests {
 
         let mut stream = net::TcpStream::connect(srv.addr()).unwrap();
         stream
-            .write_all(b"GET /camel HTTP/1.1\r\nConnection: Close\r\n\r\n")
+            .write_all(b"GET /camel HTTP/1.1\r\nHost: localhost\r\nConnection: Close\r\n\r\n")
             .unwrap();
         let mut data = vec![];
         let _ = stream.read_to_end(&mut data).unwrap();
@@ -252,7 +274,7 @@ mod tests {
 
         let mut stream = net::TcpStream::connect(srv.addr()).unwrap();
         stream
-            .write_all(b"GET /lower HTTP/1.1\r\nConnection: Close\r\n\r\n")
+            .write_all(b"GET /lower HTTP/1.1\r\nHost: localhost\r\nConnection: Close\r\n\r\n")
             .unwrap();
         let mut data = vec![];
         let _ = stream.read_to_end(&mut data).unwrap();

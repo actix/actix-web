@@ -55,10 +55,12 @@
 //! - SSL support using OpenSSL or Rustls
 //! - Middlewares ([Logger, Session, CORS, etc](middleware))
 //! - Integrates with the [`awc` HTTP client](https://docs.rs/awc/)
-//! - Runs on stable Rust 1.88+
+//! - Runs on stable Rust 1.89+
 //!
 //! # Crate Features
-//! - `cookies` - cookies support (enabled by default)
+//! - `cookies` - cookie (v0.16) support (enabled by default)
+//! - `cookies-0_18` - cookie (v0.18) support through `cookie_0_18` and methods ending in `_0_18`.
+//!   Both cookie features can be enabled together.
 //! - `macros` - routing and runtime macros (enabled by default)
 //! - `compress-brotli` - brotli content encoding compression support (enabled by default)
 //! - `compress-gzip` - gzip and deflate content encoding compression support (enabled by default)
@@ -83,10 +85,16 @@
 #![doc(html_favicon_url = "https://actix.rs/favicon.ico")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(all(test, feature = "macros"))]
+extern crate self as actix_web;
+
 pub use actix_http::{body, HttpMessage};
 #[cfg(feature = "cookies")]
 #[doc(inline)]
 pub use cookie;
+#[cfg(feature = "cookies-0_18")]
+#[doc(inline)]
+pub use cookie_0_18;
 pub use mime;
 mod app;
 mod app_service;
@@ -143,19 +151,20 @@ macro_rules! codegen_reexport {
     };
 }
 
+codegen_reexport!(connect);
+codegen_reexport!(delete);
+codegen_reexport!(get);
+codegen_reexport!(head);
 codegen_reexport!(main);
-codegen_reexport!(test);
+codegen_reexport!(options);
+codegen_reexport!(patch);
+codegen_reexport!(post);
+codegen_reexport!(put);
+codegen_reexport!(query);
 codegen_reexport!(route);
 codegen_reexport!(routes);
-codegen_reexport!(head);
-codegen_reexport!(get);
-codegen_reexport!(post);
-codegen_reexport!(patch);
-codegen_reexport!(put);
-codegen_reexport!(delete);
-codegen_reexport!(trace);
-codegen_reexport!(connect);
-codegen_reexport!(options);
 codegen_reexport!(scope);
+codegen_reexport!(test);
+codegen_reexport!(trace);
 
 pub(crate) type BoxError = Box<dyn std::error::Error>;

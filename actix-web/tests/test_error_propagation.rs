@@ -1,6 +1,8 @@
-use std::sync::Arc;
+use std::{
+    future::{ready, Ready},
+    sync::Arc,
+};
 
-use actix_utils::future::{ok, Ready};
 use actix_web::{
     dev::{forward_ready, Service, ServiceRequest, ServiceResponse, Transform},
     get,
@@ -15,13 +17,9 @@ use futures_util::lock::Mutex;
 #[derive(Debug, Clone)]
 pub struct MyError;
 
-impl ResponseError for MyError {}
+impl_more::impl_display!(MyError: "A custom error");
 
-impl std::fmt::Display for MyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "A custom error")
-    }
-}
+impl ResponseError for MyError {}
 
 #[get("/test")]
 async fn test() -> Result<actix_web::HttpResponse, actix_web::error::Error> {
@@ -44,10 +42,10 @@ where
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
-        ok(Middleware {
+        ready(Ok(Middleware {
             was_error: self.0.clone(),
             service,
-        })
+        }))
     }
 }
 
@@ -82,7 +80,7 @@ where
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn error_cause_should_be_propagated_to_middlewares() {
     let lock = Arc::new(Mutex::new(None));
     let spy_middleware = SpyMiddleware(lock.clone());
@@ -137,7 +135,7 @@ async fn cors_like_middleware<B>(
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn error_response_mapper_allows_cors_like_middleware_to_augment_errors() {
     let srv = actix_test::start(|| {
         App::new()

@@ -1,13 +1,13 @@
-use std::fmt::{self, Display, Write};
+use std::fmt::{self, Display};
 
 use super::{
     from_one_raw_str, EntityTag, Header, HeaderName, HeaderValue, HttpDate, InvalidHeaderValue,
-    TryIntoHeaderValue, Writer,
+    TryIntoHeaderValue,
 };
 use crate::{error::ParseError, http::header, HttpMessage};
 
 /// `If-Range` header, defined
-/// in [RFC 7233 §3.2](https://datatracker.ietf.org/doc/html/rfc7233#section-3.2)
+/// in [RFC 7233 §3.2](https://www.rfc-editor.org/info/rfc7233/#section-3.2)
 ///
 /// If a client has a partial copy of a representation and wishes to have
 /// an up-to-date copy of the entire representation, it could use the
@@ -73,15 +73,11 @@ impl Header for IfRange {
     where
         T: HttpMessage,
     {
-        let etag: Result<EntityTag, _> = from_one_raw_str(msg.headers().get(&header::IF_RANGE));
-        if let Ok(etag) = etag {
-            return Ok(IfRange::EntityTag(etag));
-        }
-        let date: Result<HttpDate, _> = from_one_raw_str(msg.headers().get(&header::IF_RANGE));
-        if let Ok(date) = date {
-            return Ok(IfRange::Date(date));
-        }
-        Err(ParseError::Header)
+        let value = msg.headers().get(Self::name());
+
+        EntityTag::from_header(value)
+            .map(Self::EntityTag)
+            .or_else(|_| from_one_raw_str(value).map(Self::Date))
     }
 }
 
@@ -98,9 +94,10 @@ impl TryIntoHeaderValue for IfRange {
     type Error = InvalidHeaderValue;
 
     fn try_into_value(self) -> Result<HeaderValue, Self::Error> {
-        let mut writer = Writer::new();
-        let _ = write!(&mut writer, "{}", self);
-        HeaderValue::from_maybe_shared(writer.take())
+        match self {
+            Self::EntityTag(tag) => tag.try_into_value(),
+            Self::Date(date) => date.try_into_value(),
+        }
     }
 }
 
