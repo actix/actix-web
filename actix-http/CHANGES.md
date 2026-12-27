@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `HttpMessage::content_type()` method now returns `Option<&str>` instead of `""` when the header is missing or invalid UTF-8.
+
 ## 3.24.0
 
 - HTTP/1 connections now stay open for pipelined requests queued behind an empty response.

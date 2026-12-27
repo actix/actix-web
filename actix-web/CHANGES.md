@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `HttpMessage::content_type()` method (and its `HttpRequest` and `ServiceRequest` implementations) now returns `Option<&str>` instead of `""` when the header is missing or invalid UTF-8.
+
 ## 4.25.0
 
 - The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
