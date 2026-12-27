@@ -103,6 +103,9 @@ impl<S> ClientResponse<S> {
 
     /// Sets a deadline for reading the entire response body, starting now.
     ///
+    /// If the deadline expires, the stream returns an [I/O error](PayloadError::Io) with
+    /// [`ErrorKind::TimedOut`](std::io::ErrorKind::TimedOut) and ends.
+    ///
     /// This deadline is independent of [`Self::body_idle_timeout()`]. Both are disabled by default.
     pub fn timeout(self, dur: Duration) -> Self {
         let timeout = match self.timeout {
@@ -260,9 +263,27 @@ where
     type Item = Result<Bytes, PayloadError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.project();
-        this.timeout.poll_timeout(cx)?;
-        this.idle_timeout.poll_next(this.payload, cx)
+        let mut this = self.project();
+
+        let next = match this.timeout.poll_timeout(cx) {
+            Ok(()) => this.idle_timeout.poll_next(this.payload.as_mut(), cx),
+            Err(err) => {
+                this.payload.set(Payload::None);
+                Poll::Ready(Some(Err(err)))
+            }
+        };
+
+        if matches!(next, Poll::Ready(None)) {
+            this.payload.set(Payload::None);
+        }
+
+        // Both timeouts replace the payload with an empty one.
+        if matches!(*this.payload, Payload::None) {
+            *this.timeout = ResponseTimeout::default();
+            *this.idle_timeout = IdleTimeout::default();
+        }
+
+        next
     }
 }
 
@@ -280,6 +301,40 @@ mod tests {
     assert_impl_all!(ClientResponse: Unpin);
     assert_impl_all!(ClientResponse<()>: Unpin);
     assert_impl_all!(ClientResponse<AnyBody>: Unpin);
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_ends_stream_after_one_error() {
+        let mut res = TestResponse::default()
+            .set_payload("ready")
+            .finish()
+            .timeout(Duration::from_secs(1));
+
+        advance(Duration::from_secs(2)).await;
+
+        assert!(matches!(
+            res.next().await,
+            Some(Err(PayloadError::Io(err))) if err.kind() == io::ErrorKind::TimedOut
+        ));
+
+        let next = res.next().await;
+        assert!(next.is_none(), "expected end of stream, got {next:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_does_not_fire_after_eof() {
+        let mut res = TestResponse::default()
+            .set_payload("ready")
+            .finish()
+            .timeout(Duration::from_secs(1));
+
+        assert_eq!(res.next().await.unwrap().unwrap(), "ready");
+        assert!(res.next().await.is_none());
+
+        advance(Duration::from_secs(2)).await;
+
+        let next = res.next().await;
+        assert!(next.is_none(), "expected end of stream, got {next:?}");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn body_idle_timeout_excludes_consumer_processing_time() {

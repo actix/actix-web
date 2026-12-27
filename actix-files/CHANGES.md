@@ -3,12 +3,16 @@
 ## Unreleased
 
 - Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
-- Stop `ChunkedReadFile` from panicking when polled again after a read error.
-- Apply `Files::path_filter()` to default directory listings. [#3207]
-- Apply `Files::path_filter()` to index files before serving them for directory requests.
-- Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.
 
-[#3207]: https://github.com/actix/actix-web/issues/3207
+## 0.7.11
+
+- The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
+- The `Files::path_filter()` method now filters index files served for directory requests.
+- The `Files::path_filter()` method now filters default directory listings.
+- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original.
+- The `ChunkedReadFile` stream no longer panics when polled after a read error.
+- Directory listing links now preserve percent-encoded paths.
+- Directory listing titles and headings now show decoded paths.
 
 ## 0.7.10
 

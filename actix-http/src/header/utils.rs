@@ -159,10 +159,8 @@ where
 
     for h in all {
         result.extend(
-            split_list_elements(h.as_bytes())
+            list_elements(h.as_bytes())
                 .filter_map(|item| std::str::from_utf8(item).ok())
-                .map(|item| item.trim_matches([' ', '\t']))
-                .filter(|item| !item.is_empty())
                 .filter_map(|item| item.parse().ok()),
         );
     }
@@ -170,29 +168,32 @@ where
     Ok(result)
 }
 
-/// Splits a field value on the commas that are outside quoted strings.
+/// Yields trimmed, nonempty elements from one comma-separated field line.
 ///
-/// A backslash inside a quoted string escapes the next character (a quoted-pair), so an
-/// escaped double quote does not end the quoted string.
-fn split_list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// Commas inside quoted strings do not split elements. The returned slices preserve quotes and
+/// backslash escapes.
+pub(crate) fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut quoted = false;
     let mut escaped = false;
 
-    value.split(move |&byte| {
-        if escaped {
-            escaped = false;
-            return false;
-        }
+    value
+        .split(move |&byte| {
+            if escaped {
+                escaped = false;
+                return false;
+            }
 
-        match byte {
-            b'\\' if quoted => escaped = true,
-            b'"' => quoted = !quoted,
-            b',' if !quoted => return true,
-            _ => {}
-        }
+            match byte {
+                b'\\' if quoted => escaped = true,
+                b'"' => quoted = !quoted,
+                b',' if !quoted => return true,
+                _ => {}
+            }
 
-        false
-    })
+            false
+        })
+        .map(|item| item.trim_ascii())
+        .filter(|item| !item.is_empty())
 }
 
 /// Reads a single string when parsing a header.
@@ -335,6 +336,15 @@ mod tests {
             display_comma_delimited(&parts).to_string(),
             r#"one, "two,three""#
         );
+    }
+
+    #[test]
+    fn list_elements_preserves_quoted_and_non_utf8_bytes() {
+        let mut items = list_elements(b", \tcustom=\"a\\\", b\" , , \xff\t,");
+
+        assert_eq!(items.next(), Some(br#"custom="a\", b""#.as_slice()));
+        assert_eq!(items.next(), Some(b"\xff".as_slice()));
+        assert_eq!(items.next(), None);
     }
 
     #[test]

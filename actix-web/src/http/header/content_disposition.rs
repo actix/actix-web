@@ -406,6 +406,11 @@ impl ContentDisposition {
         };
 
         while !left.is_empty() {
+            if let Some(rest) = left.strip_prefix(';') {
+                left = rest.trim_start();
+                continue;
+            }
+
             let (param_name, new_left) = split_once_and_trim(left, '=');
             if param_name.is_empty() || param_name == "*" || new_left.is_empty() {
                 return Err(crate::error::ParseError::Header);
@@ -960,6 +965,20 @@ mod tests {
             ))],
         };
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_from_raw_empty_parameters() {
+        for (raw, filename) in [
+            ("attachment;; filename=\"x.pdf\"", "x.pdf"),
+            ("attachment; ; filename=\"x.pdf\"", "x.pdf"),
+            ("form-data; name=a;; filename=b", "b"),
+            ("attachment; ;;\tfilename=\"a;;b\";;", "a;;b"),
+        ] {
+            let parsed = ContentDisposition::from_raw(&HeaderValue::from_static(raw)).unwrap();
+
+            assert_eq!(parsed.get_filename(), Some(filename), "{raw}");
+        }
     }
 
     #[test]

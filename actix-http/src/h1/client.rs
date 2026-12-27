@@ -96,7 +96,7 @@ impl ClientCodec {
         self.inner.conn_type == ConnectionType::KeepAlive
     }
 
-    /// Check last request's message type
+    /// Returns the message type of the current response.
     pub fn message_type(&self) -> MessageType {
         if self.inner.flags.contains(Flags::STREAM) {
             MessageType::Stream
@@ -144,6 +144,8 @@ impl Decoder for ClientCodec {
                     conn_type
                 };
             }
+
+            self.inner.flags.remove(Flags::STREAM);
 
             if self.inner.flags.contains(Flags::CONNECT) && req.status.is_success() {
                 // RFC 9112 §6.3: the tunnel starts right after the headers. Its bytes are
@@ -276,7 +278,10 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                 )?;
             }
             Message::Chunk(Some(bytes)) => {
-                self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                // The chunked encoder treats an empty slice as EOF.
+                if !bytes.is_empty() {
+                    self.inner.encoder.encode_chunk(bytes.as_ref(), dst)?;
+                }
             }
             Message::Chunk(None) => {
                 self.inner.encoder.encode_eof(dst)?;
@@ -291,6 +296,28 @@ mod tests {
     use bytes::BytesMut;
 
     use super::*;
+    use crate::RequestHead;
+
+    #[tokio::test(flavor = "local")]
+    async fn empty_chunk_does_not_end_chunked_request() {
+        let mut codec = ClientCodec::default();
+        let mut buf = BytesMut::new();
+        let mut head = RequestHead::default();
+        head.method = Method::POST;
+
+        codec
+            .encode(Message::Item((head.into(), BodySize::Stream)), &mut buf)
+            .unwrap();
+        buf.clear();
+
+        for chunk in [Bytes::from("ab"), Bytes::new(), Bytes::from("cd")] {
+            codec.encode(Message::Chunk(Some(chunk)), &mut buf).unwrap();
+        }
+
+        codec.encode(Message::Chunk(None), &mut buf).unwrap();
+
+        assert_eq!(buf, "2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n");
+    }
 
     fn codec_after_request(method: Method) -> ClientCodec {
         let mut codec = ClientCodec::default();
@@ -313,6 +340,32 @@ mod tests {
         let mut buf = BytesMut::from(response);
         codec.decode(&mut buf).unwrap().expect("response head");
         (codec.into_payload_codec(), buf)
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn message_type_after_upgrade() {
+        for (response, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+                MessageType::Payload,
+            ),
+            ("HTTP/1.1 204 No Content\r\n\r\n", MessageType::None),
+        ] {
+            let mut codec = ClientCodec::default();
+            let mut buf = BytesMut::from(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n",
+            );
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), MessageType::Stream);
+
+            let mut payload = codec.into_payload_codec();
+            assert!(payload.decode_eof(&mut buf).unwrap().is_none());
+
+            let mut codec = payload.into_message_codec();
+            buf.extend_from_slice(response.as_bytes());
+            codec.decode(&mut buf).unwrap().unwrap();
+            assert_eq!(codec.message_type(), expected);
+        }
     }
 
     #[tokio::test(flavor = "local")]

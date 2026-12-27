@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::{common_header, ContentEncoding, Encoding, Preference, Quality, QualityItem};
 use crate::http::header;
 
@@ -100,56 +98,51 @@ impl AcceptEncoding {
     ///
     /// [`Vary`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Vary
     pub fn negotiate<'a>(&self, supported: impl Iterator<Item = &'a Encoding>) -> Option<Encoding> {
-        // 1. If no Accept-Encoding field is in the request, any content-coding is considered
-        // acceptable by the user agent.
+        // Keep the server's order for wildcard matches.
+        let supported = supported.collect::<Vec<_>>();
 
-        let supported_set = supported.collect::<HashSet<_>>();
-
-        if supported_set.is_empty() {
+        if supported.is_empty() {
             return None;
         }
 
-        if self.0.is_empty() {
-            // though it is not recommended to encode in this case, return identity encoding
-            return Some(Encoding::identity());
-        }
-
-        // 2. If the representation has no content-coding, then it is acceptable by default unless
+        // If the representation has no content-coding, then it is acceptable by default unless
         // specifically excluded by the Accept-Encoding field stating either "identity;q=0" or
         // "*;q=0" without a more specific entry for "identity".
 
         let acceptable_items = self.ranked_items().collect::<Vec<_>>();
 
-        let identity_acceptable = is_identity_acceptable(&acceptable_items);
-        let identity_supported = supported_set.contains(&Encoding::identity());
+        let can_use_identity =
+            supported.contains(&&Encoding::identity()) && is_identity_acceptable(&acceptable_items);
 
-        if identity_acceptable && identity_supported && supported_set.len() == 1 {
+        // Try named encodings in descending order of quality before using a fallback.
+        let mut wildcard = false;
+
+        for pref in acceptable_items {
+            if pref.quality == Quality::ZERO {
+                // All remaining items also have q=0, so skip to the fallback checks.
+                break;
+            }
+
+            match pref.item {
+                Preference::Specific(enc) if supported.contains(&&enc) => return Some(enc),
+                Preference::Any => wildcard = true,
+                _ => {}
+            }
+        }
+
+        if can_use_identity {
             return Some(Encoding::identity());
         }
 
-        // 3. If the representation's content-coding is one of the content-codings listed in the
-        // Accept-Encoding field, then it is acceptable unless it is accompanied by a qvalue of 0.
-
-        // 4. If multiple content-codings are acceptable, then the acceptable content-coding with
-        // the highest non-zero qvalue is preferred.
-
-        let matched = acceptable_items
-            .into_iter()
-            .filter(|q| q.quality > Quality::ZERO)
-            // search relies on item list being in descending order of quality
-            .find(|q| {
-                let enc = &q.item;
-                matches!(enc, Preference::Specific(enc) if supported_set.contains(enc))
-            })
-            .map(|q| q.item);
-
-        match matched {
-            Some(Preference::Specific(enc)) => Some(enc),
-
-            _ if identity_acceptable => Some(Encoding::identity()),
-
-            _ => None,
+        if wildcard {
+            // A wildcard only matches unlisted encodings, so it cannot override a q=0 rejection.
+            return supported
+                .into_iter()
+                .find(|enc| !self.0.iter().any(|q| q.item.item() == Some(*enc)))
+                .cloned();
         }
+
+        None
     }
 
     /// Extracts the most preferable encoding, accounting for [q-factor weighting].
@@ -345,6 +338,7 @@ mod tests {
 
         let accept = accept_encoding!();
         assert_negotiates!(accept, [] => None);
+        assert_negotiates!(accept, [GZIP] => None);
         assert_negotiates!(accept, [IDENTITY] => Some(IDENTITY));
         assert_negotiates!(accept, [GZIP, IDENTITY] => Some(IDENTITY));
 
@@ -352,12 +346,25 @@ mod tests {
         assert_negotiates!(accept, [IDENTITY] => None);
 
         let accept = accept_encoding!("*;q=0");
+        assert_negotiates!(accept, [GZIP] => None);
         assert_negotiates!(accept, [IDENTITY] => None);
 
         let accept = accept_encoding!("gzip");
+        assert_negotiates!(accept, [BR] => None);
+        assert_negotiates!(accept, [GZIP] => Some(GZIP));
         assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));
         assert_negotiates!(accept, [BR, IDENTITY] => Some(IDENTITY));
         assert_negotiates!(accept, [BR, GZIP, IDENTITY] => Some(GZIP));
+
+        let accept = accept_encoding!("*");
+        assert_negotiates!(accept, [GZIP] => Some(GZIP));
+        assert_negotiates!(accept, [GZIP, BR] => Some(GZIP));
+        assert_negotiates!(accept, [BR, GZIP] => Some(BR));
+        assert_negotiates!(accept, [GZIP, IDENTITY] => Some(IDENTITY));
+
+        let accept = accept_encoding!("gzip;q=0", "*");
+        assert_negotiates!(accept, [GZIP] => None);
+        assert_negotiates!(accept, [GZIP, BR] => Some(BR));
 
         let accept = accept_encoding!("gzip", "identity;q=0");
         assert_negotiates!(accept, [GZIP, IDENTITY] => Some(GZIP));

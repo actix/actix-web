@@ -2,14 +2,48 @@
 
 ## Unreleased
 
-- Redact `Authorization`, `Proxy-Authorization`, and `Cookie` values in `ServiceRequest`'s `Debug` output.
-- Add `dev::AppConfig::{new, with_secure, with_host}()` for custom servers.
-- Add `Compress::with_predicate()` method for customizing when compression is applied.
-- Deprecate `dev::AppConfig::__priv_test_new()` in favor of `dev::AppConfig::new()`.
-- Mark `dev::AppConfig` and its getters as `#[must_use]`.
-- Add `ContentDisposition::inline()`.
-- Quote and escape `Content-Disposition` field names when needed to preserve the name and subsequent parameters.
-- `ContentDisposition::attachment()` and `ContentDisposition::inline()` now replace non-ASCII characters and ASCII controls except horizontal tabs with `_` in `filename` and preserve the original name in `filename*`.
+## 4.25.0
+
+- The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
+- A `Route` instance used as a default service now checks all guards, including the HTTP method.
+- Routing now returns `405 Method Not Allowed` with an `Allow` header only for method mismatches.
+- Missing paths in guarded scopes and failed non-method guards now return `404 Not Found` unless a method mismatch also occurs.
+- The `Header()` guard now matches any value of a repeated header.
+- The `Host()` guard now ignores ASCII case in host names.
+- The `web::redirect()` function and the `Redirect::new()` constructor now accept source paths with or without a leading slash.
+- The `Debug` implementation for the `ServiceRequest` struct now redacts `Authorization`, `Proxy-Authorization`, and `Cookie` header values.
+- The `Logger` middleware now replaces every occurrence of custom request and response labels.
+- The `Logger` middleware now prints lone `%` signs and unknown format specifiers literally.
+- The `AcceptEncoding::negotiate()` method no longer selects `identity` if the server does not support it or the client excludes it.
+- The `AcceptEncoding::negotiate()` method now uses wildcards to select a supported fallback encoding.
+- The `Acceptable` guard now matches wildcard patterns such as `image/*` against concrete types such as `image/png`.
+- The `Acceptable` guard now compares structured suffixes such as `+json` and `+xml` in exact matches.
+- The `Acceptable` guard no longer treats `Accept: application/*+xml` as `application/*`.
+- Add `Compress::with_predicate()` method to control compression based on the response's `Content-Type` header.
+- The `web::Query` extractor now honors error handlers registered through the `web::Data<web::QueryConfig>` wrapper.
+- The `web::Form` extractor now decodes percent-encoded bytes using the declared single-byte charset.
+- The `web::Readlines` stream now splits UTF-16 bodies only at complete newlines.
+- The `DefaultHeaders::add()` method now preserves repeated defaults for missing headers. Only the first `Content-Type` value applies.
+- The `HttpResponse::cookies()` method now returns valid cookies even after a non-ASCII `Set-Cookie` header.
+- The `HttpResponseBuilder::{finish, body, message_body}()` methods now panic on reuse, even after a header error.
+- Add `{HttpResponse, ServiceResponse}::take_error()` methods.
+- The `ContentDisposition::attachment()` constructor now replaces non-ASCII and control characters except horizontal tabs with `_` in `filename`. When a replacement occurs, `filename*` preserves the original.
+- Add `ContentDisposition::inline()` constructor with the same filename handling as the `ContentDisposition::attachment()` constructor.
+- The `Content-Disposition` header now quotes and escapes the `name` parameter as needed.
+- The `ContentDisposition::from_raw()` associated function now skips empty parameters.
+- The `Content-Range` header parser now rejects byte ranges ending at or beyond the total length.
+- The `Content-Range` header parser now requires a numeric total length for unsatisfied byte ranges.
+- The `Range` header parser now matches the `bytes` unit case-insensitively.
+- The `If-Match` and `If-None-Match` header parsers now preserve valid entity tags after a stray quote.
+- The `Cache-Control` header parser now caps `max-age`, `s-maxage`, `max-stale`, and `min-fresh` at `u32::MAX`.
+- Add `dev::AppConfig::new()` constructor for custom servers.
+- Add `dev::AppConfig::{with_secure, with_host}()` methods to set the fallback scheme and host for URL generation.
+- Deprecate `dev::AppConfig::__priv_test_new()` constructor in favor of the `dev::AppConfig::new()` constructor.
+- Apply the `#[must_use]` attribute to the `dev::AppConfig` struct and its getters.
+- The `TestRequest::to_srv_response()` method now preserves the response error.
+- The `TestRequest::{cookie, cookie_0_18}()` methods now preserve existing `Cookie` headers.
+- Experimental introspection no longer reports false reachability warnings when duplicate scopes register the same route.
+- The `IntrospectionTree::report_externals_as_json()` method now selects the same resource as the `HttpRequest::url_for()` method when nested scopes reuse a name.
 
 ## 4.24.2
 

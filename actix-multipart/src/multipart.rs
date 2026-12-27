@@ -11,7 +11,7 @@ use actix_web::{
     dev,
     error::{ParseError, PayloadError},
     http::header::{self, ContentDisposition, HeaderMap, HeaderName, HeaderValue},
-    web::{self, Bytes},
+    web::{self, Buf as _, Bytes},
     HttpRequest,
 };
 use futures_core::stream::Stream;
@@ -257,6 +257,12 @@ struct Inner {
 
 impl Inner {
     fn read_field_headers(payload: &mut PayloadBuffer) -> Result<Option<HeaderMap>, Error> {
+        // The boundary line already consumed its CRLF. A blank line here means no headers.
+        if payload.buf.starts_with(b"\r\n") {
+            payload.buf.advance(2);
+            return Ok(Some(HeaderMap::new()));
+        }
+
         match payload.read_until(b"\r\n\r\n")? {
             None => {
                 if payload.eof {
@@ -741,6 +747,47 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn headerless_part_preserves_next_part() {
+        let bytes = Bytes::from_static(
+            b"--abc\r\n\r\nhello\r\n\
+            --abc\r\nContent-Type: text/plain\r\n\r\nworld\r\n\
+            --abc--\r\n",
+        );
+        let headers = create_header("multipart/mixed; boundary=abc");
+        let mut multipart = Multipart::new(&headers, stream::once(async { Ok(bytes) }));
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert!(field.headers().is_empty());
+        assert_eq!(get_whole_field(&mut field).await, "hello");
+        drop(field);
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert_eq!(field.content_type(), Some(&mime::TEXT_PLAIN));
+        assert_eq!(get_whole_field(&mut field).await, "world");
+        drop(field);
+
+        assert!(multipart.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn headerless_part_with_split_blank_line() {
+        let headers = create_header("multipart/mixed; boundary=abc");
+        let payload = stream::iter([
+            Ok(Bytes::from_static(b"--abc\r\n\r")),
+            Ok(Bytes::from_static(b"\nhello\r\n--abc--\r\n")),
+        ])
+        .interleave_pending();
+        let mut multipart = Multipart::new(&headers, payload);
+
+        let mut field = multipart.next().await.unwrap().unwrap();
+        assert!(field.headers().is_empty());
+        assert_eq!(get_whole_field(&mut field).await, "hello");
+        drop(field);
+
+        assert!(multipart.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn one_byte_boundary_parses_valid_body() {
         let bytes = Bytes::from_static(
             b"preamble\r\n\
@@ -918,6 +965,39 @@ mod tests {
         match multipart.next().await {
             None => {}
             _ => unreachable!(),
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn empty_chunks_wake_multipart() {
+        let (body, headers) = crate::test::create_form_data_payload_and_headers_with_boundary(
+            "x",
+            "a",
+            None,
+            None,
+            Bytes::from_static(b"hello"),
+        );
+
+        for empties in [0, 15, 16, 30, 31, 40] {
+            let mut chunks = vec![Ok(body.slice(..10))];
+            chunks.extend((0..empties).map(|_| Ok(Bytes::new())));
+            chunks.push(Ok(body.slice(10..)));
+
+            let mut multipart = Multipart::new(&headers, stream::iter(chunks));
+            let mut field = loop {
+                let (waker, wakes) = futures_test::task::new_count_waker();
+                let mut cx = Context::from_waker(&waker);
+
+                if let Poll::Ready(field) = Pin::new(&mut multipart).poll_next(&mut cx) {
+                    break field.unwrap().unwrap();
+                }
+
+                // The input is always ready, so only the parser can schedule the next poll.
+                assert!(wakes.get() > 0, "missing wake with {empties} empty chunks");
+            };
+
+            assert_eq!(field.name(), Some("a"));
+            assert_eq!(field.bytes(5).await.unwrap().unwrap(), "hello");
         }
     }
 

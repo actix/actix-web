@@ -1105,6 +1105,48 @@ async fn upgrade_handling() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn pipelined_upgrade_preserves_buffered_bytes() {
+    let mut buf = TestBuffer::new(
+        "GET /a HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        \r\n\
+        GET /ws HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        Connection: Upgrade\r\n\
+        Upgrade: websocket\r\n\
+        \r\n\
+        FRAME",
+    );
+
+    let upgrade = fn_service(|(_, framed): (Request, Framed<TestBuffer, Codec>)| {
+        let parts = framed.into_parts();
+        assert_eq!(&parts.read_buf[..], b"FRAME");
+        assert_eq!(&*parts.io.read_buf_slice(), b"NEXT");
+
+        ready(Ok::<_, Error>(()))
+    });
+
+    let mut h1 = pin!(Dispatcher::new(
+        buf.clone(),
+        HttpFlow::new(YieldService, ExpectHandler, Some(upgrade)),
+        ServiceConfig::default(),
+        None,
+        OnConnectData::default(),
+    ));
+
+    lazy(|cx| {
+        assert_pending!(h1.as_mut().poll(cx));
+
+        // The upgrade is queued while the first response is pending.
+        buf.extend_read_buf("NEXT");
+
+        assert_ready_ok!(h1.as_mut().poll(cx));
+        assert!(matches!(&h1.inner, DispatcherState::Upgrade { .. }));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
 async fn upgrade_response_does_not_close_unfinished_payload() {
     let buf = TestSeqBuffer::new(http_msg(
         r"

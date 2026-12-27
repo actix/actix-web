@@ -38,6 +38,7 @@ pub mod map;
 mod shared;
 mod utils;
 
+pub(crate) use self::utils::list_elements;
 pub use self::{
     as_name::AsHeaderName,
     // re-export list is explicit so that any updates to `http` do not conflict with this set
