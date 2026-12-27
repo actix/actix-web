@@ -2,18 +2,43 @@
 
 ## Unreleased
 
-- Add support for extracting multi-component path params into a sequence (Vec, tuple, ...). [#3432]
+## 0.5.10
 
-[#3432]: https://github.com/actix/actix-web/pull/3432
+- The router no longer decodes path parameters twice when a bare `%` precedes encoded hex digits.
+- The `Path::load()` method now preserves non-UTF-8 bytes when percent-decoding parameters into byte buffers.
+- The router now percent-decodes path parameters before matching enum variants.
+- Implement the `ExactSizeIterator` trait for the iterator returned by the `ResourceDef::pattern_iter()` method.
+- The iterator returned by the `ResourceDef::pattern_iter()` method now reports the remaining pattern count in its size hint.
+- The `Path::skip_bytes()` method now keeps the path exhausted when repeated calls exceed `usize::MAX`.
+
+## 0.5.9
+
+- Add `Path::skip_bytes(usize)` method.
+- Deprecate `Path::skip()` method.
+- Fix incorrect captures and prevent panics when routing paths longer than 64 KiB. [GHSA-5g43-j5fj-2jw8](https://github.com/actix/actix-web/security/advisories/GHSA-5g43-j5fj-2jw8)
+
+## 0.5.8
+
+- Compile each distinct route pattern once per process instead of once per worker.
+
+## 0.5.7
+
+- Improve performance for paths that do not contain any `%` characters.
+
+## 0.5.6
+
+- Improve unquoted path performance.
+
+## 0.5.5
+
+- Add support for extracting multi-component path params into a sequence (Vec, tuple, ...).
+- Minimum supported Rust version (MSRV) is now 1.89.
 
 ## 0.5.4
 
 - Minimum supported Rust version (MSRV) is now 1.88.
-- Support `deserialize_any` in `PathDeserializer` (enables derived `#[serde(untagged)]` enums in path segments). [#2881]
-- Fix stale path segment indices after path rewrites, preventing out-of-bounds access during extraction. [#3562]
-
-[#2881]: https://github.com/actix/actix-web/pull/2881
-[#3562]: https://github.com/actix/actix-web/issues/3562
+- Support `deserialize_any` in `PathDeserializer` (enables derived `#[serde(untagged)]` enums in path segments).
+- Fix stale path segment indices after path rewrites, preventing out-of-bounds access during extraction.
 
 ## 0.5.3
 

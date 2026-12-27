@@ -17,7 +17,7 @@ use bytes::{Bytes, BytesMut};
 use derive_more::{Display, Error, From};
 use futures_core::future::LocalBoxFuture;
 use futures_util::{SinkExt as _, StreamExt as _};
-use tokio_util::codec::Decoder as _;
+use tokio_util::codec::{Decoder as _, Encoder as _};
 
 #[derive(Clone)]
 struct WsService(Cell<bool>);
@@ -156,7 +156,7 @@ fn accepts_valid_close_codes() {
         let mut frame = masked_close(&code.to_be_bytes());
 
         let Some(Frame::Close(Some(reason))) = codec.decode(&mut frame).unwrap() else {
-            panic!("expected close reason for status code {code}");
+            panic!("Expected close reason for status code {code}");
         };
         assert_eq!(u16::from(reason.code), code);
         assert_eq!(reason.description, None);
@@ -188,7 +188,7 @@ fn decodes_valid_close_reason() {
     let mut frame = masked_close(&[0x03, 0xe8, b'f', b'o', b'o']);
 
     let Some(Frame::Close(Some(reason))) = codec.decode(&mut frame).unwrap() else {
-        panic!("expected close reason");
+        panic!("Expected close reason");
     };
     assert_eq!(reason.code, CloseCode::Normal);
     assert_eq!(reason.description.as_deref(), Some("foo"));
@@ -199,12 +199,12 @@ fn decodes_valid_close_reason() {
 fn legacy_close_payload_parser_wrongly_allows_non_utf8() {
     assert!(ws::Parser::parse_close_payload(&[0]).is_none());
 
-    let reason = ws::Parser::parse_close_payload(&[0, 0, 0xff]).expect("expected close reason");
+    let reason = ws::Parser::parse_close_payload(&[0, 0, 0xff]).expect("Expected close reason");
     assert_eq!(u16::from(reason.code), 0);
     assert_eq!(reason.description.as_deref(), Some("\u{fffd}"));
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn simple() {
     let mut srv = test_server(|| {
         HttpService::build()
@@ -288,6 +288,40 @@ async fn simple() {
 
     let item = framed.next().await.unwrap().unwrap();
     assert_eq!(item, Frame::Close(Some(CloseCode::Normal.into())));
+}
+
+#[test]
+fn encoder_rejects_new_data_messages_during_continuation() {
+    let mut encoder = ws::Codec::new().client_mode();
+    let mut decoder = ws::Codec::new();
+    let mut buf = BytesMut::new();
+
+    encoder
+        .encode(Message::Continuation(Item::FirstText("a".into())), &mut buf)
+        .unwrap();
+
+    for message in [Message::Text("b".into()), Message::Binary("b".into())] {
+        assert!(matches!(
+            encoder.encode(message, &mut buf),
+            Err(ws::ProtocolError::ContinuationStarted)
+        ));
+    }
+
+    encoder
+        .encode(Message::Ping("ping".into()), &mut buf)
+        .unwrap();
+    encoder
+        .encode(Message::Continuation(Item::Last("c".into())), &mut buf)
+        .unwrap();
+
+    for frame in [
+        Frame::Continuation(Item::FirstText("a".into())),
+        Frame::Ping("ping".into()),
+        Frame::Continuation(Item::Last("c".into())),
+    ] {
+        assert_eq!(decoder.decode(&mut buf).unwrap(), Some(frame));
+    }
+    assert!(buf.is_empty());
 }
 
 #[test]

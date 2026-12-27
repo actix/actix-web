@@ -40,12 +40,10 @@ pin_project! {
     }
 }
 
-impl<S> From<crate::h1::Payload> for Payload<S> {
-    #[inline]
-    fn from(payload: crate::h1::Payload) -> Self {
-        Payload::H1 { payload }
-    }
-}
+impl_more::impl_enum_from!(<S> in crate::h1::Payload => Payload<S>::H1 { payload });
+#[cfg(feature = "http2")]
+impl_more::impl_enum_from!(<S> in crate::h2::Payload => Payload<S>::H2 { payload });
+impl_more::impl_enum_from!(BoxedPayloadStream => Payload::Stream { payload });
 
 impl<S> From<Bytes> for Payload<S> {
     #[inline]
@@ -64,27 +62,12 @@ impl<S> From<Vec<u8>> for Payload<S> {
 }
 
 #[cfg(feature = "http2")]
-impl<S> From<crate::h2::Payload> for Payload<S> {
-    #[inline]
-    fn from(payload: crate::h2::Payload) -> Self {
-        Payload::H2 { payload }
-    }
-}
-
-#[cfg(feature = "http2")]
 impl<S> From<::h2::RecvStream> for Payload<S> {
     #[inline]
     fn from(stream: ::h2::RecvStream) -> Self {
         Payload::H2 {
             payload: crate::h2::Payload::new(stream),
         }
-    }
-}
-
-impl From<BoxedPayloadStream> for Payload {
-    #[inline]
-    fn from(payload: BoxedPayloadStream) -> Self {
-        Payload::Stream { payload }
     }
 }
 

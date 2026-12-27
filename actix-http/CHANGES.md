@@ -2,6 +2,191 @@
 
 ## Unreleased
 
+## 3.24.0
+
+- HTTP/1 connections now stay open for pipelined requests queued behind an empty response.
+- HTTP/1 upgrades now preserve bytes following the upgrade request while earlier responses are pending.
+- HTTP/1 informational responses (1xx), including `103 Early Hints`, now omit the `Content-Length` and `Transfer-Encoding` headers.
+- The default incoming WebSocket frame payload limit in the `ws::Codec` struct is now 1 MiB.
+- The `ws::Dispatcher` future now replies to accepted frames even after the peer closes its write side.
+- The `ws::Codec` decoder now returns the `ws::ProtocolError::Overflow` variant instead of panicking when frames exceed buffer capacity.
+- The `ws::Dispatcher` future no longer stalls after repeated service future panics on one connection.
+- The `ws::Codec::encode()` method now rejects new text and binary messages during a fragmented message.
+- The `ws::Codec::encode()` method now returns the `ws::ProtocolError::InvalidLength` variant for Close, Ping, or Pong payloads over 125 bytes.
+- WebSocket handshakes now accept `websocket` on any `Upgrade` header line.
+- The `h1::ClientCodec` decoder now reads HTTP/1.1 response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.
+- The `h1::ClientCodec` decoder now treats HTTP/1.0 responses with `Content-Length: 0` as empty.
+- The `h1::ClientCodec` encoder no longer truncates chunked requests on empty data chunks.
+- The `h1::ClientCodec` decoder now treats 2xx `CONNECT` responses as bodyless.
+- The `h1::ClientCodec` decoder now disables connection reuse after a successful `CONNECT` request.
+- The `h1::ClientCodec::keep_alive()` method now returns `true` for HTTP/1.0 responses only when `Connection: keep-alive` is present.
+- The `h1::ClientCodec` decoder now honors `Content-Length: 0` on non-101 responses that advertise a WebSocket upgrade.
+- The `h1::ClientCodec::message_type()` method no longer retains the `Stream` variant after a `101 Switching Protocols` response.
+- Pooled request heads now reset the method, URI, HTTP version, and peer address on reuse.
+- Pooled response heads now reset to HTTP/1.1 and its default keep-alive behavior on reuse.
+- The `ResponseHead::set_connection_type()` method now replaces the previous setting. For example, the `ResponseBuilder::upgrade()` method overrides an earlier call to the `ResponseBuilder::keep_alive()` method.
+- The `RequestHead::set_connection_type()` method now replaces the previous setting.
+- A `ResponseBuilder` instance created from a borrowed `ResponseHead` struct now preserves its connection type.
+- The `ResponseBuilder::finish()` method now returns HTTP 500 if the `ResponseBuilder::upgrade()` method receives an invalid header value.
+- The `ResponseBuilder::{finish, body, message_body}()` methods now panic on reuse, even after a header error.
+- The `BoxBody` struct no longer panics when a streaming body returns more than one error.
+- The `h1::Payload::unread_data()` method now pauses HTTP/1 payload decoding when the buffer reaches 32 KiB.
+- The `h1::Payload` stream now ends after reporting a dropped sender once.
+- The `Debug` implementation for the `h1::Payload` stream no longer panics if the writer feeds data back into the stream.
+- The `ServiceConfigBuilder::keep_alive()` method now disables keep-alive for `KeepAlive::Timeout(Duration::ZERO)`, matching the `ServiceConfig::new()` constructor.
+- The `ServiceConfig` struct now caps keep-alive, request, and disconnect deadlines instead of panicking on `Instant` overflow.
+- The `HttpMessage::chunked()` method now checks the last nonempty coding across all `Transfer-Encoding` headers.
+- The `header::QualityItem` parser now rejects unterminated quoted strings.
+- The `header::ExtendedValue` struct and the `header::http_percent_encode()` function now percent-encode `=` and `@` but leave `-` unescaped.
+
+## 3.23.3
+
+- Return `ParseError::Incomplete` if the connection closes partway through an HTTP/1 response head.
+- Close lingering HTTP/1 connections when the disconnect deadline has already passed at timer setup.
+- Apply the HTTP/1 write buffer watermark to pipelined responses without a body. [GHSA-5278-v7c3-446q](https://github.com/actix/actix-web/security/advisories/GHSA-5278-v7c3-446q)
+
+## 3.23.2
+
+- Add `{ServiceConfig, ServiceConfigBuilder, HttpServiceBuilder}::{h2_max_header_list_size, h2_max_concurrent_streams()` methods.
+- Reject oversized body size hints in `to_bytes_limited()` before polling the body on 32-bit targets.
+- Reject HTTP/1 chunked size lines over 4 KiB, excessive framing overhead, or more than 16 KiB of trailers. [GHSA-whjw-r68g-gpmf](https://github.com/actix/actix-web/security/advisories/GHSA-whjw-r68g-gpmf)
+- Reduce the HTTP date cache idle CPU usage.
+
+## 3.23.1
+
+- Reject WebSocket frames whose declared payload length exceeds the codec's `max_size` immediately, without buffering excess payload. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Pause WebSocket dispatcher reads when the write buffer is full or too many replies are outstanding. [GHSA-qxvj-xvqw-q56p](https://github.com/actix/actix-web/security/advisories/GHSA-qxvj-xvqw-q56p)
+- Prevent panic when decoding HTTP/1 requests and responses with huge header names. [GHSA-89wv-w357-6wpv](https://github.com/actix/actix-web/security/advisories/GHSA-89wv-w357-6wpv)
+- Honor nonzero `Content-Length` for HTTP/1 requests and responses with a rogue `Upgrade: websocket` header. [GHSA-h336-38jf-xhjx](https://github.com/actix/actix-web/security/advisories/GHSA-h336-38jf-xhjx)
+
+## 3.23.0
+
+- Add `header::display_comma_delimited()` utility function to format a slice as a comma-delimited header list.
+- Add `header::parse_parameter_value()` utility function to parse HTTP header parameter values.
+- Add `header::display_parameter_value()` utility function to format HTTP header parameter values.
+- Add `header::is_token()` utility function to validate HTTP tokens directly from bytes.
+- Allow UTF-8 in quoted parameters of `QualityItem` values.
+- Invalid elements found when `header::from_comma_delimited()` is parsing a list-style field are now skipped.
+
+## 3.22.6
+
+- Reject HTTP/1 request targets whose authority contains a userinfo subcomponent.
+- Outline some cold code paths.
+
+## 3.22.5
+
+- Return `PayloadError::Incomplete` when reading an HTTP/1.1 response ends unexpectedly.
+
+## 3.22.4
+
+- Respond with 413 status code for overflow errors.
+
+## 3.22.3
+
+- Fix `tokio-util` version requirement.
+
+## 3.22.2
+
+- Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.
+- Reject HTTP/1 requests with user info, path, query, or fragment delimiters in `Host`.
+- Reject HTTP/1 request targets with a fragment.
+- Reject HTTP/1 requests with asterisk-form request target not using `OPTIONS` method.
+- Reject HTTP/1 requests with multiple `Content-Type` header fields.
+
+## 3.22.1
+
+- Apply client request timeout while auto-h2c mode waits for the first bytes on a connection. [GHSA-p4cp-vhp5-73wj](https://github.com/actix/actix-web/security/advisories/GHSA-p4cp-vhp5-73wj)
+- Enforce client request (head) timeout on the first HTTP/2 request.
+- Reduce inline size of `HeaderMap` values from 4 to 2, making most operations faster in the common case.
+
+## 3.22.0
+
+- Allow `InfallibleStream` to wrap streams with any item type.
+- Add `InfallibleStream::new()` constructor.
+- The `header::from_comma_delimited()` helper now correctly splits headers containing quoted strings.
+
+## 3.21.3
+
+- Handle quoted-pairs in chunk extensions and reject invalid control bytes inside quoted strings. [GHSA-9543-cj4x-h76q](https://github.com/actix/actix-web/security/advisories/GHSA-9543-cj4x-h76q)
+
+## 3.21.2
+
+- Apply the request head timeout to pipelined HTTP/1.1 partial requests on keep-alive connections. [GHSA-54pm-2wm5-hpmg](https://github.com/actix/actix-web/security/advisories/GHSA-54pm-2wm5-hpmg)
+
+## 3.21.1
+
+- Reject bare LF as trailer terminator after chunked encodings. [GHSA-9w4r-xc43-v236](https://github.com/actix/actix-web/security/advisories/GHSA-9w4r-xc43-v236)
+
+## 3.21.0
+
+- Enable `TCP_NODELAY` by default.
+- Add `BodyStream::from_infallible()` constructor.
+- Add `SizedStream::from_infallible()` constructor.
+- Significant improvements to HTTP/1.x memory use.
+
+## 3.20.5
+
+- Send GOAWAY to HTTP/2 connections during graceful server shutdown and close them once their in-flight streams finish.
+
+## 3.20.4
+
+- Fix HTTP/1 client response framing for informational, 204, and 304 responses to prevent consumption of the next response.
+
+## 3.20.3
+
+- Disable large-window Brotli decompression. [GHSA-7p9w-p5qm-5gc5](https://github.com/actix/actix-web/security/advisories/GHSA-7p9w-p5qm-5gc5)
+
+## 3.20.2
+
+- Reject bare LF as last chunk terminator in chunked encodings. [GHSA-2q7f-mf9f-5qhr](https://github.com/actix/actix-web/security/advisories/GHSA-2q7f-mf9f-5qhr)
+
+## 3.20.1
+
+- Add `encoding::Decoder::limit()` to stop decompression with `PayloadError::Overflow` when decoded output exceeds the limit. [GHSA-qph8-7859-gq2f](https://github.com/actix/actix-web/security/advisories/GHSA-qph8-7859-gq2f)
+
+## 3.20.0
+
+- Release oversized HTTP/1 write buffers after flushing to reduce memory retained by idle connections.
+- Minimum supported Rust version (MSRV) is now 1.89.
+
+## 3.19.0
+
+- Fix `QualityItem` parsing to recognize quality parameters before other parameters and ignore semicolons inside quoted values.
+- Parse header quality values as exact decimals and reject invalid numeric syntax.
+- Round float quality conversions to the nearest thousandth to preserve all three decimal places.
+- Reject WebSocket frames whose 64-bit payload length has the most significant bit set, or whose length does not fit in `usize` on 32-bit targets, using `ws::ProtocolError::Overflow`.
+- Update `zstd` dependency to `0.14`.
+- Update `brotli` dependency to `9`.
+
+## 3.18.13
+
+- Emit required `Connection` options for HTTP/1 response upgrade advertisements without changing connection state.
+- Parse all HTTP/1 `Connection` header options consistently.
+- Only treat `Expect: 100-continue` as a continue expectation in HTTP/1.1 requests.
+- Reject WebSocket handshakes with a `Sec-WebSocket-Key` value that is not valid Base64 or does not decode to 16 bytes.
+- Reject WebSocket Close frames with payloads larger than 125 bytes.
+- Return a 426 Upgrade Required response when an unsupported WebSocket version is requested.
+
+## 3.18.12
+
+- Flush compressed response bodies when the source is pending.
+
+## 3.18.11
+
+- Reject requests with a missing or duplicate `Host` header in HTTP/1.1 requests.
+
+## 3.18.10
+
+- Allow trailer fields after chunked bodies.
+
+## 3.18.9
+
+- Reject empty chunked size lines.
+
+## 3.13.8
+
+- Ensure "chunked" declaration is final part of Transfer-Encoding header.
+
 ## 3.13.7
 
 - Fix `Removed::len()` panicking when inserting a new header or removing an absent header.

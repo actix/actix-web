@@ -4,12 +4,16 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     rc::Rc,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
 use bytes::BytesMut;
 
-use crate::{date::DateService, KeepAlive};
+use crate::{
+    date::{DateService, DATE_VALUE_LENGTH},
+    KeepAlive,
+};
 
 pub(crate) type GracefulShutdownFuture = Pin<Box<dyn Future<Output = ()>>>;
 
@@ -85,11 +89,11 @@ impl ServiceConfigBuilder {
 
     /// Sets connection keep-alive setting
     pub fn keep_alive(mut self, keep_alive: KeepAlive) -> Self {
-        self.inner.keep_alive = keep_alive;
+        self.inner.keep_alive = keep_alive.normalize();
         self
     }
 
-    /// Sets the timeout for the client to finish sending the head of its first request
+    /// Sets the timeout for the client to finish sending a request head.
     pub fn client_request_timeout(mut self, timeout: Duration) -> Self {
         self.inner.client_request_timeout = timeout;
         self
@@ -103,6 +107,8 @@ impl ServiceConfigBuilder {
     }
 
     /// Sets `TCP_NODELAY` preference for accepted TCP connections.
+    ///
+    /// Defaults to `Some(true)`. Use `None` to keep the socket setting unchanged.
     pub fn tcp_nodelay(mut self, nodelay: Option<bool>) -> Self {
         self.inner.tcp_nodelay = nodelay;
         self
@@ -167,6 +173,31 @@ impl ServiceConfigBuilder {
         self
     }
 
+    /// Sets the maximum header list size (in bytes) that a client can send over HTTP/2.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_HEADER_LIST_SIZE` and rejects larger
+    /// header lists. Each field counts as the uncompressed length of its name and value plus
+    /// 32 bytes of overhead. See [RFC 9113 §6.5.2].
+    ///
+    /// Defaults to `None`, which leaves the setting unset and uses the `h2` crate's limit.
+    ///
+    /// [RFC 9113 §6.5.2]: https://www.rfc-editor.org/info/rfc9113#section-6.5.2
+    pub fn h2_max_header_list_size(mut self, size: Option<u32>) -> Self {
+        self.inner.h2_max_header_list_size = size;
+        self
+    }
+
+    /// Sets the maximum number of concurrent streams a client can open per HTTP/2 connection.
+    ///
+    /// The server advertises this limit in `SETTINGS_MAX_CONCURRENT_STREAMS` and rejects
+    /// new streams that would exceed it.
+    ///
+    /// Defaults to `None`, which leaves the setting unset and applies no limit.
+    pub fn h2_max_concurrent_streams(mut self, max: Option<u32>) -> Self {
+        self.inner.h2_max_concurrent_streams = max;
+        self
+    }
+
     /// Builds a [`ServiceConfig`] from this [`ServiceConfigBuilder`] instance
     pub fn build(self) -> ServiceConfig {
         ServiceConfig(Rc::new(self.inner))
@@ -190,6 +221,8 @@ struct Inner {
     h1_write_buffer_size: usize,
     h2_conn_window_size: u32,
     h2_stream_window_size: u32,
+    h2_max_header_list_size: Option<u32>,
+    h2_max_concurrent_streams: Option<u32>,
     graceful_shutdown_signal: Option<GracefulShutdownSignal>,
 }
 
@@ -201,12 +234,14 @@ impl Default for Inner {
             client_disconnect_timeout: Duration::ZERO,
             secure: false,
             local_addr: None,
-            tcp_nodelay: None,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
             graceful_shutdown_signal: None,
         }
     }
@@ -227,12 +262,14 @@ impl ServiceConfig {
             client_disconnect_timeout,
             secure,
             local_addr,
-            tcp_nodelay: None,
+            tcp_nodelay: Some(true),
             date_service: DateService::new(),
             h1_allow_half_closed: true,
             h1_write_buffer_size: DEFAULT_H1_WRITE_BUFFER_SIZE,
             h2_conn_window_size: DEFAULT_H2_CONN_WINDOW_SIZE,
             h2_stream_window_size: DEFAULT_H2_STREAM_WINDOW_SIZE,
+            h2_max_header_list_size: None,
+            h2_max_concurrent_streams: None,
             graceful_shutdown_signal: None,
         }))
     }
@@ -257,31 +294,71 @@ impl ServiceConfig {
         self.0.keep_alive
     }
 
-    /// Creates a time object representing the deadline for this connection's keep-alive period, if
-    /// enabled.
+    /// Returns the deadline for this connection's keep-alive period.
     ///
-    /// When [`KeepAlive::Os`] or [`KeepAlive::Disabled`] is set, this will return `None`.
+    /// Returns `None` for [`KeepAlive::Os`] or [`KeepAlive::Disabled`]. Excessive timeouts saturate at
+    /// the latest deadline the timer can use.
     pub fn keep_alive_deadline(&self) -> Option<Instant> {
         match self.keep_alive() {
-            KeepAlive::Timeout(dur) => Some(self.now() + dur),
+            KeepAlive::Timeout(dur) => Some(self.saturating_deadline(dur)),
             KeepAlive::Os => None,
             KeepAlive::Disabled => None,
         }
     }
 
-    /// Creates a time object representing the deadline for the client to finish sending the head of
-    /// its first request.
-    ///
-    /// Returns `None` if this `ServiceConfig was` constructed with `client_request_timeout: 0`.
-    pub fn client_request_deadline(&self) -> Option<Instant> {
-        let timeout = self.0.client_request_timeout;
-        (timeout != Duration::ZERO).then(|| self.now() + timeout)
+    #[cfg(feature = "http2")]
+    pub(crate) fn request_head_timeout(&self) -> Duration {
+        self.0.client_request_timeout
     }
 
-    /// Creates a time object representing the deadline for the client to disconnect.
+    /// Returns the deadline for the client to finish sending a request head.
+    ///
+    /// Returns `None` if the timeout is zero. Excessive timeouts saturate at the latest deadline the
+    /// timer can use.
+    pub fn client_request_deadline(&self) -> Option<Instant> {
+        let timeout = self.0.client_request_timeout;
+        (!timeout.is_zero()).then(|| self.saturating_deadline(timeout))
+    }
+
+    /// Returns the deadline for the client to disconnect.
+    ///
+    /// Returns `None` if the timeout is zero. Excessive timeouts saturate at the latest deadline the
+    /// timer can use.
     pub fn client_disconnect_deadline(&self) -> Option<Instant> {
         let timeout = self.0.client_disconnect_timeout;
-        (timeout != Duration::ZERO).then(|| self.now() + timeout)
+        (!timeout.is_zero()).then(|| self.saturating_deadline(timeout))
+    }
+
+    fn saturating_deadline(&self, timeout: Duration) -> Instant {
+        // Tokio rounds deadlines up to the next millisecond when it registers a timer.
+        const ROUNDING: Duration = Duration::from_millis(1);
+
+        let now = self.now();
+
+        if let Some(deadline) = now
+            .checked_add(timeout)
+            .filter(|deadline| deadline.checked_add(ROUNDING).is_some())
+        {
+            return deadline;
+        }
+
+        // Instant has no MAX. Find the platform limit once, only on overflow.
+        static MAX_DEADLINE: OnceLock<Instant> = OnceLock::new();
+        *MAX_DEADLINE.get_or_init(|| {
+            let mut low = Duration::ZERO;
+            let mut high = Duration::MAX;
+
+            while high - low > Duration::from_nanos(1) {
+                let mid = low + (high - low) / 2;
+                if now.checked_add(mid).is_some() {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+
+            now + low.saturating_sub(ROUNDING)
+        })
     }
 
     /// Whether HTTP/1 connections should support half-closures.
@@ -320,6 +397,16 @@ impl ServiceConfig {
         self.0.h2_conn_window_size
     }
 
+    /// HTTP/2 maximum header list size (in bytes), if set.
+    pub fn h2_max_header_list_size(&self) -> Option<u32> {
+        self.0.h2_max_header_list_size
+    }
+
+    /// HTTP/2 maximum number of concurrent streams per connection, if set.
+    pub fn h2_max_concurrent_streams(&self) -> Option<u32> {
+        self.0.h2_max_concurrent_streams
+    }
+
     pub(crate) fn now(&self) -> Instant {
         self.0.date_service.now()
     }
@@ -330,15 +417,19 @@ impl ServiceConfig {
     /// than normal. Note that a CRLF (`\r\n`) is included in what is written.
     #[doc(hidden)]
     pub fn write_date_header(&self, dst: &mut BytesMut, camel_case: bool) {
-        let mut buf: [u8; 37] = [0; 37];
+        const PREFIX_LEN: usize = 6;
+        const CRLF_LEN: usize = 2;
+        const DATE_HEADER_LEN: usize = PREFIX_LEN + DATE_VALUE_LENGTH + CRLF_LEN;
 
-        buf[..6].copy_from_slice(if camel_case { b"Date: " } else { b"date: " });
+        let mut buf: [u8; DATE_HEADER_LEN] = [0; DATE_HEADER_LEN];
 
-        self.0
-            .date_service
-            .with_date(|date| buf[6..35].copy_from_slice(&date.bytes));
+        buf[..PREFIX_LEN].copy_from_slice(if camel_case { b"Date: " } else { b"date: " });
 
-        buf[35..].copy_from_slice(b"\r\n");
+        self.0.date_service.with_date(|date| {
+            buf[PREFIX_LEN..PREFIX_LEN + DATE_VALUE_LENGTH].copy_from_slice(&date.bytes)
+        });
+
+        buf[PREFIX_LEN + DATE_VALUE_LENGTH..].copy_from_slice(b"\r\n");
         dst.extend_from_slice(&buf);
     }
 
@@ -354,14 +445,124 @@ impl ServiceConfig {
 mod tests {
     use memchr::memmem;
     use tokio::{
-        task::yield_now,
+        task::{yield_now, LocalSet},
         time::{sleep, sleep_until},
     };
+    use tokio_test::assert_pending;
 
     use super::*;
     use crate::{date::DATE_VALUE_LENGTH, notify_on_drop};
 
-    #[actix_rt::test]
+    #[tokio::test(start_paused = true)]
+    async fn idle_date_service_does_not_wake_worker() {
+        let local = LocalSet::new();
+        let settings = {
+            let _guard = local.enter();
+            ServiceConfig::default()
+        };
+
+        // Track wakeups from the worker separately from the test's own timer.
+        let mut worker = tokio_test::task::spawn(local);
+        assert_pending!(worker.poll());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+
+        settings.write_date_header(&mut BytesMut::new(), false);
+        assert!(worker.is_woken());
+        assert_pending!(worker.poll());
+
+        // Let the cache expire, then check that the timer stays off.
+        sleep(Duration::from_millis(600)).await;
+        assert!(worker.is_woken());
+        assert_pending!(worker.poll());
+
+        sleep(Duration::from_secs(5)).await;
+        assert!(!worker.is_woken());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn builder_zero_timeout_disables_keep_alive() {
+        use tokio_util::codec::Decoder as _;
+
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(Duration::ZERO))
+            .build();
+
+        assert_eq!(settings.keep_alive(), KeepAlive::Disabled);
+
+        let mut codec = crate::h1::Codec::new(settings);
+        assert!(!codec.keep_alive_enabled());
+
+        let mut request = BytesMut::from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        codec.decode(&mut request).unwrap().unwrap();
+        assert!(!codec.keep_alive());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn overflowing_timeouts_saturate() {
+        let settings = ServiceConfig::new(
+            KeepAlive::Timeout(Duration::MAX),
+            Duration::MAX,
+            Duration::MAX,
+            false,
+            None,
+        );
+
+        let deadline = settings.keep_alive_deadline().unwrap();
+        assert!(deadline > settings.now());
+        assert!(deadline.checked_add(Duration::from_millis(2)).is_none());
+        assert_eq!(settings.client_request_deadline(), Some(deadline));
+        assert_eq!(settings.client_disconnect_deadline(), Some(deadline));
+
+        // Tokio must still be able to round up and register the timer.
+        let mut timer = tokio_test::task::spawn(sleep_until(deadline.into()));
+        assert_pending!(timer.poll());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn representable_and_disabled_timeouts_keep_their_deadlines() {
+        let century = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Os)
+            .client_request_timeout(century)
+            .client_disconnect_timeout(Duration::ZERO)
+            .build();
+
+        assert_eq!(settings.keep_alive_deadline(), None);
+        assert_eq!(settings.client_disconnect_deadline(), None);
+
+        if let Some(expected) = settings.now().checked_add(century) {
+            assert_eq!(settings.client_request_deadline(), Some(expected));
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn keep_alive_deadline_refreshes_during_traffic_and_after_idle() {
+        let timeout = Duration::from_secs(5);
+        let settings = ServiceConfigBuilder::new()
+            .keep_alive(KeepAlive::Timeout(timeout))
+            .build();
+
+        let first = settings.keep_alive_deadline().unwrap();
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(settings.keep_alive_deadline().unwrap(), first);
+
+        // During traffic the timer updates the cache before the next read.
+        sleep(Duration::from_millis(350)).await;
+        let second = settings.keep_alive_deadline().unwrap();
+        assert!(second > first);
+        assert!(second < tokio::time::Instant::now().into_std() + timeout);
+
+        // The first request after idle must get the full timeout.
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            settings.keep_alive_deadline().unwrap(),
+            tokio::time::Instant::now().into_std() + timeout
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_update() {
         let settings =
             ServiceConfig::new(KeepAlive::Os, Duration::ZERO, Duration::ZERO, false, None);
@@ -375,9 +576,10 @@ mod tests {
         sleep_until((Instant::now() + Duration::from_secs(2)).into()).await;
         yield_now().await;
 
-        let now2 = settings.now();
+        // Read the header first so a deadline lookup cannot refresh it for us.
         let mut buf2 = BytesMut::with_capacity(DATE_VALUE_LENGTH + 10);
         settings.write_date_header(&mut buf2, false);
+        let now2 = settings.now();
 
         assert_ne!(now1, now2);
 
@@ -394,7 +596,7 @@ mod tests {
         }
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_service_drop() {
         let service = Rc::new(DateService::new());
 
@@ -428,7 +630,7 @@ mod tests {
         assert_eq!(DATE_VALUE_LENGTH, "Sun, 06 Nov 1994 08:49:37 GMT".len());
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date() {
         let settings = ServiceConfig::default();
 
@@ -441,7 +643,7 @@ mod tests {
         assert_eq!(buf1, buf2);
     }
 
-    #[actix_rt::test]
+    #[tokio::test(flavor = "local")]
     async fn test_date_camel_case() {
         let settings = ServiceConfig::default();
 

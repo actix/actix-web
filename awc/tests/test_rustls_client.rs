@@ -2,17 +2,19 @@
 
 extern crate tls_rustls_0_23 as rustls;
 
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc,
+use std::{
+    future::ready,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
-use actix_http::HttpService;
+use actix_http::{header, HttpService, Method};
 use actix_http_test::test_server;
 use actix_service::{fn_service, map_config, ServiceFactoryExt};
 use actix_tls::connect::rustls_0_23::webpki_roots_cert_store;
-use actix_utils::future::ok;
-use actix_web::{dev::AppConfig, http::Version, web, App, HttpResponse};
+use actix_web::{dev::AppConfig, http::Version, web, App, HttpRequest, HttpResponse};
 use rustls::{pki_types::ServerName, ClientConfig, ServerConfig};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
@@ -77,7 +79,31 @@ mod danger {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
+async fn host_header_omits_only_the_default_https_port() {
+    let cfg = actix_test::config().h1().rustls_0_23(tls_config());
+    let srv = actix_test::start_with(cfg, || {
+        App::new().default_service(web::to(|req: HttpRequest| async move {
+            req.headers().get(header::HOST).unwrap().as_bytes().to_vec()
+        }))
+    });
+
+    for (url, expected) in [
+        ("https://localhost:443/", "localhost"),
+        ("https://localhost:80/", "localhost:80"),
+    ] {
+        let mut res = srv
+            .request(Method::GET, url)
+            .address(srv.addr())
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(res.body().await.unwrap(), expected, "{url}");
+    }
+}
+
+#[tokio::test(flavor = "local")]
 async fn test_connection_reuse_h2() {
     let num = Arc::new(AtomicUsize::new(0));
     let num2 = num.clone();
@@ -86,7 +112,7 @@ async fn test_connection_reuse_h2() {
         let num2 = num2.clone();
         fn_service(move |io| {
             num2.fetch_add(1, Ordering::Relaxed);
-            ok(io)
+            ready(Ok(io))
         })
         .and_then(
             HttpService::build()

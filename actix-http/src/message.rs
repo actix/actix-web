@@ -82,6 +82,13 @@ impl<T: Head> MessagePool<T> {
     /// Get message from the pool
     #[inline]
     fn get_message(&self) -> Message<T> {
+        #[cold]
+        fn alloc_message<T: Head>() -> Message<T> {
+            Message {
+                head: Rc::new(T::default()),
+            }
+        }
+
         if let Some(mut msg) = self.0.borrow_mut().pop() {
             // Message is put in pool only when it's the last copy.
             // which means it's guaranteed to be unique when popped out.
@@ -90,9 +97,7 @@ impl<T: Head> MessagePool<T> {
                 .clear();
             Message { head: msg }
         } else {
-            Message {
-                head: Rc::new(T::default()),
-            }
+            alloc_message()
         }
     }
 

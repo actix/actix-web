@@ -187,6 +187,12 @@ macro_rules! common_header {
 
     // Single value header
     ($(#[$attrs:meta])*($id:ident, $name:expr) => [$value:ty]) => {
+        $crate::http::header::common_header! {
+            $(#[$attrs])*
+            ($id, $name) => [$value, $crate::http::header::from_one_raw_str]
+        }
+    };
+    ($(#[$attrs:meta])*($id:ident, $name:expr) => [$value:ty, $parse:path]) => {
         $(#[$attrs])*
         #[derive(Debug, Clone, PartialEq, Eq, ::derive_more::Deref, ::derive_more::DerefMut)]
         pub struct $id(pub $value);
@@ -200,7 +206,7 @@ macro_rules! common_header {
             #[inline]
             fn parse<M: $crate::HttpMessage>(msg: &M) -> Result<Self, $crate::error::ParseError> {
                 let header = msg.headers().get(Self::name());
-                $crate::http::header::from_one_raw_str(header).map($id)
+                $parse(header).map($id)
             }
         }
 
@@ -221,15 +227,18 @@ macro_rules! common_header {
         }
     };
 
-    // List header, one or more items with "*" option
+    // Entity-tag list with "*" option
     ($(#[$attrs:meta])*($id:ident, $name:expr) => {Any / ($item:ty)+}) => {
         $(#[$attrs])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $id {
-            /// Any value is a match
+            /// Matches any current representation.
+            ///
+            /// A wildcard must stand alone. For malformed lists, the parser uses `Any` only
+            /// if it finds an unquoted `*` and no valid entity tags across all field lines.
             Any,
 
-            /// Only the listed items are a match
+            /// Matches only the listed entity tags. A quoted `"*"` is a literal entity tag.
             Items(Vec<$item>),
         }
 
@@ -241,18 +250,9 @@ macro_rules! common_header {
 
             #[inline]
             fn parse<M: $crate::HttpMessage>(msg: &M) -> Result<Self, $crate::error::ParseError> {
-                let is_any = msg
-                    .headers()
-                    .get(Self::name())
-                    .and_then(|hdr| hdr.to_str().ok())
-                    .map(|hdr| hdr.trim() == "*");
+                let headers = msg.headers().get_all(Self::name());
 
-                if let Some(true) = is_any {
-                    Ok($id::Any)
-                } else {
-                    let headers = msg.headers().get_all(Self::name());
-                    Ok($id::Items($crate::http::header::from_comma_delimited(headers)?))
-                }
+                Ok(<$item>::parse_list(headers).map_or(Self::Any, Self::Items))
             }
         }
 
@@ -272,10 +272,10 @@ macro_rules! common_header {
 
             #[inline]
             fn try_into_value(self) -> Result<$crate::http::header::HeaderValue, Self::Error> {
-                use ::core::fmt::Write;
-                let mut writer = $crate::http::header::Writer::new();
-                let _ = write!(&mut writer, "{}", self);
-                $crate::http::header::HeaderValue::from_maybe_shared(writer.take())
+                match self {
+                    Self::Any => Ok($crate::http::header::HeaderValue::from_static("*")),
+                    Self::Items(tags) => <$item>::list_value(&tags),
+                }
             }
         }
     };
@@ -297,9 +297,9 @@ macro_rules! common_header {
 
         crate::http::header::common_header_test_module! { $id, $tm { $($tf)* }}
     };
-    ($(#[$attrs:meta])*($id:ident, $name:expr) => [$item:ty] $tm:ident{$($tf:item)*}) => {
+    ($(#[$attrs:meta])*($id:ident, $name:expr) => [$item:ty $(, $parse:path)?] $tm:ident{$($tf:item)*}) => {
         crate::http::header::common_header! {
-            $(#[$attrs])* ($id, $name) => [$item]
+            $(#[$attrs])* ($id, $name) => [$item $(, $parse)?]
         }
 
         crate::http::header::common_header_test_module! { $id, $tm { $($tf)* }}

@@ -12,6 +12,8 @@ use actix_web::{
 };
 use tracing::info;
 
+mod common;
+
 async fn noop<B>(req: ServiceRequest, next: Next<B>) -> Result<ServiceResponse<B>, Error> {
     next.call(req).await
 }
@@ -102,12 +104,12 @@ impl MyMw {
     }
 }
 
-#[actix_web::main]
+#[tokio::main(flavor = "local")]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     let bind = ("127.0.0.1", 8080);
-    info!("staring server at http://{}:{}", &bind.0, &bind.1);
+    info!("starting HTTP server at http://{}:{}", bind.0, bind.1);
 
     HttpServer::new(|| {
         App::new()

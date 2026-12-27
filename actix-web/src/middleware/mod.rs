@@ -120,6 +120,86 @@
 //! middleware are run in reverse order for [`App`] _and then_ in reverse order for the wrapped
 //! service.
 //!
+//! # Error Propagation
+//!
+//! Actix Web converts errors from a handler or its extractors into HTTP responses before they reach
+//! middleware. In these cases, [`Service::call()`] resolves to `Ok(res)` even for a `4xx` or `5xx`
+//! status. Use `res.status()` to check the status. `res.response().error()` gives the source error
+//! if the response has one.
+//!
+//! An inner middleware or custom service can return `Err(err)` instead. Propagate that error with
+//! `next.call(req).await?`. If the error reaches the HTTP server, the server converts it into a
+//! response **after** the middleware chain has finished. Outer middleware such as [`ErrorHandlers`]
+//! never sees that response.
+//!
+//! ## Returning an Early Response
+//!
+//! Avoid creating new `Err` values in middleware. When you reject a request, return `Ok(res)` so
+//! outer middleware can process the response. Use [`ServiceRequest::error_response()`] to turn a
+//! local error into a response or [`ServiceRequest::into_response()`] for an existing response.
+//!
+//! For example, this middleware requires a valid `Date` header. It uses [`EitherBody`] to return
+//! either the inner service's body or the error response body.
+//!
+//! ```
+//! use actix_web::{
+//!     body::EitherBody,
+//!     dev::{ServiceRequest, ServiceResponse},
+//!     http::header::Date,
+//!     middleware::Next,
+//!     web::Header, Error,
+//! };
+//!
+//! async fn require_date<B>(
+//!     mut req: ServiceRequest,
+//!     next: Next<B>,
+//! ) -> Result<ServiceResponse<EitherBody<B>>, Error> {
+//!     if let Err(err) = req.extract::<Header<Date>>().await {
+//!         return Ok(req.error_response(err).map_into_right_body());
+//!     }
+//!
+//!     Ok(next.call(req).await?.map_into_left_body())
+//! }
+//! # actix_web::App::new().wrap(actix_web::middleware::from_fn(require_date));
+//! ```
+//!
+//! ## Modifying a Propagated Error's Response
+//!
+//! Modify responses you receive as `Ok(res)` directly. For `Err(err)`, attach a mapper with
+//! [`Error::add_response_mapper()`] and propagate the same error. The server runs the mappers in
+//! registration order when it calls [`Error::error_response()`]. Converting the error yourself with
+//! [`HttpResponse::from_error()`] skips these mappers.
+//!
+//! This example adds a default `Cache-Control` header only to responses from propagated errors.
+//!
+//! ```
+//! # use actix_web::{dev::{ServiceRequest, ServiceResponse}, middleware::Next, Error};
+//! # async fn example<B>(req: ServiceRequest, next: Next<B>) -> Result<ServiceResponse<B>, Error> {
+//! use actix_web::http::header::{CACHE_CONTROL, HeaderValue};
+//!
+//! next.call(req).await.map_err(|mut err| {
+//!     err.add_response_mapper(|mut res| {
+//!         if !res.headers().contains_key(CACHE_CONTROL) {
+//!             res.headers_mut()
+//!                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+//!         }
+//!
+//!         res
+//!     });
+//!
+//!     err
+//! })
+//! # }
+//! ```
+//!
+//! [`Service::call()`]: crate::dev::Service::call
+//! [`ServiceRequest::error_response()`]: crate::dev::ServiceRequest::error_response
+//! [`ServiceRequest::into_response()`]: crate::dev::ServiceRequest::into_response
+//! [`EitherBody`]: crate::body::EitherBody
+//! [`Error::add_response_mapper()`]: crate::Error::add_response_mapper
+//! [`Error::error_response()`]: crate::Error::error_response
+//! [`HttpResponse::from_error()`]: crate::HttpResponse::from_error
+//!
 //! # Middleware Traits
 //!
 //! ## `Transform<S, Req>`
@@ -213,7 +293,7 @@
 //!     fn call(&self, req: ServiceRequest) -> Self::Future {
 //!         println!("Hi from start. You requested: {}", req.path());
 //!
-//!         // A more complex middleware, could return an error or an early response here.
+//!         // Middleware that rejects the request can return an early response here.
 //!
 //!         let fut = self.service.call(req);
 //!
@@ -252,6 +332,11 @@ mod from_fn;
 mod identity;
 mod logger;
 mod normalize;
+
+/// See [`Logger`], [`Logger::new`], [`Logger::custom_request_replace`], and
+/// [`Logger::custom_response_replace`] for configuration options.
+#[cfg(feature = "macros")]
+pub use actix_web_codegen::logger;
 
 #[cfg(feature = "__compress")]
 pub use self::compress::Compress;

@@ -1,12 +1,14 @@
 use actix_web::{middleware, rt, web, App, HttpRequest, HttpServer};
 
+mod common;
+
 async fn index(req: HttpRequest) -> &'static str {
     println!("REQ: {:?}", req);
     "Hello world!\r\n"
 }
 
 fn main() -> std::io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     rt::System::new().block_on(
         HttpServer::new(|| {

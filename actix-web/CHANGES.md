@@ -2,7 +2,144 @@
 
 ## Unreleased
 
+- The `JsonPayloadError::Deserialize` variant now returns `422 Unprocessable Entity` for JSON deserialization data errors.
+
+## 4.25.0
+
+- The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
+- A `Route` instance used as a default service now checks all guards, including the HTTP method.
+- Routing now returns `405 Method Not Allowed` with an `Allow` header only for method mismatches.
+- Missing paths in guarded scopes and failed non-method guards now return `404 Not Found` unless a method mismatch also occurs.
+- The `Header()` guard now matches any value of a repeated header.
+- The `Host()` guard now ignores ASCII case in host names.
+- The `web::redirect()` function and the `Redirect::new()` constructor now accept source paths with or without a leading slash.
+- The `Debug` implementation for the `ServiceRequest` struct now redacts `Authorization`, `Proxy-Authorization`, and `Cookie` header values.
+- The `Logger` middleware now replaces every occurrence of custom request and response labels.
+- The `Logger` middleware now prints lone `%` signs and unknown format specifiers literally.
+- The `AcceptEncoding::negotiate()` method no longer selects `identity` if the server does not support it or the client excludes it.
+- The `AcceptEncoding::negotiate()` method now uses wildcards to select a supported fallback encoding.
+- The `Acceptable` guard now matches wildcard patterns such as `image/*` against concrete types such as `image/png`.
+- The `Acceptable` guard now compares structured suffixes such as `+json` and `+xml` in exact matches.
+- The `Acceptable` guard no longer treats `Accept: application/*+xml` as `application/*`.
+- Add `Compress::with_predicate()` method to control compression based on the response's `Content-Type` header.
+- The `web::Query` extractor now honors error handlers registered through the `web::Data<web::QueryConfig>` wrapper.
+- The `web::Form` extractor now decodes percent-encoded bytes using the declared single-byte charset.
+- The `web::Readlines` stream now splits UTF-16 bodies only at complete newlines.
+- The `DefaultHeaders::add()` method now preserves repeated defaults for missing headers. Only the first `Content-Type` value applies.
+- The `HttpResponse::cookies()` method now returns valid cookies even after a non-ASCII `Set-Cookie` header.
+- The `HttpResponseBuilder::{finish, body, message_body}()` methods now panic on reuse, even after a header error.
+- Add `{HttpResponse, ServiceResponse}::take_error()` methods.
+- The `ContentDisposition::attachment()` constructor now replaces non-ASCII and control characters except horizontal tabs with `_` in `filename`. When a replacement occurs, `filename*` preserves the original.
+- Add `ContentDisposition::inline()` constructor with the same filename handling as the `ContentDisposition::attachment()` constructor.
+- The `Content-Disposition` header now quotes and escapes the `name` parameter as needed.
+- The `ContentDisposition::from_raw()` associated function now skips empty parameters.
+- The `Content-Range` header parser now rejects byte ranges ending at or beyond the total length.
+- The `Content-Range` header parser now requires a numeric total length for unsatisfied byte ranges.
+- The `Range` header parser now matches the `bytes` unit case-insensitively.
+- The `If-Match` and `If-None-Match` header parsers now preserve valid entity tags after a stray quote.
+- The `Cache-Control` header parser now caps `max-age`, `s-maxage`, `max-stale`, and `min-fresh` at `u32::MAX`.
+- Add `dev::AppConfig::new()` constructor for custom servers.
+- Add `dev::AppConfig::{with_secure, with_host}()` methods to set the fallback scheme and host for URL generation.
+- Deprecate `dev::AppConfig::__priv_test_new()` constructor in favor of the `dev::AppConfig::new()` constructor.
+- Apply the `#[must_use]` attribute to the `dev::AppConfig` struct and its getters.
+- The `TestRequest::to_srv_response()` method now preserves the response error.
+- The `TestRequest::{cookie, cookie_0_18}()` methods now preserve existing `Cookie` headers.
+- Experimental introspection no longer reports false reachability warnings when duplicate scopes register the same route.
+- The `IntrospectionTree::report_externals_as_json()` method now selects the same resource as the `HttpRequest::url_for()` method when nested scopes reuse a name.
+
+## 4.24.2
+
+- Add `HttpServer::{h2_max_header_list_size, h2_max_concurrent_streams}()` methods to limit HTTP/2 request header size and concurrent streams per connection.
+- Count response sizes of 4 GiB or more correctly in `Logger` middleware on 32-bit targets.
+- Panic during registration if an app or scope exceeds 65,536 sibling resources.
+
+## 4.24.1
+
+- The `Readlines` extractor now reports `LimitOverflow` sooner. [GHSA-p4g3-hf5w-cx9f](https://github.com/actix/actix-web/security/advisories/GHSA-p4g3-hf5w-cx9f)
+
+## 4.24.0
+
+- Add `Logger::log_level_fn()` method to customize access-log levels from response status.
+- Add `Logger::error_log_level_fn()` method to customize response-error levels from response status.
+- The `Range` and `ContentRange` typed headers now reject byte positions and complete lengths with a leading `+`.
+- Parse `CacheDirective` names case-insensitively.
+
+## 4.23.1
+
+- Preserve opaque entity-tag bytes and literal backslashes in `ETag`, `IfMatch`, `IfNoneMatch`, and `IfRange` when parsing, comparing, and serializing header values.
+- Validate `CacheDirective` names and unquoted arguments as HTTP tokens. Quote and escape extension arguments when necessary.
+- Preserve UTF-8 in quoted `Accept` and `CacheControl` parameters and retain valid list members when other members contain invalid UTF-8.
+- Parse repeated wildcards consistently in `IfMatch` and `IfNoneMatch`. Valid entity tags take precedence over wildcards across all field lines.
+
+## 4.23.0
+
+- Add `Route::app_data()` method to override application data for a single route.
+- Add `%{redacted}U`, `%{redacted:FOO}U`, `%{redacted}r`, and `%{redacted:FOO}r` format specifiers to `middleware::Logger` to replace query parameter values with `***` or a custom string.
+- Add `middleware::logger!` macro to validate `Logger` format strings at compile time.
+
+## 4.22.0
+
+- Add `Acceptable::match_structured_suffix(true)` method so structured syntax suffixes such as `application/problem+json` can be matched as a `application/json` would.
+- The `web::{Json, Form, Readlines}` extractors now respond with a 415 Unsupported Media Type status on content type errors.
+- The `web::Readlines` extractor now responds with a 413 Content Too Large status on payload overflow error.
+- The `web::Form` now responds with a 500 Internal Server Error status when response fails to serialize.
+
+## 4.21.0
+
+- Add the `cookies-0_18` crate feature, disabled by default.
+- Re-export the `cookie` v0.18 crate as `actix_web::cookie_0_18`.
+- Add `HttpRequest::{cookies_0_18, cookie_0_18, cookies_raw_0_18, cookie_raw_0_18}()` methods.
+- Add `ServiceRequest::{cookies_0_18, cookie_0_18, cookies_raw_0_18, cookie_raw_0_18}()` methods.
+- Add `HttpResponse::{cookies_0_18, add_cookie_0_18, add_removal_cookie_0_18}()` methods.
+- Add `HttpResponseBuilder::cookie_0_18()` method.
+- Add `CustomizeResponder::add_cookie_0_18()` method.
+- Add `TestRequest::cookie_0_18()` method.
+- Allow `HttpResponse::del_cookie()` when `cookies-0_18` feature is enabled.
+- The `guard::Acceptable` guard now prevents matches of media types marked with `q=0`.
+- The `Allow` header produced in automatic 405 responses now prevents specifying duplicate methods.
+- The `middleware::Logger` no longer panics on construction when the format string contains an unknown `%{..}a` sequence, they are now handled as literal text.
+
+## 4.20.0
+
+- Add `guard_obj` parameter to all route attribute macros where `guard` is allowed, allowing any expressions to be used where it returns a `Guard`.
+
+## 4.19.0
+
+- Enable `TCP_NODELAY` by default.
+- Enable automatic cleartext HTTP/2 detection for `HttpServer::bind()` and `listen()` when the `http2` feature is enabled.
+- Deprecate `HttpServer::bind_auto_h2c()` and `listen_auto_h2c()` methods.
+- Add `HttpServer::auto_h2c(bool)` method.
+
+## 4.18.2
+
+- Increase the default form payload limit to 32 KiB.
+- Bound decompressed request payloads using the same configured size limits for form, JSON, bytes, and string extractors. [GHSA-qph8-7859-gq2f](https://github.com/actix/actix-web/security/advisories/GHSA-qph8-7859-gq2f)
+- Add `UrlencodedError::OverflowUnknownLength` error enum variant for form payloads that exceed the limit while streaming.
+- Add a UTF-8 encoded `filename*` parameter in `ContentDisposition::attachment()` for non-ASCII filenames.
+- Return 405 with an `Allow` header from the built-in app default when method guards reject matching resources, including macro routes.
+
+## 4.18.1
+
+- Add `TestRequest::query()` method for constructing HTTP `QUERY` test requests.
+
+## 4.18.0
+
+- Add `#[query]` route handler macro.
+- Add support for `method = "QUERY"` in `#[route]`.
+- Add `guard::Query()` method guard.
+- Document that `HttpServer::on_connect()` must be called before `bind()`.
+- Minimum supported Rust version (MSRV) is now 1.89.
+
+## 4.17.0
+
+- Fix `Accept` parsing and preference selection for quality parameters before media type parameters and for quoted parameter values containing semicolons.
+- Update `zstd` dependency to `0.14`.
+- Update `brotli` dependency to `9`.
+
+## 4.16.0
+
 - The TLS crate features no longer enable the `http2` crate feature.
+- Prevent `TestRequest` app data retention by disabling its request pooling.
 
 ## 4.15.0
 

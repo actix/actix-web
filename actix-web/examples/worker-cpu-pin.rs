@@ -9,13 +9,15 @@ use std::{
 
 use actix_web::{middleware, web, App, HttpServer};
 
+mod common;
+
 async fn hello() -> &'static str {
     "Hello world!"
 }
 
-#[actix_web::main]
+#[tokio::main(flavor = "local")]
 async fn main() -> io::Result<()> {
-    env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
+    common::init_standard_logger();
 
     let core_ids = core_affinity::get_core_ids().unwrap();
     let n_core_ids = core_ids.len();
@@ -23,7 +25,7 @@ async fn main() -> io::Result<()> {
 
     HttpServer::new(move || {
         let pin = Arc::clone(&next_core_id).fetch_add(1, Ordering::AcqRel);
-        log::info!(
+        tracing::info!(
             "setting CPU affinity for worker {}: pinning to core {}",
             thread::current().name().unwrap(),
             pin,

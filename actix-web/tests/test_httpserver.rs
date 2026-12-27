@@ -1,6 +1,8 @@
 #[cfg(feature = "openssl")]
 extern crate tls_openssl as openssl;
 
+#[cfg(feature = "openssl")]
+use std::str;
 use std::{
     convert::Infallible,
     io,
@@ -12,11 +14,13 @@ use std::{
     time::Duration,
 };
 
+use actix_service::{IntoServiceFactory as _, ServiceFactory as _};
+#[cfg(any(feature = "openssl", feature = "http2"))]
+use actix_web::http::Version;
 use actix_web::{
-    rt::{
-        net::TcpStream,
-        time::{sleep, timeout},
-    },
+    dev::AppConfig,
+    rt::{net::TcpStream, time::sleep},
+    test::{call_service, TestRequest},
     web, App, HttpRequest, HttpResponse, HttpServer,
 };
 use bytes::Bytes;
@@ -25,6 +29,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::{oneshot, Notify},
 };
+use tokio_util::future::FutureExt as _;
 
 // Read the response head while retaining direct ownership of the connection.
 async fn read_http1_response_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
@@ -39,7 +44,31 @@ async fn read_http1_response_head(stream: &mut TcpStream) -> io::Result<Vec<u8>>
     }
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
+async fn custom_server_url_generation() {
+    let local_addr = "127.0.0.1:8443".parse().unwrap();
+    let config = AppConfig::new(local_addr)
+        .with_secure(true)
+        .with_host("example.com");
+
+    let app = App::new()
+        .service(web::resource("/").name("home").to(HttpResponse::Ok))
+        .into_factory()
+        .new_service(config)
+        .await
+        .unwrap();
+
+    let res = call_service(&app, TestRequest::get().to_request()).await;
+    let req = res.request();
+
+    assert_eq!(req.app_config().local_addr(), local_addr);
+    assert_eq!(
+        req.url_for_static("home").unwrap().as_str(),
+        "https://example.com/"
+    );
+}
+
+#[tokio::test(flavor = "local")]
 async fn test_start() {
     let addr = actix_test::unused_addr();
     let (tx, rx) = mpsc::channel();
@@ -108,7 +137,7 @@ async fn test_start() {
     srv.stop(false).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn test_app_data_dropped_after_graceful_shutdown_with_slow_request() {
     struct State {
         _data: Arc<String>,
@@ -173,10 +202,10 @@ async fn test_app_data_dropped_after_graceful_shutdown_with_slow_request() {
         }
     }
 
-    panic!("app data still referenced after graceful shutdown");
+    panic!("App data still referenced after graceful shutdown");
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn graceful_shutdown_closes_idle_http1_connection_after_in_flight_request() {
     let request_started = Arc::new(Notify::new());
     let finish_request = Arc::new(Notify::new());
@@ -270,34 +299,34 @@ async fn graceful_shutdown_closes_idle_http1_connection_after_in_flight_request(
 
     // The idle connection must close while the active request remains blocked.
     let mut buf = [0];
-    let idle_connection_closed =
-        timeout(Duration::from_millis(500), idle_connection.read(&mut buf)).await;
+    let idle_connection_closed = idle_connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
     // Allow the current request, but not its queued successor, to finish during shutdown.
     finish_request.notify_one();
 
-    let response = timeout(
-        Duration::from_millis(500),
-        read_http1_response_head(&mut in_flight_connection),
-    )
-    .await
-    .expect("in-flight request did not finish during graceful shutdown")
-    .unwrap();
+    let response = read_http1_response_head(&mut in_flight_connection)
+        .timeout(Duration::from_millis(500))
+        .await
+        .expect("In-flight request did not finish during graceful shutdown")
+        .unwrap();
     assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
     // The active connection must close instead of returning to keep-alive after its response.
-    let in_flight_connection_closed = timeout(
-        Duration::from_millis(500),
-        in_flight_connection.read(&mut buf),
-    )
-    .await;
+    let in_flight_connection_closed = in_flight_connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
     // Do not leave the server waiting on client sockets when an EOF assertion fails.
     drop((idle_connection, in_flight_connection));
 
-    timeout(Duration::from_secs(2), shutdown_task)
+    shutdown_task
+        .timeout(Duration::from_secs(2))
         .await
-        .expect("server did not stop after its connections closed")
+        .expect("Server did not stop after its connections closed")
         .unwrap();
     server_task.await.unwrap().unwrap();
 
@@ -315,7 +344,7 @@ async fn graceful_shutdown_closes_idle_http1_connection_after_in_flight_request(
     );
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn shutdown_signal_closes_idle_http1_connection() {
     // Control the exact point at which the builder-configured shutdown signal resolves.
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -348,11 +377,15 @@ async fn shutdown_signal_closes_idle_http1_connection() {
     shutdown_tx.send(()).unwrap();
 
     let mut buf = [0];
-    let connection_closed = timeout(Duration::from_millis(500), connection.read(&mut buf)).await;
+    let connection_closed = connection
+        .read(&mut buf)
+        .timeout(Duration::from_millis(500))
+        .await;
 
-    timeout(Duration::from_secs(2), server_task)
+    server_task
+        .timeout(Duration::from_secs(2))
         .await
-        .expect("server did not stop after the shutdown signal")
+        .expect("Server did not stop after the shutdown signal")
         .unwrap()
         .unwrap();
 
@@ -385,7 +418,7 @@ fn ssl_acceptor() -> openssl::ssl::SslAcceptorBuilder {
     builder
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 #[cfg(feature = "openssl")]
 async fn test_start_ssl() {
     use actix_web::HttpRequest;
@@ -439,12 +472,30 @@ async fn test_start_ssl() {
     let response = client.get(host.clone()).send().await.unwrap();
     assert!(response.status().is_success());
     #[cfg(not(feature = "http2"))]
-    assert_eq!(response.version(), actix_web::http::Version::HTTP_11);
+    assert_eq!(response.version(), Version::HTTP_11);
 
     srv.stop(false).await;
 }
 
-async fn assert_tcp_nodelay_config(nodelay: bool) {
+#[tokio::test(flavor = "local")]
+#[cfg(feature = "openssl")]
+async fn test_server_generates_https_url_over_http1() {
+    // Use HTTP/1.1 so the request target is "/" and supplies no scheme.
+    let config = actix_test::config().h1().openssl(ssl_acceptor().build());
+    let srv = actix_test::start_with(config, || {
+        App::new().service(web::resource("/").name("home").to(|req: HttpRequest| async move {
+            req.url_for_static("home").unwrap().to_string()
+        }))
+    });
+
+    let mut res = srv.get("/").send().await.unwrap();
+    assert_eq!(res.version(), Version::HTTP_11);
+
+    let body = res.body().await.unwrap();
+    assert_eq!(str::from_utf8(&body).unwrap(), srv.url("/"));
+}
+
+async fn assert_tcp_nodelay_config(nodelay: Option<bool>) {
     let addr = actix_test::unused_addr();
     let (tx, rx) = mpsc::channel();
 
@@ -452,7 +503,7 @@ async fn assert_tcp_nodelay_config(nodelay: bool) {
         actix_rt::System::new()
             .block_on(async move {
                 let srv = HttpServer::new(move || {
-                    let expected = nodelay;
+                    let expected = nodelay.unwrap_or(true);
 
                     App::new().service(web::resource("/").route(web::to(
                         move |req: HttpRequest| {
@@ -469,16 +520,22 @@ async fn assert_tcp_nodelay_config(nodelay: bool) {
                         },
                     )))
                 })
-                .workers(1)
-                .tcp_nodelay(nodelay)
-                .on_connect(move |io, ext| {
-                    if let Some(io) = io.downcast_ref::<actix_web::rt::net::TcpStream>() {
-                        ext.insert(io.nodelay().unwrap());
-                    }
-                })
-                .bind(format!("{}", addr))
-                .unwrap()
-                .run();
+                .workers(1);
+
+                let srv = match nodelay {
+                    Some(enabled) => srv.tcp_nodelay(enabled),
+                    None => srv,
+                };
+
+                let srv = srv
+                    .on_connect(move |io, ext| {
+                        if let Some(io) = io.downcast_ref::<actix_web::rt::net::TcpStream>() {
+                            ext.insert(io.nodelay().unwrap());
+                        }
+                    })
+                    .bind(format!("{}", addr))
+                    .unwrap()
+                    .run();
 
                 tx.send(srv.handle()).unwrap();
                 srv.await
@@ -498,17 +555,17 @@ async fn assert_tcp_nodelay_config(nodelay: bool) {
     srv.stop(false).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn test_tcp_nodelay_enabled() {
-    assert_tcp_nodelay_config(true).await;
+    assert_tcp_nodelay_config(Some(true)).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 async fn test_tcp_nodelay_disabled() {
-    assert_tcp_nodelay_config(false).await;
+    assert_tcp_nodelay_config(Some(false)).await;
 }
 
-#[actix_rt::test]
+#[tokio::test(flavor = "local")]
 #[cfg(windows)]
 async fn test_dual_stack_ipv6_on_windows() {
     let (tx, rx) = mpsc::channel();
@@ -551,4 +608,102 @@ async fn test_dual_stack_ipv6_on_windows() {
     assert!(response.status().is_success());
 
     srv.stop(false).await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn test_tcp_nodelay_default() {
+    assert_tcp_nodelay_config(None).await;
+}
+
+#[cfg(feature = "http2")]
+#[tokio::test(flavor = "local")]
+async fn test_plaintext_protocol_selection() {
+    use std::collections::HashMap;
+
+    use bytes::Buf as _;
+
+    const SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 0x03;
+    const SETTINGS_MAX_HEADER_LIST_SIZE: u16 = 0x06;
+
+    for (disable, explicit, expect_h2) in [
+        (false, false, true),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut server =
+            HttpServer::new(|| App::new().route("/", web::get().to(|| async { "hello" })))
+                .workers(1)
+                .h2_max_header_list_size(16 * 1024)
+                .h2_max_concurrent_streams(42)
+                .disable_signals();
+
+        if disable {
+            server = server.auto_h2c(false);
+        }
+
+        let server = if explicit {
+            // Check that the deprecated method still overrides the opt-out.
+            #[allow(deprecated)]
+            server.listen_auto_h2c(listener).unwrap()
+        } else {
+            server.listen(listener).unwrap()
+        }
+        .run();
+        let handle = server.handle();
+        let task = actix_web::rt::spawn(server);
+
+        let response = awc::Client::default()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(response.version(), Version::HTTP_11);
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            .await
+            .unwrap();
+        let mut head = [0; 9];
+        stream
+            .read_exact(&mut head)
+            .timeout(Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
+
+        if expect_h2 {
+            // The first server frame must be SETTINGS on stream zero.
+            assert_eq!(head[3], 4);
+            assert_eq!(&head[5..], &[0; 4]);
+
+            let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let mut payload = vec![0; len as usize];
+            stream
+                .read_exact(&mut payload)
+                .timeout(Duration::from_secs(2))
+                .await
+                .unwrap()
+                .unwrap();
+
+            let mut payload = payload.as_slice();
+            let mut settings = HashMap::new();
+
+            while payload.has_remaining() {
+                settings.insert(payload.get_u16(), payload.get_u32());
+            }
+
+            assert_eq!(settings[&SETTINGS_MAX_HEADER_LIST_SIZE], 16 * 1024);
+            assert_eq!(settings[&SETTINGS_MAX_CONCURRENT_STREAMS], 42);
+        } else {
+            assert_eq!(&head, b"HTTP/1.1 ");
+        }
+
+        drop(stream);
+        handle.stop(false).await;
+        task.await.unwrap().unwrap();
+    }
 }
