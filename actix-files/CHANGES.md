@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
+
 ## 0.7.11
 
 - The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
