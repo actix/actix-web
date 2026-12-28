@@ -189,6 +189,15 @@ impl ConnectionInfo {
     /// - `Host` header
     /// - request target / URI
     /// - configured server hostname
+    ///
+    /// # Security
+    ///
+    /// Treat the host as untrusted input. Clients can set it through the request headers or URI.
+    /// Before you use the host to make security decisions or generate URLs, check that the entire
+    /// value, including any port, matches an entry in your list of allowed hosts.
+    ///
+    /// If you use a reverse proxy, configure it to validate the `Host` header and remove or replace
+    /// any client-supplied `Forwarded` and `X-Forwarded-Host` headers.
     #[inline]
     pub fn host(&self) -> &str {
         &self.host
