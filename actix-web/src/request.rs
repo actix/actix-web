@@ -105,14 +105,31 @@ impl HttpRequest {
         &self.head().uri
     }
 
-    /// Returns request's original full URL.
+    /// Reconstructs the full request URL on a best-effort basis.
     ///
-    /// Reconstructed URL is best-effort, using [`connection_info`](HttpRequest::connection_info())
-    /// to get forwarded scheme & host.
+    /// Uses [`connection_info()`](Self::connection_info) to determine the scheme and host.
+    ///
+    /// # Security
+    ///
+    /// Treat the reconstructed URL as untrusted input. Clients can supply the scheme and host in
+    /// request headers or the request URI. Even if the host is allowed, a malformed scheme can
+    /// change the parsed host or path. Invalid input can also cause this method to panic.
+    ///
+    /// Check [`ConnectionInfo::scheme()`] and [`ConnectionInfo::host()`] against allowed values
+    /// before calling this method. Checking the scheme and host of the returned URL cannot tell
+    /// you whether its path matches the request path.
+    ///
+    /// If you use a reverse proxy, configure it to validate the `Host` header and remove or replace
+    /// any client-supplied `Forwarded`, `X-Forwarded-Proto`, and `X-Forwarded-Host` headers.
+    /// `Forwarded` takes precedence over the `X-Forwarded-*` headers.
+    ///
+    /// Use [`path()`](Self::path) to read the request path. Use a configured base URL to build
+    /// absolute links such as password reset links.
     ///
     /// # Panics
     ///
-    /// Panics if the host contains `/`, `?`, `#`, or `@`, or if the reconstructed URL cannot be parsed.
+    /// Panics if the host contains `/`, `?`, `#`, or `@`, or if the reconstructed URL cannot be
+    /// parsed.
     ///
     /// # Examples
     ///

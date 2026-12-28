@@ -75,7 +75,7 @@ jobs:
           cache: true
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-codspeed
 
@@ -117,7 +117,7 @@ jobs:
           cache: false
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-codspeed
 

@@ -2,6 +2,9 @@
 
 use std::{borrow::Cow, fmt, str::FromStr};
 
+mod split_value;
+
+pub use self::split_value::split_value;
 use super::HeaderValue;
 use crate::{error::ParseError, header::HTTP_VALUE};
 
@@ -168,30 +171,36 @@ where
     Ok(result)
 }
 
-/// Yields trimmed, nonempty elements from one comma-separated field line.
+/// Splits a comma-separated header field value into trimmed, nonempty elements.
 ///
-/// Commas inside quoted strings do not split elements. The returned slices preserve quotes and
-/// backslash escapes.
-pub(crate) fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut quoted = false;
-    let mut escaped = false;
-
-    value
-        .split(move |&byte| {
-            if escaped {
-                escaped = false;
-                return false;
-            }
-
-            match byte {
-                b'\\' if quoted => escaped = true,
-                b'"' => quoted = !quoted,
-                b',' if !quoted => return true,
-                _ => {}
-            }
-
-            false
-        })
+/// This is equivalent to calling [`header::split_value(value, ",")`](fn@split_value), trimming
+/// ASCII whitespace from both ends of each slice, and skipping empty elements.
+///
+/// # Examples
+///
+/// ```
+/// use actix_http::header;
+///
+/// let mut encodings = header::list_elements(b" gzip, , br ");
+///
+/// assert_eq!(encodings.next().unwrap(), b"gzip");
+/// assert_eq!(encodings.next().unwrap(), b"br");
+/// assert_eq!(encodings.next(), None);
+/// ```
+///
+/// ```
+/// use actix_http::header::{self, HeaderValue};
+///
+/// let value = HeaderValue::from_static(r#"private="Foo, Bar", no-cache"#);
+/// let mut directives = header::list_elements(value.as_bytes());
+///
+/// assert_eq!(directives.next().unwrap(), br#"private="Foo, Bar""#);
+/// assert_eq!(directives.next().unwrap(), b"no-cache");
+/// assert_eq!(directives.next(), None);
+/// ```
+#[inline]
+pub fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    split_value(value, ",")
         .map(|item| item.trim_ascii())
         .filter(|item| !item.is_empty())
 }
@@ -342,8 +351,8 @@ mod tests {
     fn list_elements_preserves_quoted_and_non_utf8_bytes() {
         let mut items = list_elements(b", \tcustom=\"a\\\", b\" , , \xff\t,");
 
-        assert_eq!(items.next(), Some(br#"custom="a\", b""#.as_slice()));
-        assert_eq!(items.next(), Some(b"\xff".as_slice()));
+        assert_eq!(items.next().unwrap(), br#"custom="a\", b""#);
+        assert_eq!(items.next().unwrap(), b"\xff");
         assert_eq!(items.next(), None);
     }
 

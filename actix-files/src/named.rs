@@ -483,38 +483,23 @@ impl NamedFile {
 
         let mut res = HttpResponse::build(self.status_code);
 
-        let ct = if self.flags.contains(Flags::PREFER_UTF8) {
-            equiv_utf8_text(self.content_type.clone())
-        } else {
-            self.content_type
-        };
-
-        res.insert_header((header::CONTENT_TYPE, ct.to_string()));
-
-        if self.flags.contains(Flags::CONTENT_DISPOSITION) {
-            res.insert_header((
-                header::CONTENT_DISPOSITION,
-                self.content_disposition.to_string(),
-            ));
-        }
-
-        if let Some(current_encoding) = self.encoding {
-            res.insert_header((header::CONTENT_ENCODING, current_encoding.as_str()));
-        }
-
-        if let Some(lm) = last_modified {
-            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
-        }
-
-        if let Some(etag) = &etag {
-            res.insert_header((header::ETAG, etag.to_string()));
-        }
-
-        res.insert_header((header::ACCEPT_RANGES, "bytes"));
-
         if precondition_failed || (not_modified && !is_get_or_head) {
+            if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            }
+
             return res.status(StatusCode::PRECONDITION_FAILED).finish();
         } else if not_modified {
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            } else if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
             return res
                 .status(StatusCode::NOT_MODIFIED)
                 .body(body::None::new())
@@ -543,26 +528,70 @@ impl NamedFile {
             })
         {
             if let Ok(ranges_header) = ranges.to_str() {
-                if let Some(range) = HttpRange::parse(ranges_header, length)
-                    .ok()
-                    .and_then(|ranges| ranges.first().copied())
-                {
-                    ranged_req = true;
-                    length = range.length;
-                    offset = range.start;
+                match HttpRange::parse(ranges_header, length) {
+                    Ok(ranges) => {
+                        if let Some(range) = ranges.first().copied() {
+                            ranged_req = true;
+                            length = range.length;
+                            offset = range.start;
 
-                    res.insert_header((
-                        header::CONTENT_RANGE,
-                        format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
-                    ));
-                } else {
-                    res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
-                    return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
-                };
+                            res.insert_header((
+                                header::CONTENT_RANGE,
+                                format!(
+                                    "bytes {}-{}/{}",
+                                    offset,
+                                    offset + length - 1,
+                                    self.md.len()
+                                ),
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(lm) = last_modified {
+                            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                        }
+
+                        if let Some(etag) = &etag {
+                            res.insert_header((header::ETAG, etag.to_string()));
+                        }
+
+                        res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
+                        return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
+                    }
+                }
             } else {
                 return res.status(StatusCode::BAD_REQUEST).finish();
             };
         };
+
+        let ct = if self.flags.contains(Flags::PREFER_UTF8) {
+            equiv_utf8_text(self.content_type.clone())
+        } else {
+            self.content_type
+        };
+
+        res.insert_header((header::CONTENT_TYPE, ct.to_string()));
+
+        if self.flags.contains(Flags::CONTENT_DISPOSITION) {
+            res.insert_header((
+                header::CONTENT_DISPOSITION,
+                self.content_disposition.to_string(),
+            ));
+        }
+
+        if let Some(current_encoding) = self.encoding {
+            res.insert_header((header::CONTENT_ENCODING, current_encoding.as_str()));
+        }
+
+        if let Some(lm) = last_modified {
+            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+        }
+
+        if let Some(etag) = &etag {
+            res.insert_header((header::ETAG, etag.to_string()));
+        }
+
+        res.insert_header((header::ACCEPT_RANGES, "bytes"));
 
         let reader = chunked::new_chunked_read(length, offset, self.file, self.read_mode_threshold);
 

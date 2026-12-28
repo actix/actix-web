@@ -607,6 +607,7 @@ mod tests {
             "bytes=0 - 1",
             "bytes=0-1, 2 -3",
             "bytes=20-+30, 0-1",
+            "bytes=20-10, 0-1",
         ] {
             let req = TestRequest::get()
                 .insert_header((header::RANGE, range))
@@ -891,7 +892,7 @@ mod tests {
     async fn test_named_file_empty_range_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
-        for range in ["", "bytes="] {
+        for range in ["", "bytes=", "bytes= , , "] {
             let response = srv
                 .get("/tests/test.binary")
                 .insert_header((header::RANGE, range))
@@ -903,6 +904,48 @@ mod tests {
             let content_range = response.headers().get(header::CONTENT_RANGE).unwrap();
             assert_eq!(content_range.to_str().unwrap(), "bytes */100");
         }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_large_numeral_and_excessive_ranges() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"0123456789").unwrap();
+
+        for (range, content_range, expected_body) in [
+            ("bytes=0-99999999999999999999", "bytes 0-9/10", "0123456789"),
+            ("bytes=-99999999999999999999", "bytes 0-9/10", "0123456789"),
+            ("bytes=99999999999999999999-,0-5", "bytes 0-5/10", "012345"),
+        ] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_RANGE).unwrap(),
+                content_range,
+                "{range}"
+            );
+            assert_eq!(
+                body::to_bytes(response.into_body()).await.unwrap(),
+                expected_body,
+                "{range}"
+            );
+        }
+
+        // > 200 ranges are ignored by ParseOptions::strict(), serving 200 OK.
+        let many = format!("bytes={}", vec!["0-0"; 201].join(","));
+        let req = TestRequest::get()
+            .insert_header((header::RANGE, many))
+            .to_http_request();
+        let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(
+            body::to_bytes(response.into_body()).await.unwrap(),
+            b"0123456789".as_slice()
+        );
     }
 
     #[tokio::test(flavor = "local")]
@@ -2243,5 +2286,187 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = test::read_body(resp).await;
         assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn error_responses_omit_representation_metadata() {
+        let len = fs::metadata("Cargo.toml").unwrap().len();
+        let expected_unsatisfiable = format!("bytes */{len}");
+        let file = NamedFile::open("Cargo.toml").unwrap();
+        let expected_etag = file.etag().unwrap().to_string();
+        let expected_last_modified = file.last_modified().unwrap().to_string();
+
+        let cases = [
+            (
+                header::IF_MATCH,
+                header::HeaderValue::from_static("\"stale\""),
+                StatusCode::PRECONDITION_FAILED,
+                None,
+                true,
+            ),
+            (
+                header::RANGE,
+                header::HeaderValue::from_static("bytes=999999-"),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                Some(expected_unsatisfiable.as_str()),
+                true,
+            ),
+            (
+                header::RANGE,
+                header::HeaderValue::from_bytes(b"bytes=0-\xff").unwrap(),
+                StatusCode::BAD_REQUEST,
+                None,
+                false,
+            ),
+        ];
+
+        let forbidden = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+        ];
+
+        for (req_header, req_value, expected_status, expected_content_range, expect_validators) in
+            cases
+        {
+            let req = TestRequest::get()
+                .insert_header((req_header, req_value))
+                .to_http_request();
+            let resp = NamedFile::open("Cargo.toml")
+                .unwrap()
+                .set_content_encoding(header::ContentEncoding::Gzip)
+                .into_response(&req);
+
+            assert_eq!(resp.status(), expected_status);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_RANGE)
+                    .map(|val| val.to_str().unwrap()),
+                expected_content_range,
+                "unexpected Content-Range on {expected_status}"
+            );
+            if expect_validators {
+                assert_eq!(
+                    resp.headers()
+                        .get(header::ETAG)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_etag.as_str()),
+                    "{expected_status} should include ETag"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get(header::LAST_MODIFIED)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_last_modified.as_str()),
+                    "{expected_status} should include Last-Modified"
+                );
+            } else {
+                assert!(
+                    !resp.headers().contains_key(header::ETAG),
+                    "{expected_status} should omit ETag"
+                );
+                assert!(
+                    !resp.headers().contains_key(header::LAST_MODIFIED),
+                    "{expected_status} should omit Last-Modified"
+                );
+            }
+            for name in &forbidden {
+                assert!(
+                    !resp.headers().contains_key(name),
+                    "{expected_status} should omit {name}"
+                );
+            }
+            assert!(
+                body::to_bytes(resp.into_body()).await.unwrap().is_empty(),
+                "{expected_status} should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn not_modified_omits_representation_metadata() {
+        let file = NamedFile::open("Cargo.toml").unwrap();
+        let etag = file.etag().unwrap().to_string();
+        let last_modified = file.last_modified().unwrap();
+
+        let forbidden_base = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+        ];
+
+        // With ETag enabled: keep ETag, omit Last-Modified and body metadata.
+        let req = TestRequest::get()
+            .insert_header((header::IF_NONE_MATCH, etag))
+            .to_http_request();
+        let resp = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .set_content_encoding(header::ContentEncoding::Gzip)
+            .into_response(&req);
+
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert!(resp.headers().contains_key(header::ETAG));
+        assert!(!resp.headers().contains_key(header::LAST_MODIFIED));
+        for name in &forbidden_base {
+            assert!(!resp.headers().contains_key(name), "304 should omit {name}");
+        }
+        assert!(body::to_bytes(resp.into_body()).await.unwrap().is_empty());
+
+        // With ETag disabled: fall back to Last-Modified, still omit body metadata.
+        let req = TestRequest::get()
+            .insert_header((header::IF_MODIFIED_SINCE, last_modified))
+            .to_http_request();
+        let resp = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .use_etag(false)
+            .set_content_encoding(header::ContentEncoding::Gzip)
+            .into_response(&req);
+
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert!(!resp.headers().contains_key(header::ETAG));
+        assert!(resp.headers().contains_key(header::LAST_MODIFIED));
+        for name in &forbidden_base {
+            assert!(!resp.headers().contains_key(name), "304 should omit {name}");
+        }
+        assert!(body::to_bytes(resp.into_body()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn success_responses_keep_representation_metadata() {
+        let required = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ETAG,
+            header::LAST_MODIFIED,
+            header::ACCEPT_RANGES,
+        ];
+
+        for (range, expected_status) in [
+            (None, StatusCode::OK),
+            (Some("bytes=0-9"), StatusCode::PARTIAL_CONTENT),
+        ] {
+            let mut req = TestRequest::get();
+            if let Some(range) = range {
+                req = req.insert_header((header::RANGE, range));
+            }
+            let resp = NamedFile::open("Cargo.toml")
+                .unwrap()
+                .set_content_encoding(header::ContentEncoding::Gzip)
+                .into_response(&req.to_http_request());
+
+            assert_eq!(resp.status(), expected_status);
+            for name in &required {
+                assert!(
+                    resp.headers().contains_key(name),
+                    "{expected_status} should include {name}"
+                );
+            }
+            if expected_status == StatusCode::PARTIAL_CONTENT {
+                assert!(resp.headers().contains_key(header::CONTENT_RANGE));
+            }
+        }
     }
 }

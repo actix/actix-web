@@ -4,6 +4,10 @@
 
 - The `AcceptEncoding::negotiate()` method now evaluates wildcard `*` entries by quality against unlisted content encodings before falling back to `identity`, and honors explicit `identity` quality entries over `*`.
 
+## 4.25.1
+
+- The `ConnectionInfo` struct now decodes escaped characters in quoted `Forwarded` values and no longer treats text inside them as separate parameters.
+
 ## 4.25.0
 
 - The `HttpRequest::full_url()` method now panics if the host contains `/`, `?`, `#`, or `@`.
