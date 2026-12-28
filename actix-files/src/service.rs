@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fmt, io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -169,6 +170,7 @@ impl FilesService {
             let new_disposition = mime_override(&named_file.content_type.type_());
             named_file.content_disposition.disposition = new_disposition;
         }
+
         named_file.flags = self.file_flags;
 
         let (req, _) = req.into_parts();
@@ -184,12 +186,16 @@ impl FilesService {
             // Only variants in SUPPORTED_PRECOMPRESSION_ENCODINGS can occur here
             _ => unreachable!(),
         };
+
         if let Some(header_value) = header_value {
-            res.headers_mut().insert(
-                header::CONTENT_ENCODING,
-                header::HeaderValue::from_static(header_value),
-            );
+            if res.status().is_success() {
+                res.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    header::HeaderValue::from_static(header_value),
+                );
+            }
         }
+
         if self.try_compressed {
             // Response representation varies by Accept-Encoding whenever pre-compressed files are
             // considered, including uncompressed fallbacks and requests without Accept-Encoding.
@@ -198,6 +204,7 @@ impl FilesService {
                 header::HeaderValue::from_static("accept-encoding"),
             );
         }
+
         ServiceResponse::new(req, res)
     }
 
@@ -282,9 +289,10 @@ impl Service<ServiceRequest> for FilesService {
                 let resolved = this.canonicalize_path(directory, &path);
                 let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
 
+                let mut identity_not_acceptable = false;
+
                 // Try serving pre-compressed file even if the uncompressed file doesn't exist yet.
                 // Still handle directories (index/listing) through the normal branch below.
-                let mut identity_not_acceptable = false;
                 if this.try_compressed && !is_dir {
                     match find_compressed(&req, &path, &this, directory).await {
                         CompressedFile::Found(named_file, encoding) => {
@@ -354,6 +362,7 @@ impl Service<ServiceRequest> for FilesService {
                             }
 
                             let mut index_not_acceptable = false;
+
                             if this.try_compressed {
                                 match find_compressed(&req, &named_path, &this, directory).await {
                                     CompressedFile::Found(named_file, encoding) => {
@@ -365,6 +374,7 @@ impl Service<ServiceRequest> for FilesService {
                                     CompressedFile::NotAcceptable => index_not_acceptable = true,
                                 }
                             }
+
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
                                 Ok(_) if index_not_acceptable => found_not_acceptable = true,
@@ -506,9 +516,10 @@ async fn find_compressed(
         };
 
         let mut compressed_path = original_path.to_owned();
-        let Some(mut filename) = compressed_path.file_name().map(std::ffi::OsStr::to_owned) else {
+        let Some(mut filename) = compressed_path.file_name().map(OsStr::to_owned) else {
             return CompressedFile::Fallback;
         };
+
         filename.push(extension);
         compressed_path.set_file_name(filename);
 
