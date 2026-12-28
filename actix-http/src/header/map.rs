@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::hash_map, iter};
 
 use foldhash::{HashMap as FoldHashMap, HashMapExt as _};
 use http::header::{HeaderName, HeaderValue};
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 
 use super::AsHeaderName;
 
@@ -53,15 +53,15 @@ pub struct HeaderMap {
 /// A bespoke non-empty list for HeaderMap values.
 #[derive(Debug, Clone)]
 pub(crate) struct Value {
-    inner: SmallVec<[HeaderValue; 2]>,
+    inner: SmallVec<HeaderValue, 2>,
 }
 
-impl_more::impl_deref!(Value => inner: SmallVec<[HeaderValue; 2]>);
+impl_more::impl_deref!(Value => inner: SmallVec<HeaderValue, 2>);
 
 impl Value {
     fn one(val: HeaderValue) -> Self {
         Self {
-            inner: smallvec![val],
+            inner: SmallVec::inline([val]),
         }
     }
 
@@ -586,7 +586,7 @@ impl HeaderMap {
         F: FnMut(&HeaderName, &mut HeaderValue) -> bool,
     {
         self.inner.retain(|name, vals| {
-            vals.inner.retain(|val| retain_fn(name, val));
+            vals.inner.retain_mut(|val| retain_fn(name, val));
 
             // invariant: make sure newly empty value lists are removed
             !vals.is_empty()
@@ -685,7 +685,7 @@ impl From<&HeaderMap> for http::HeaderMap {
 /// and [`HeaderMap::remove`].
 #[derive(Debug)]
 pub struct Removed {
-    inner: Option<smallvec::IntoIter<[HeaderValue; 2]>>,
+    inner: Option<smallvec::IntoIter<HeaderValue, 2>>,
 }
 
 impl Removed {
@@ -754,7 +754,7 @@ impl iter::FusedIterator for Keys<'_> {}
 #[derive(Debug)]
 pub struct Iter<'a> {
     inner: hash_map::Iter<'a, HeaderName, Value>,
-    multi_inner: Option<(&'a HeaderName, &'a SmallVec<[HeaderValue; 2]>)>,
+    multi_inner: Option<(&'a HeaderName, &'a SmallVec<HeaderValue, 2>)>,
     multi_idx: usize,
     remaining: usize,
 }
@@ -813,7 +813,7 @@ impl iter::FusedIterator for Iter<'_> {}
 #[derive(Debug)]
 pub struct Drain<'a> {
     inner: hash_map::Drain<'a, HeaderName, Value>,
-    multi_inner: Option<(Option<HeaderName>, SmallVec<[HeaderValue; 2]>)>,
+    multi_inner: Option<(Option<HeaderName>, SmallVec<HeaderValue, 2>)>,
     multi_idx: usize,
     remaining: usize,
 }
@@ -869,7 +869,7 @@ impl iter::FusedIterator for Drain<'_> {}
 #[derive(Debug)]
 pub struct IntoIter {
     inner: hash_map::IntoIter<HeaderName, Value>,
-    multi_inner: Option<(HeaderName, smallvec::IntoIter<[HeaderValue; 2]>)>,
+    multi_inner: Option<(HeaderName, smallvec::IntoIter<HeaderValue, 2>)>,
     remaining: usize,
 }
 
