@@ -1,4 +1,4 @@
-use std::{convert::Infallible, net::SocketAddr};
+use std::{borrow::Cow, convert::Infallible, net::SocketAddr, str};
 
 #[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
@@ -16,11 +16,6 @@ use crate::{
 static X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 static X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 static X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
-
-/// Trim whitespace then any quote marks.
-fn unquote(val: &str) -> &str {
-    val.trim().trim_start_matches('"').trim_end_matches('"')
-}
 
 /// Remove port and IPv6 square brackets from a peer specification.
 fn bare_address(val: &str) -> &str {
@@ -92,56 +87,50 @@ impl ConnectionInfo {
             .headers
             .get_all(&header::FORWARDED)
             .filter_map(|hdr| hdr.to_str().ok())
-            // "for=1.2.3.4, for=5.6.7.8; scheme=https"
-            .flat_map(|val| val.split(';'))
-            // ["for=1.2.3.4, for=5.6.7.8", " scheme=https"]
-            .flat_map(|vals| vals.split(','))
-            // ["for=1.2.3.4", " for=5.6.7.8", " scheme=https"]
-            .flat_map(|pair| {
-                let mut items = pair.trim().splitn(2, '=');
-                Some((items.next()?, items.next()?))
-            })
+            .flat_map(|line| header::split_value(line.as_bytes(), ";,"))
+            .filter_map(|pair| str::from_utf8(pair).ok()?.split_once('='))
         {
-            // [(name , val      ), ...                                    ]
-            // [("for", "1.2.3.4"), ("for", "5.6.7.8"), ("scheme", "https")]
-
-            // taking the first value for each property is correct because spec states that first
-            // "for" value is client and rest are proxies; multiple values other properties have
-            // no defined semantics
-            //
-            // > In a chain of proxy servers where this is fully utilized, the first
-            // > "for" parameter will disclose the client where the request was first
-            // > made, followed by any subsequent proxy identifiers.
-            // --- https://www.rfc-editor.org/info/rfc7239/#section-5.2
-
-            hashify::fnc_map_ignore_case! {
+            let field = hashify::fnc_map_ignore_case! {
                 name.trim().as_bytes(),
-                "for" => realip_remote_addr.get_or_insert_with(|| bare_address(unquote(val))),
-                "proto" => scheme.get_or_insert_with(|| unquote(val)),
-                "host" => host.get_or_insert_with(|| unquote(val)),
-                "by" => {
-                    // TODO: implement https://www.rfc-editor.org/info/rfc7239/#section-5.1
-                    continue;
-                }
+                "for" => &mut realip_remote_addr,
+                "proto" => &mut scheme,
+                "host" => &mut host,
                 _ => continue,
             };
+
+            // Keep the first value of each parameter. The first `for` identifies the client.
+            // See https://www.rfc-editor.org/info/rfc7239/#section-5.2.
+            if field.is_none() {
+                let val = val.trim();
+
+                *field = if val.contains('"') {
+                    header::parse_parameter_value(val)
+                } else {
+                    // Continue to accept unquoted addresses and hosts with ports.
+                    Some(Cow::Borrowed(val))
+                };
+            }
         }
 
-        let scheme = scheme
-            .or_else(|| first_header_value(req, &X_FORWARDED_PROTO))
-            .or_else(|| req.uri.scheme().map(Scheme::as_str))
-            .or_else(|| cfg.secure().then_some("https"))
-            .unwrap_or("http")
-            .to_owned();
+        let scheme = scheme.map(Cow::into_owned).unwrap_or_else(|| {
+            first_header_value(req, &X_FORWARDED_PROTO)
+                .or_else(|| req.uri.scheme().map(Scheme::as_str))
+                .or_else(|| cfg.secure().then_some("https"))
+                .unwrap_or("http")
+                .to_owned()
+        });
 
-        let host = host
-            .or_else(|| first_header_value(req, &X_FORWARDED_HOST))
-            .or_else(|| req.headers.get(&header::HOST)?.to_str().ok())
-            .or_else(|| req.uri.authority().map(Authority::as_str))
-            .unwrap_or_else(|| cfg.host())
-            .to_owned();
+        let host = host.map(Cow::into_owned).unwrap_or_else(|| {
+            first_header_value(req, &X_FORWARDED_HOST)
+                .or_else(|| req.headers.get(&header::HOST)?.to_str().ok())
+                .or_else(|| req.uri.authority().map(Authority::as_str))
+                .unwrap_or_else(|| cfg.host())
+                .to_owned()
+        });
 
         let realip_remote_addr = realip_remote_addr
+            .as_deref()
+            .map(bare_address)
             .or_else(|| first_header_value(req, &X_FORWARDED_FOR))
             .map(str::to_owned);
 
@@ -387,6 +376,68 @@ mod tests {
             .to_http_request();
         let info = req.connection_info();
         assert_eq!(info.realip_remote_addr(), Some("1.2.3.4"));
+    }
+
+    #[test]
+    fn forwarded_quoted_delimiters() {
+        let req = TestRequest::default()
+            .insert_header((
+                header::FORWARDED,
+                r#"ext="a;host=example.org,for=192.0.2.2;proto=http";host=example.com;for=192.0.2.1;proto=https"#,
+            ))
+            .to_http_request();
+
+        let info = req.connection_info();
+        assert_eq!(info.host(), "example.com");
+        assert_eq!(info.realip_remote_addr(), Some("192.0.2.1"));
+        assert_eq!(info.scheme(), "https");
+    }
+
+    #[test]
+    fn forwarded_quoted_pairs() {
+        let req = TestRequest::default()
+            .insert_header((
+                header::FORWARDED,
+                r#"ext="a\";proto=http\\";proto=https;host="example\.com""#,
+            ))
+            .to_http_request();
+
+        let info = req.connection_info();
+        assert_eq!(info.scheme(), "https");
+        assert_eq!(info.host(), "example.com");
+    }
+
+    #[test]
+    fn forwarded_malformed_quotes() {
+        let req = TestRequest::default()
+            .append_header((
+                header::FORWARDED,
+                r#"host="example.org"extra;for="unterminated;proto=http"#,
+            ))
+            .append_header((
+                header::FORWARDED,
+                "host=example.com;for=192.0.2.1;proto=https",
+            ))
+            .to_http_request();
+
+        let info = req.connection_info();
+        assert_eq!(info.host(), "example.com");
+        assert_eq!(info.realip_remote_addr(), Some("192.0.2.1"));
+        assert_eq!(info.scheme(), "https");
+    }
+
+    #[test]
+    fn forwarded_unquoted_ports() {
+        let req = TestRequest::default()
+            .insert_header((
+                header::FORWARDED,
+                "for=192.0.2.1:4711;host=example.com:8080",
+            ))
+            .to_http_request();
+
+        let info = req.connection_info();
+        assert_eq!(info.host(), "example.com:8080");
+        assert_eq!(info.realip_remote_addr(), Some("192.0.2.1"));
     }
 
     #[test]

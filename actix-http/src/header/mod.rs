@@ -38,7 +38,6 @@ pub mod map;
 mod shared;
 mod utils;
 
-pub(crate) use self::utils::list_elements;
 pub use self::{
     as_name::AsHeaderName,
     // re-export list is explicit so that any updates to `http` do not conflict with this set
@@ -56,8 +55,8 @@ pub use self::{
     },
     utils::{
         display_comma_delimited, display_parameter_value, fmt_comma_delimited,
-        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
-        parse_parameter_value,
+        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token, list_elements,
+        parse_parameter_value, split_value,
     },
 };
 
