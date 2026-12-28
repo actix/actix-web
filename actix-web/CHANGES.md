@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.25.1
+
 - The `ConnectionInfo` struct now decodes escaped characters in quoted `Forwarded` values and no longer treats text inside them as separate parameters.
 
 ## 4.25.0
