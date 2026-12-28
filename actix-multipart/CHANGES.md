@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.8.12
+
+- The `Multipart` stream now preserves the body of a headerless part and the next part's headers.
+- The `Multipart` stream no longer stalls on consecutive empty chunks.
+- The `form::Limits::try_consume_limits()` method no longer changes limits when it rejects a chunk.
+- The `Text<T>` field reader now uses the charset in the field's `Content-Type` header, defaulting to UTF-8.
+- Add `TextError::UnsupportedCharset` variant for unsupported charsets (`415 Unsupported Media Type`).
+- Add `TextError::Decode` variant for invalid data in a non-UTF-8 charset (`400 Bad Request`).
+- The `test` module's form data helpers now quote field names and filenames only when needed.
+- The `test` module's form data helpers now escape double quotes and backslashes in field names and filenames.
+
+## 0.8.11
+
+- Include error source chain in `MultipartError` response bodies.
+
+## 0.8.10
+
+- The `MultipartForm` extractor now responds with a 415 Unsupported Media Type status on field content type errors.
+
 ## 0.8.9
 
 - Respond with `413 Payload Too Large` for `MultipartError::Payload(PayloadError::Overflow)` errors.

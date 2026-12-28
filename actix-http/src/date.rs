@@ -2,12 +2,13 @@ use std::{
     cell::Cell,
     fmt::{self, Write},
     rc::Rc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use tokio::{
+    sync::Notify,
     task::{spawn_local, JoinHandle},
-    time::interval,
+    time::{sleep_until, Instant},
 };
 
 /// "Thu, 01 Jan 1970 00:00:00 GMT".len()
@@ -44,40 +45,91 @@ impl fmt::Write for Date {
     }
 }
 
-/// Service for update Date and Instant periodically at 500 millis interval.
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    /// The timer is parked. The next read must refresh both values.
+    Idle,
+    /// No reads since the last refresh.
+    Fresh,
+    /// At least one read since the last refresh. Keep the timer running.
+    Used,
+}
+
+struct Cache {
+    current: Cell<(Date, Instant)>,
+    state: Cell<State>,
+    wake: Notify,
+}
+
+impl Cache {
+    #[inline]
+    fn get(&self) -> (Date, Instant) {
+        match self.state.get() {
+            State::Used => {}
+            State::Fresh => self.state.set(State::Used),
+            State::Idle => self.restart(),
+        }
+
+        self.current.get()
+    }
+
+    #[cold]
+    fn restart(&self) {
+        self.refresh();
+        self.wake.notify_one();
+    }
+
+    fn refresh(&self) {
+        self.current.set((Date::new(), Instant::now()));
+        self.state.set(State::Fresh);
+    }
+}
+
+/// Caches the HTTP date and the clock used for connection deadlines on each worker.
 pub(crate) struct DateService {
-    current: Rc<Cell<(Date, Instant)>>,
+    cache: Rc<Cache>,
     handle: JoinHandle<()>,
 }
 
 impl DateService {
     pub(crate) fn new() -> Self {
-        // shared date and timer for DateService and update async task.
-        let current = Rc::new(Cell::new((Date::new(), Instant::now())));
-        let current_clone = Rc::clone(&current);
-        // spawn an async task sleep for 500 millis and update current date/timer in a loop.
-        // handle is used to stop the task on DateService drop.
+        let cache = Rc::new(Cache {
+            current: Cell::new((Date::new(), Instant::now())),
+            state: Cell::new(State::Idle),
+            wake: Notify::new(),
+        });
+
+        let timer = Rc::clone(&cache);
         let handle = spawn_local(async move {
             #[cfg(test)]
             let _notify = crate::notify_on_drop::NotifyOnDrop::new();
 
-            let mut interval = interval(Duration::from_millis(500));
             loop {
-                let now = interval.tick().await;
-                let date = Date::new();
-                current_clone.set((date, now.into_std()));
+                timer.wake.notified().await;
+
+                loop {
+                    let deadline = timer.current.get().1 + Duration::from_millis(500);
+                    sleep_until(deadline).await;
+
+                    if timer.state.get() == State::Fresh {
+                        timer.state.set(State::Idle);
+                        break;
+                    }
+
+                    timer.refresh();
+                }
             }
         });
 
-        DateService { current, handle }
+        DateService { cache, handle }
     }
 
-    pub(crate) fn now(&self) -> Instant {
-        self.current.get().1
+    pub(crate) fn now(&self) -> std::time::Instant {
+        self.cache.get().1.into_std()
     }
 
     pub(crate) fn with_date<F: FnMut(&Date)>(&self, mut f: F) {
-        f(&self.current.get().0);
+        f(&self.cache.get().0);
     }
 }
 

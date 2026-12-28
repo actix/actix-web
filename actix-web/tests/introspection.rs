@@ -1,6 +1,6 @@
 #![cfg(feature = "experimental-introspection")]
 
-use actix_web::{guard, test, web, App, HttpResponse};
+use actix_web::{guard, http::StatusCode, test, web, App, HttpResponse};
 
 async fn introspection_handler(
     tree: web::Data<actix_web::introspection::IntrospectionTree>,
@@ -30,6 +30,78 @@ fn find_external<'a>(items: &'a [serde_json::Value], name: &str) -> &'a serde_js
         .iter()
         .find(|item| item.get("name").and_then(|v| v.as_str()) == Some(name))
         .unwrap_or_else(|| panic!("Missing external resource for {name}"))
+}
+
+#[tokio::test(flavor = "local")]
+async fn nested_external_report_matches_url_for() {
+    let app = test::init_service(
+        App::new().service(
+            web::scope("/outer")
+                .configure(|cfg| {
+                    cfg.external_resource("item", "https://outer.example/{id}");
+                })
+                .service(web::scope("/inner").configure(|cfg| {
+                    cfg.external_resource("item", "https://inner.example/{id}");
+                }))
+                .route("/externals", web::get().to(externals_handler)),
+        ),
+    )
+    .await;
+
+    let req = test::TestRequest::get()
+        .uri("/outer/externals")
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let url = resp.request().url_for("item", ["1"]).unwrap();
+    assert_eq!(url.as_str(), "https://inner.example/1");
+
+    let externals: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(
+        externals,
+        serde_json::json!([{
+            "name": "item",
+            "patterns": ["https://inner.example/{id}"],
+            "origin_scope": "/outer/inner",
+        }])
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn duplicate_scopes_do_not_flag_shared_routes() {
+    let app = test::init_service(
+        App::new()
+            .service(web::scope("/api").route("/x", web::get().to(|| async { "first" })))
+            .service(
+                web::scope("/api")
+                    .route("/x", web::get().to(|| async { "second" }))
+                    .route("/y", web::get().to(HttpResponse::Ok)),
+            )
+            .route("/introspection", web::get().to(introspection_handler)),
+    )
+    .await;
+
+    let req = test::TestRequest::get().uri("/api/x").to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(test::read_body(resp).await, "first");
+
+    let req = test::TestRequest::get().uri("/api/y").to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let req = test::TestRequest::get().uri("/introspection").to_request();
+    let items: Vec<serde_json::Value> = test::call_and_read_body_json(&app, req).await;
+
+    let flagged = items
+        .iter()
+        .filter(|item| item["potentially_unreachable"] == true)
+        .map(|item| item["full_path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(flagged, ["/api/y"]);
+    assert!(find_item(&items, "/api/x")
+        .get("reachability_notes")
+        .is_none());
 }
 
 #[tokio::test(flavor = "local")]

@@ -27,6 +27,7 @@ use crate::{dev::Payload, Error, HttpRequest};
 /// - [`App::app_data()`][crate::App::app_data]
 /// - [`Scope::app_data()`][crate::Scope::app_data]
 /// - [`Resource::app_data()`][crate::Resource::app_data]
+/// - [`Route::app_data()`][crate::Route::app_data]
 ///
 /// Here are some built-in extractors and their corresponding configuration.
 /// Please refer to the respective documentation for details.

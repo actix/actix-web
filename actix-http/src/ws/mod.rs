@@ -62,7 +62,8 @@ pub enum ProtocolError {
     #[display("Bad opcode")]
     BadOpCode,
 
-    /// A payload length is invalid, or exceeds the configured size limit.
+    /// The payload length is invalid, exceeds the configured limit, or makes the frame too large
+    /// to fit in a single buffer.
     ///
     /// A 64-bit length with its most significant bit set is invalid (RFC 6455 §5.2), as is one that
     /// does not fit in `usize`, or one whose addition to the frame offset overflows.
@@ -184,17 +185,13 @@ pub fn verify_handshake(req: &RequestHead) -> Result<(), HandshakeError> {
         return Err(HandshakeError::GetMethodRequired);
     }
 
-    // Check for "UPGRADE" to WebSocket header
-    let has_hdr = if let Some(hdr) = req.headers().get(header::UPGRADE) {
-        if let Ok(s) = hdr.to_str() {
-            s.to_ascii_lowercase().contains("websocket")
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    if !has_hdr {
+    let has_websocket_upgrade = req
+        .headers()
+        .get_all(header::UPGRADE)
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.to_ascii_lowercase().contains("websocket"));
+
+    if !has_websocket_upgrade {
         return Err(HandshakeError::NoWebsocketUpgrade);
     }
 
@@ -409,6 +406,26 @@ mod tests {
             HandshakeError::BadWebsocketKey,
             verify_handshake(req.head()).unwrap_err(),
         );
+    }
+
+    #[test]
+    fn handshake_with_multiple_upgrade_protocols() {
+        for protocols in [&["h2c, websocket"][..], &["h2c", "websocket"]] {
+            let mut req = TestRequest::default();
+            req.insert_header((header::CONNECTION, "upgrade"))
+                .insert_header((header::SEC_WEBSOCKET_VERSION, "13"))
+                .insert_header((header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="));
+
+            for &value in protocols {
+                req.append_header((header::UPGRADE, value));
+            }
+
+            assert_eq!(
+                verify_handshake(req.finish().head()),
+                Ok(()),
+                "{protocols:?}"
+            );
+        }
     }
 
     #[test]

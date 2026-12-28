@@ -1,12 +1,12 @@
 //! For query parameter extractor documentation, see [`Query`].
 
-use std::{fmt, ops, sync::Arc};
+use std::sync::Arc;
 
 #[expect(deprecated, reason = "preserve the public ready future type")]
 use actix_utils::future::{ready, Ready};
 use serde::de::DeserializeOwned;
 
-use crate::{dev::Payload, error::QueryPayloadError, Error, FromRequest, HttpRequest};
+use crate::{dev::Payload, error::QueryPayloadError, web::Data, Error, FromRequest, HttpRequest};
 
 /// Extract typed information from the request's query.
 ///
@@ -61,6 +61,9 @@ use crate::{dev::Payload, error::QueryPayloadError, Error, FromRequest, HttpRequ
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Query<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Query<T> => T);
+impl_more::forward_display!(<T> in Query<T>);
+
 impl<T> Query<T> {
     /// Unwrap into inner `T` value.
     pub fn into_inner(self) -> T {
@@ -86,26 +89,6 @@ impl<T: DeserializeOwned> Query<T> {
     }
 }
 
-impl<T> ops::Deref for Query<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Query<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Query<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
 /// See [here](#Examples) for example of usage as an extractor.
 #[expect(deprecated, reason = "preserve the public ready future type")]
 impl<T: DeserializeOwned> FromRequest for Query<T> {
@@ -116,6 +99,7 @@ impl<T: DeserializeOwned> FromRequest for Query<T> {
     fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
         let error_handler = req
             .app_data::<QueryConfig>()
+            .or_else(|| req.app_data::<Data<QueryConfig>>().map(Data::get_ref))
             .and_then(|c| c.err_handler.clone());
 
         serde_urlencoded::from_str::<T>(req.query_string())
@@ -249,6 +233,20 @@ mod tests {
         Query::<(u32, u32)>::from_request(&req, &mut pl)
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_custom_error_responder_in_data() {
+        let cfg = QueryConfig::default().error_handler(|err, _| {
+            InternalError::from_response(err, HttpResponse::Conflict().finish()).into()
+        });
+
+        let req = TestRequest::with_uri("/?bad")
+            .app_data(Data::new(cfg))
+            .to_http_request();
+
+        let err = Query::<Id>::extract(&req).await.unwrap_err();
+        assert_eq!(err.error_response().status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test(flavor = "local")]

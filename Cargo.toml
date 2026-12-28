@@ -20,6 +20,9 @@ license = "MIT OR Apache-2.0"
 edition = "2021"
 rust-version = "1.89"
 
+[workspace.dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
 [profile.dev]
 # Disabling debug info speeds up builds a bunch and we don't rely on it for debugging that much.
 debug = 0

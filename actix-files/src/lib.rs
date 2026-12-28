@@ -31,6 +31,7 @@ mod directory;
 mod encoding;
 mod error;
 mod files;
+mod hidden_files;
 mod named;
 mod path_buf;
 mod range;
@@ -41,6 +42,7 @@ pub use self::{
     directory::Directory,
     error::UriSegmentError,
     files::{Files, FilesDirs},
+    hidden_files::HiddenFilesPolicy,
     named::NamedFile,
     path_buf::PathBufWrap,
     range::HttpRange,
@@ -73,6 +75,7 @@ mod tests {
         fmt::Write as _,
         fs,
         ops::Add,
+        panic::{RefUnwindSafe, UnwindSafe},
         path::PathBuf,
         str,
         time::{Duration, SystemTime},
@@ -92,9 +95,12 @@ mod tests {
         web::{self, Bytes},
         App, HttpResponse, Responder,
     };
+    use static_assertions::assert_impl_all;
 
     use super::*;
     use crate::named::File;
+
+    assert_impl_all!(Directory: Send, Sync, UnwindSafe, RefUnwindSafe, Unpin);
 
     #[tokio::test(flavor = "local")]
     async fn test_file_extension_to_mime() {
@@ -369,7 +375,7 @@ mod tests {
         );
         assert_eq!(
             resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
-            "inline; filename=\"貨物.toml\"; filename*=UTF-8''%E8%B2%A8%E7%89%A9.toml"
+            "inline; filename=\"__.toml\"; filename*=UTF-8''%E8%B2%A8%E7%89%A9.toml"
         );
     }
 
@@ -628,6 +634,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_named_file_ignores_range_for_empty_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for range in ["bytes=-1", "bytes=0-5,-1", "bytes=0-0", "bytes=-0"] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "Range {range:?} on 0-byte file should return 200"
+            );
+            assert!(
+                !response.headers().contains_key(header::CONTENT_RANGE),
+                "Range {range:?} on 0-byte file should omit Content-Range"
+            );
+            assert_eq!(
+                body::MessageBody::size(response.body()),
+                body::BodySize::Sized(0),
+                "Range {range:?} on 0-byte file should report 0-byte body size"
+            );
+            assert!(
+                body::to_bytes(response.into_body())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "Range {range:?} on 0-byte file should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_named_file_range_allows_list_whitespace() {
         let file = tempfile::NamedTempFile::new().unwrap();
         fs::write(file.path(), b"0123456789").unwrap();
@@ -784,18 +824,25 @@ mod tests {
         let resp = file.respond_to(&req);
         assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
 
-        // a validator that no longer matches must yield the whole current representation
-        for stale in ["\"stale\"", "W/\"stale\"", "not a validator"] {
+        // A weak ETag cannot satisfy If-Range even when its opaque value matches.
+        let weak_etag = format!("W/{etag}");
+
+        for validator in [
+            weak_etag.as_str(),
+            "\"stale\"",
+            "W/\"stale\"",
+            "not a validator",
+        ] {
             let file = NamedFile::open("Cargo.toml").unwrap();
             let content = fs::read("Cargo.toml").unwrap();
 
             let req = TestRequest::default()
                 .insert_header((header::RANGE, "bytes=0-9"))
-                .insert_header((header::IF_RANGE, stale))
+                .insert_header((header::IF_RANGE, validator))
                 .to_http_request();
 
             let resp = file.respond_to(&req);
-            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {stale}");
+            assert_eq!(resp.status(), StatusCode::OK, "If-Range: {validator}");
             assert!(!resp.headers().contains_key(header::CONTENT_RANGE));
 
             let body = body::to_bytes(resp.into_body()).await.unwrap();
@@ -1161,6 +1208,11 @@ mod tests {
         let resp = test::call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
 
+        let req = TestRequest::with_uri("//tests").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/");
+
         // should redirect if files listing is enabled
         let srv = test::init_service(
             App::new().service(
@@ -1181,6 +1233,72 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_slash_directory_stays_same_origin() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("tests/nested")).unwrap();
+
+        #[cfg(unix)]
+        #[expect(
+            clippy::join_absolute_paths,
+            reason = "the leading backslash is part of the directory name on Unix"
+        )]
+        std::fs::create_dir(root.path().join(r"\tests")).unwrap();
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .show_files_listing()
+                    .redirect_to_slash_directory(),
+            ),
+        )
+        .await;
+
+        for (uri, expected) in [
+            ("//tests", "/tests/"),
+            ("//tests//nested", "/tests//nested/"),
+            ("///tests?x=1", "/tests/?x=1"),
+            #[cfg(unix)]
+            (r"/\tests", "/%5Ctests/"),
+        ] {
+            let req = TestRequest::with_uri(uri).to_request();
+            let resp = test::call_service(&srv, req).await;
+
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(resp.headers().get(header::LOCATION).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_redirect_to_slash_directory_keeps_query() {
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", ".")
+                    .show_files_listing()
+                    .redirect_to_slash_directory(),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/tests?x=1&y=two").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).unwrap(),
+            "/tests/?x=1&y=two"
+        );
+
+        // an empty query string is still a query string
+        let req = TestRequest::with_uri("/tests?").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/?");
+
+        // no query, no `?`
+        let req = TestRequest::with_uri("/tests").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/tests/");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_bad_directory() {
         let service = Files::new("/", "./missing").new_service(()).await.unwrap();
 
@@ -1197,6 +1315,42 @@ mod tests {
         let req = TestRequest::with_uri("/Cargo.toml").to_srv_request();
         let resp = test::call_service(&service, req).await;
 
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = r#"Use "." only if you intend to serve the current working directory"#
+    )]
+    fn test_static_files_empty_root() {
+        Files::new("/", "");
+    }
+
+    #[test]
+    #[should_panic(expected = "Files::new received an empty path in `serve_from`")]
+    fn test_static_files_empty_root_in_collection() {
+        Files::new("/", [PathBuf::from("."), PathBuf::new()]);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_file_as_parent() {
+        assert_static_files_path_miss("/Cargo.toml/child").await;
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_path_miss_name_too_long() {
+        assert_static_files_path_miss(&format!("/{}", "a".repeat(4096))).await;
+    }
+
+    async fn assert_static_files_path_miss(uri: &str) {
+        let service = Files::new("/", ".").new_service(()).await.unwrap();
+        let req = TestRequest::with_uri(uri).to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let app = test::init_service(App::new().default_service(Files::new("/", "."))).await;
+        let req = TestRequest::with_uri(uri).to_request();
+        let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
@@ -1286,6 +1440,26 @@ mod tests {
         let resp = test::call_service(&service, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(test::read_body(resp).await, Bytes::from_static(b"fallback"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn test_static_files_multiple_directories_long_symlink_target_falls_back() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+
+        std::os::unix::fs::symlink("a".repeat(512), first_dir.path().join("asset")).unwrap();
+        fs::write(second_dir.path().join("asset"), "second").unwrap();
+
+        let service = Files::new("/", [first_dir.path(), second_dir.path()])
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/asset").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "second");
     }
 
     #[tokio::test(flavor = "local")]
@@ -1446,19 +1620,23 @@ mod tests {
             .new_service(())
             .await
             .unwrap();
-        let req = TestRequest::with_uri("/missing").to_srv_request();
-        let resp = test::call_service(&st, req).await;
 
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = test::read_body(resp).await;
-        assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        let long_path = format!("/{}", "a".repeat(4096));
+        for uri in ["/missing", "/Cargo.toml/child", &long_path] {
+            let req = TestRequest::with_uri(uri).to_srv_request();
+            let resp = test::call_service(&st, req).await;
+
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = test::read_body(resp).await;
+            assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+        }
     }
 
     #[tokio::test(flavor = "local")]
     async fn test_hidden_files_reject_cur_dir_segment() {
         let service = Files::new("/", Vec::<PathBuf>::new())
-            .use_hidden_files()
-            .default_handler(Files::new("/", ".").use_hidden_files())
+            .hidden_files_policy(HiddenFilesPolicy::AllowAll)
+            .default_handler(Files::new("/", ".").hidden_files_policy(HiddenFilesPolicy::AllowAll))
             .new_service(())
             .await
             .unwrap();
@@ -1656,6 +1834,71 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn symlink_to_hidden_target_outside_root() {
+        let temp = tempfile::Builder::new()
+            .prefix("actix-files-")
+            .tempdir()
+            .unwrap();
+        let root = temp.path().join("www");
+        let hidden = temp.path().join(".hidden");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        let target = hidden.join("secret.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link.txt")).unwrap();
+
+        for (files, expected) in [
+            (Files::new("/", &root), StatusCode::NOT_FOUND),
+            (
+                Files::new("/", &root).hidden_files_policy(HiddenFilesPolicy::AllowAll),
+                StatusCode::OK,
+            ),
+        ] {
+            let app = test::init_service(App::new().service(files)).await;
+            let req = TestRequest::with_uri("/link.txt").to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn disabled_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let root_path = root.path();
+        fs::write(root_path.join("real.txt"), "first").unwrap();
+        fs::create_dir(root_path.join("dir")).unwrap();
+        symlink("real.txt", root_path.join("link.txt")).unwrap();
+        symlink("real.txt", root_path.join("shared.txt")).unwrap();
+        symlink("real.txt", root_path.join("compressed.txt.gz")).unwrap();
+        symlink("../real.txt", root_path.join("dir/index.html")).unwrap();
+        symlink(".", root_path.join("alias")).unwrap();
+        fs::write(fallback.path().join("shared.txt"), "second").unwrap();
+
+        let files = Files::new("/", [root_path, fallback.path()])
+            .follow_symlinks(false)
+            .index_file("index.html")
+            .try_compressed();
+        let srv = test::init_service(App::new().service(files.clone())).await;
+
+        for uri in ["/link.txt", "/dir/", "/alias/real.txt", "/compressed.txt"] {
+            let req = TestRequest::with_uri(uri)
+                .insert_header((header::ACCEPT_ENCODING, "gzip"))
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        for (uri, body) in [("/real.txt", "first"), ("/shared.txt", "second")] {
+            let req = TestRequest::with_uri(uri).to_request();
+            assert_eq!(test::call_and_read_body(&srv, req).await, body);
+        }
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_index_with_show_files_listing() {
         let service = Files::new(".", ".")
@@ -1760,6 +2003,213 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_directory_listing_encoded_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let service = test::init_service(
+            App::new().service(Files::new("/", root.path()).show_files_listing()),
+        )
+        .await;
+
+        for (name, path, display) in [
+            ("mydir", "/mydir/", "mydir"),
+            ("my dir", "/my%20dir/", "my dir"),
+            ("猫", "/%E7%8C%AB/", "猫"),
+            ("100%", "/100%25/", "100%"),
+            ("a&b", "/a%26b/", "a&amp;b"),
+            ("%20", "/%2520/", "%20"),
+        ] {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("file.txt"), "hello").unwrap();
+
+            let req = TestRequest::with_uri(path).to_request();
+            let resp = test::call_service(&service, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let body = test::read_body(resp).await;
+            let body = str::from_utf8(&body).unwrap();
+            assert!(
+                body.contains(&format!("<title>Index of /{display}/</title>")),
+                "{body}"
+            );
+            assert!(
+                body.contains(&format!("<h1>Index of /{display}/</h1>")),
+                "{body}"
+            );
+
+            let (_, anchor) = body.split_once("<a href=\"").unwrap();
+            let (href, _) = anchor.split_once('"').unwrap();
+
+            let req = TestRequest::with_uri(href).to_request();
+            let resp = test::call_service(&service, req).await;
+            assert_eq!(resp.status(), StatusCode::OK, "GET {href}");
+            assert_eq!(href, format!("{path}file.txt"));
+            assert_eq!(test::read_body(resp).await, "hello");
+        }
+    }
+
+    #[test]
+    fn directory_public_api() {
+        let dir = Directory {
+            base: "root".into(),
+            path: "root/sub".into(),
+        };
+        let dir = Directory {
+            path: "root/other".into(),
+            ..dir
+        };
+        let Directory { base, path } = dir;
+
+        assert_eq!(base, Path::new("root"));
+        assert_eq!(path, Path::new("root/other"));
+    }
+
+    /// Paths are relative to the serving root, for both requests and listing entries.
+    fn listing_filter(path: &Path, head: &RequestHead) -> bool {
+        let allow = head.headers.contains_key("x-allow");
+
+        // Listing requests for the root and `sub` pass; the `denied` directory does not.
+        path.as_os_str().is_empty()
+            || path == Path::new("sub")
+            // Dot-files are let through so the listing's own hidden-file rule is exercised.
+            || path == Path::new(".hidden")
+            || path == Path::new("sub/.hidden")
+            || (allow && (path == Path::new("allowed.txt") || path == Path::new("sub/allowed.txt")))
+    }
+
+    #[actix_web::test]
+    async fn default_listing_applies_path_filter() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("sub")).unwrap();
+        // Rejected by the filter; stays empty since the listing does not recurse.
+        fs::create_dir(root.path().join("denied")).unwrap();
+        for dir in [root.path().to_path_buf(), root.path().join("sub")] {
+            for name in ["allowed.txt", "blocked.txt", ".hidden"] {
+                fs::write(dir.join(name), "contents").unwrap();
+            }
+        }
+
+        for (filter_first, fallback) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            // Builder order must not matter.
+            let files = if filter_first {
+                Files::new("/static", root.path())
+                    .path_filter(listing_filter)
+                    .show_files_listing()
+            } else {
+                Files::new("/static", root.path())
+                    .show_files_listing()
+                    .path_filter(listing_filter)
+            };
+            // A missing index file falls back to the listing, which must still be filtered.
+            let files = if fallback {
+                files.index_file("missing.html")
+            } else {
+                files
+            };
+            let app = test::init_service(App::new().service(files)).await;
+
+            for (uri, is_root) in [("/static/", true), ("/static/sub/", false)] {
+                for allow in [false, true] {
+                    let mut req = TestRequest::with_uri(uri);
+                    if allow {
+                        req = req.insert_header(("x-allow", "yes"));
+                    }
+                    let res = test::call_service(&app, req.to_request()).await;
+                    assert_eq!(res.status(), StatusCode::OK);
+                    let body = String::from_utf8(test::read_body(res).await.to_vec()).unwrap();
+
+                    assert_eq!(
+                        body.contains("allowed.txt"),
+                        allow,
+                        "{uri} allow={allow}: {body}"
+                    );
+                    assert!(!body.contains("blocked.txt"), "{uri}: {body}");
+                    assert!(!body.contains(".hidden"), "{uri}: {body}");
+                    if is_root {
+                        assert!(body.contains("sub/"), "{body}");
+                        assert!(!body.contains("denied"), "{body}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[actix_web::test]
+    async fn custom_renderer_keeps_two_argument_callback() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("blocked.txt"), "contents").unwrap();
+
+        let app = test::init_service(
+            App::new().service(
+                Files::new("/static", root.path())
+                    .show_files_listing()
+                    // Custom renderers stay responsible for their own listing contents.
+                    .path_filter(|path, _| path.as_os_str().is_empty())
+                    .files_listing_renderer(|_dir, req| {
+                        Ok(ServiceResponse::new(
+                            req.clone(),
+                            HttpResponse::Ok().body("custom"),
+                        ))
+                    }),
+            ),
+        )
+        .await;
+
+        let req = TestRequest::with_uri("/static/").to_request();
+        let res = test::call_service(&app, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(test::read_body(res).await, "custom");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "local")]
+    async fn listing_filter_receives_non_utf8_paths() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let allowed = OsStr::from_bytes(b"allowed-\xff");
+        let blocked = OsStr::from_bytes(b"blocked-\xfe");
+        fs::write(root.path().join(allowed), "").unwrap();
+        fs::write(root.path().join(blocked), "").unwrap();
+
+        let files = Files::new("/", root.path())
+            .path_filter(move |path, _| path.as_os_str().is_empty() || path == Path::new(allowed))
+            .show_files_listing();
+
+        let app = test::init_service(App::new().service(files)).await;
+        let req = TestRequest::with_uri("/").to_request();
+        let body = test::call_and_read_body(&app, req).await;
+        let html = std::str::from_utf8(&body).unwrap();
+
+        assert!(html.contains("allowed-"));
+        assert!(!html.contains("blocked-"));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn index_file_applies_path_filter() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("index.html"), "home").unwrap();
+        fs::create_dir(root.path().join("docs")).unwrap();
+        fs::write(root.path().join("docs/index.html"), "index").unwrap();
+
+        let files = Files::new("/", root.path())
+            .index_file("index.html")
+            .path_filter(|path, _| path != Path::new("docs/index.html"));
+        let app = test::init_service(App::new().service(files)).await;
+
+        let res = test::call_service(&app, TestRequest::with_uri("/").to_request()).await;
+        assert_eq!(test::read_body(res).await, "home");
+
+        for uri in ["/docs/index.html", "/docs/"] {
+            let res = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
+            let status = res.status();
+            let body = test::read_body(res).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_path_filter() {
         // prevent searching subdirectories
         let st = Files::new("/", ".")
@@ -1793,5 +2243,187 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = test::read_body(resp).await;
         assert_eq!(bytes, web::Bytes::from_static(b"default content"));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn error_responses_omit_representation_metadata() {
+        let len = fs::metadata("Cargo.toml").unwrap().len();
+        let expected_unsatisfiable = format!("bytes */{len}");
+        let file = NamedFile::open("Cargo.toml").unwrap();
+        let expected_etag = file.etag().unwrap().to_string();
+        let expected_last_modified = file.last_modified().unwrap().to_string();
+
+        let cases = [
+            (
+                header::IF_MATCH,
+                header::HeaderValue::from_static("\"stale\""),
+                StatusCode::PRECONDITION_FAILED,
+                None,
+                true,
+            ),
+            (
+                header::RANGE,
+                header::HeaderValue::from_static("bytes=999999-"),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                Some(expected_unsatisfiable.as_str()),
+                true,
+            ),
+            (
+                header::RANGE,
+                header::HeaderValue::from_bytes(b"bytes=0-\xff").unwrap(),
+                StatusCode::BAD_REQUEST,
+                None,
+                false,
+            ),
+        ];
+
+        let forbidden = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+        ];
+
+        for (req_header, req_value, expected_status, expected_content_range, expect_validators) in
+            cases
+        {
+            let req = TestRequest::get()
+                .insert_header((req_header, req_value))
+                .to_http_request();
+            let resp = NamedFile::open("Cargo.toml")
+                .unwrap()
+                .set_content_encoding(header::ContentEncoding::Gzip)
+                .into_response(&req);
+
+            assert_eq!(resp.status(), expected_status);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_RANGE)
+                    .map(|val| val.to_str().unwrap()),
+                expected_content_range,
+                "unexpected Content-Range on {expected_status}"
+            );
+            if expect_validators {
+                assert_eq!(
+                    resp.headers()
+                        .get(header::ETAG)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_etag.as_str()),
+                    "{expected_status} should include ETag"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get(header::LAST_MODIFIED)
+                        .map(|val| val.to_str().unwrap()),
+                    Some(expected_last_modified.as_str()),
+                    "{expected_status} should include Last-Modified"
+                );
+            } else {
+                assert!(
+                    !resp.headers().contains_key(header::ETAG),
+                    "{expected_status} should omit ETag"
+                );
+                assert!(
+                    !resp.headers().contains_key(header::LAST_MODIFIED),
+                    "{expected_status} should omit Last-Modified"
+                );
+            }
+            for name in &forbidden {
+                assert!(
+                    !resp.headers().contains_key(name),
+                    "{expected_status} should omit {name}"
+                );
+            }
+            assert!(
+                body::to_bytes(resp.into_body()).await.unwrap().is_empty(),
+                "{expected_status} should have an empty body"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn not_modified_omits_representation_metadata() {
+        let file = NamedFile::open("Cargo.toml").unwrap();
+        let etag = file.etag().unwrap().to_string();
+        let last_modified = file.last_modified().unwrap();
+
+        let forbidden_base = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+        ];
+
+        // With ETag enabled: keep ETag, omit Last-Modified and body metadata.
+        let req = TestRequest::get()
+            .insert_header((header::IF_NONE_MATCH, etag))
+            .to_http_request();
+        let resp = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .set_content_encoding(header::ContentEncoding::Gzip)
+            .into_response(&req);
+
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert!(resp.headers().contains_key(header::ETAG));
+        assert!(!resp.headers().contains_key(header::LAST_MODIFIED));
+        for name in &forbidden_base {
+            assert!(!resp.headers().contains_key(name), "304 should omit {name}");
+        }
+        assert!(body::to_bytes(resp.into_body()).await.unwrap().is_empty());
+
+        // With ETag disabled: fall back to Last-Modified, still omit body metadata.
+        let req = TestRequest::get()
+            .insert_header((header::IF_MODIFIED_SINCE, last_modified))
+            .to_http_request();
+        let resp = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .use_etag(false)
+            .set_content_encoding(header::ContentEncoding::Gzip)
+            .into_response(&req);
+
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert!(!resp.headers().contains_key(header::ETAG));
+        assert!(resp.headers().contains_key(header::LAST_MODIFIED));
+        for name in &forbidden_base {
+            assert!(!resp.headers().contains_key(name), "304 should omit {name}");
+        }
+        assert!(body::to_bytes(resp.into_body()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn success_responses_keep_representation_metadata() {
+        let required = [
+            header::CONTENT_TYPE,
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_ENCODING,
+            header::ETAG,
+            header::LAST_MODIFIED,
+            header::ACCEPT_RANGES,
+        ];
+
+        for (range, expected_status) in [
+            (None, StatusCode::OK),
+            (Some("bytes=0-9"), StatusCode::PARTIAL_CONTENT),
+        ] {
+            let mut req = TestRequest::get();
+            if let Some(range) = range {
+                req = req.insert_header((header::RANGE, range));
+            }
+            let resp = NamedFile::open("Cargo.toml")
+                .unwrap()
+                .set_content_encoding(header::ContentEncoding::Gzip)
+                .into_response(&req.to_http_request());
+
+            assert_eq!(resp.status(), expected_status);
+            for name in &required {
+                assert!(
+                    resp.headers().contains_key(name),
+                    "{expected_status} should include {name}"
+                );
+            }
+            if expected_status == StatusCode::PARTIAL_CONTENT {
+                assert!(resp.headers().contains_key(header::CONTENT_RANGE));
+            }
+        }
     }
 }

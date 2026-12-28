@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
+
+## 0.7.11
+
+- The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
+- The `Files::path_filter()` method now filters index files served for directory requests.
+- The `Files::path_filter()` method now filters default directory listings.
+- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original.
+- The `ChunkedReadFile` stream no longer panics when polled after a read error.
+- Directory listing links now preserve percent-encoded paths.
+- Directory listing titles and headings now show decoded paths.
+
+## 0.7.10
+
+- Panic when `Files::new()` is given an empty serving path to prevent leaking files from the current working directory. [GHSA-xj67-r5px-3mrg](https://github.com/actix/actix-web/security/advisories/GHSA-xj67-r5px-3mrg)
+
+## 0.7.9
+
+- Include `Allow: GET, HEAD` header on the `Files` service default 405 Method Not Allowed.
+- Include the original query string in the `Files` service trailing-slash redirects.
+- Respond with 404 when the `Files` service receives extremely long paths and paths that try to traverse through a file path like a directory.
+- Prevent overflow for impossibly old files when generating an `ETag`.
+
+## 0.7.8
+
+- Always respond with 200 OK when serving zero-length files, ignoring `Range` headers.
+
+## 0.7.7
+
+- Add `HiddenFilesPolicy` enum.
+- Add `Files::hidden_files_policy()` method.
+- Add `PathBufWrap::{parse_path_with_policy, parse_req_path_with_policy, parse_unprocessed_req_with_policy}()` methods.
+- Change default `Files` hidden-file policy to `HiddenFilesPolicy::AllowWellKnown`, allowing only a top-level, hidden `.well-known` directory (RFC 8615).
+- Deprecate `Files::use_hidden_files()` in favor of `Files::hidden_files_policy(HiddenFilesPolicy::AllowAll)`.
+- Deprecate `PathBufWrap::parse_path()` in favor of `PathBufWrap::parse_path_with_policy()`.
+
+## 0.7.6
+
+- Add `Files::follow_symlinks(bool)` method to disable serving files through symbolic links.
+- Return 404 on all platforms when symlinks resolve to hidden files unless set up with `Files::use_hidden_files()`.
+
 ## 0.7.5
 
 - Reject malformed byte positions in `Range` headers.

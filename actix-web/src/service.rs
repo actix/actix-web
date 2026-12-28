@@ -290,28 +290,128 @@ impl ServiceRequest {
         self.req.conn_data()
     }
 
-    /// Return request cookies.
+    /// Returns decoded request cookies using `cookie` v0.18.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw_0_18()`](Self::cookies_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_0_18(&self) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.req.cookies_0_18()
+    }
+
+    /// Returns raw request cookies using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookies_raw_0_18(
+        &self,
+    ) -> Result<Vec<cookie_0_18::Cookie<'_>>, cookie_0_18::ParseError> {
+        self.req.cookies_raw_0_18()
+    }
+
+    /// Returns the named, decoded request cookie using `cookie` v0.18.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw_0_18()`](Self::cookie_raw_0_18) if you rely on `__Host-` or `__Secure-`
+    /// cookie prefixes or need exact raw cookie names. See [`cookies_0_18()`](Self::cookies_0_18)
+    /// for details.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.req.cookie_0_18(name)
+    }
+
+    /// Returns the named, raw request cookie using `cookie` v0.18.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values, and they are not
+    /// percent-decoded. Returns the first cookie whose raw name equals `name`.
+    #[cfg(feature = "cookies-0_18")]
+    pub fn cookie_raw_0_18(&self, name: &str) -> Option<cookie_0_18::Cookie<'_>> {
+        self.req.cookie_raw_0_18(name)
+    }
+
+    /// Returns decoded request cookies.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
+    ///
+    /// # Security
+    ///
+    /// This method percent-decodes cookie names, so a cookie sent under a percent-encoded name can
+    /// decode to a prefixed name. For example, `%5F%5FHost-session` decodes to `__Host-session`.
+    ///
+    /// Browsers enforce `__Host-` and `__Secure-` prefix rules only on the raw cookie name. A
+    /// `Cookie` request header does not include `Secure`, `Domain`, or `Path` attributes, so the
+    /// server cannot check those rules. A subdomain or an insecure HTTP origin can therefore set a
+    /// percent-encoded cookie that collides with a prefixed cookie after decoding.
+    ///
+    /// Use [`cookies_raw()`](Self::cookies_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookies(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         self.req.cookies()
     }
 
-    /// Return request cookies **without** percent-decoding their names and values.
+    /// Returns raw request cookies.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded.
+    ///
+    /// Any cookie that cannot be parsed is omitted from the result. This includes cookies with an
+    /// empty name (e.g., `document.cookie = "=value"`).
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookies_raw(&self) -> Result<Ref<'_, Vec<Cookie<'static>>>, CookieParseError> {
         self.req.cookies_raw()
     }
 
-    /// Return request cookie.
+    /// Returns the named, decoded request cookie.
+    ///
+    /// Returns the first cookie whose decoded name equals `name`.
+    ///
+    /// # Security
+    ///
+    /// This method compares `name` against percent-decoded cookie names. A percent-encoded cookie
+    /// name (such as `%5F%5FHost-session`) can therefore match a `__Host-` or `__Secure-` prefixed
+    /// `name` and shadow the real cookie.
+    ///
+    /// Use [`cookie_raw()`](Self::cookie_raw) if you rely on `__Host-` or `__Secure-` cookie
+    /// prefixes or need exact raw cookie names. See [`cookies()`](Self::cookies) for details.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
         self.req.cookie(name)
     }
 
-    /// Return request cookie **without** percent-decoding its name and value.
+    /// Returns the named, raw request cookie.
+    ///
+    /// Leading and trailing whitespace is trimmed from cookie names and values (and surrounding
+    /// double-quotes from values), and they are not percent-decoded. Returns the first cookie whose
+    /// raw name equals `name`.
     #[cfg(feature = "cookies")]
     #[inline]
     pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
@@ -392,24 +492,7 @@ impl HttpMessage for ServiceRequest {
 
 impl fmt::Debug for ServiceRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "\nServiceRequest {:?} {}:{}",
-            self.head().version,
-            self.head().method,
-            self.path()
-        )?;
-        if !self.query_string().is_empty() {
-            writeln!(f, "  query: ?{:?}", self.query_string())?;
-        }
-        if !self.match_info().is_empty() {
-            writeln!(f, "  params: {:?}", self.match_info())?;
-        }
-        writeln!(f, "  headers:")?;
-        for (key, val) in self.headers().iter() {
-            writeln!(f, "    {:?}: {:?}", key, val)?;
-        }
-        Ok(())
+        self.req.fmt_debug(f, "ServiceRequest")
     }
 }
 
@@ -461,6 +544,12 @@ impl<B> ServiceResponse<B> {
     #[inline]
     pub fn response_mut(&mut self) -> &mut HttpResponse<B> {
         &mut self.response
+    }
+
+    /// Retrieve the source `error` for this response, leaving a `None` in its place.
+    #[inline]
+    pub fn take_error(&mut self) -> Option<Error> {
+        self.response.take_error()
     }
 
     /// Returns response status code.
@@ -780,6 +869,35 @@ mod tests {
         let req = TestRequest::with_uri("/test").to_request();
         let resp = srv.call(req).await.unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
+    }
+
+    #[test]
+    fn test_take_error() {
+        let res = HttpResponse::from_error(crate::error::ErrorBadRequest("error"));
+        let mut res = TestRequest::default().to_srv_response(res);
+        assert!(res.response().error().is_some());
+
+        let err = res.take_error();
+        assert!(err.is_some());
+        assert!(res.response().error().is_none());
+    }
+
+    #[test]
+    fn service_request_debug_redacts_sensitive_headers() {
+        let req = TestRequest::get()
+            .insert_header((http::header::AUTHORIZATION, "Bearer test-auth"))
+            .insert_header((http::header::PROXY_AUTHORIZATION, "Basic test-proxy"))
+            .insert_header((http::header::COOKIE, "session=test-cookie"))
+            .insert_header((http::header::ACCEPT, "text/plain"))
+            .to_srv_request();
+
+        let debug = format!("{req:?}");
+
+        assert!(!debug.contains("test-auth"));
+        assert!(!debug.contains("test-proxy"));
+        assert!(!debug.contains("test-cookie"));
+        assert_eq!(debug.matches("*redacted*").count(), 3);
+        assert!(debug.contains("text/plain"));
     }
 
     #[test]

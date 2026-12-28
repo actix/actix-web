@@ -12,10 +12,7 @@ use actix_web::{
         ServiceResponse,
     },
     http::{
-        header::{
-            self, Charset, ContentDisposition, ContentEncoding, DispositionParam, DispositionType,
-            ExtendedValue,
-        },
+        header::{self, ContentDisposition, ContentEncoding, DispositionType},
         Method, StatusCode,
     },
     Error, HttpMessage, HttpRequest, HttpResponse, Responder,
@@ -112,46 +109,9 @@ pub(crate) fn get_content_type_and_disposition(
         _ => DispositionType::Attachment,
     };
 
-    // replace special characters in filenames which could occur on some filesystems
-    let mut escaped_len = filename.len();
-    for byte in filename.bytes() {
-        if matches!(byte, b'\n' | b'\x0B' | b'\x0C' | b'\r') {
-            escaped_len += 2;
-        }
-    }
-
-    let filename_s = if escaped_len == filename.len() {
-        filename.to_string()
-    } else {
-        let mut escaped = String::with_capacity(escaped_len);
-        for ch in filename.chars() {
-            match ch {
-                '\n' => escaped.push_str("%0A"),   // \n line break
-                '\x0B' => escaped.push_str("%0B"), // \v vertical tab
-                '\x0C' => escaped.push_str("%0C"), // \f form feed
-                '\r' => escaped.push_str("%0D"),   // \r carriage return
-                ch => escaped.push(ch),
-            }
-        }
-        escaped
-    };
-
-    let is_ascii = filename.is_ascii();
-
-    let mut parameters = Vec::with_capacity(if is_ascii { 1 } else { 2 });
-    parameters.push(DispositionParam::Filename(filename_s));
-
-    if !is_ascii {
-        parameters.push(DispositionParam::FilenameExt(ExtendedValue {
-            charset: Charset::Ext(String::from("UTF-8")),
-            language_tag: None,
-            value: filename.into_owned().into_bytes(),
-        }))
-    }
-
-    let cd = ContentDisposition {
-        disposition,
-        parameters,
+    let cd = match disposition {
+        DispositionType::Inline => ContentDisposition::inline(filename),
+        _ => ContentDisposition::attachment(filename),
     };
 
     Ok((ct, cd))
@@ -397,22 +357,18 @@ impl NamedFile {
                 }
             };
 
-            // Don't panic for pre-epoch modification times. Encode the timestamp as seconds and
-            // sub-second nanoseconds relative to the UNIX epoch, allowing negative values.
+            // ETags encode signed Unix seconds as 64-bit two's complement.
             let (secs, nanos) = match mtime.duration_since(UNIX_EPOCH) {
-                Ok(dur) => (dur.as_secs() as i64, dur.subsec_nanos()),
+                Ok(dur) => (dur.as_secs(), dur.subsec_nanos()),
                 Err(err) => {
                     let dur = err.duration();
+                    let secs = dur.as_secs().wrapping_neg();
 
-                    // For timestamps before the epoch, represent the time as a negative seconds
-                    // offset with positive nanoseconds (like POSIX timespec).
+                    // Borrow a second to keep the nanoseconds positive.
                     if dur.subsec_nanos() == 0 {
-                        (-(dur.as_secs() as i64), 0)
+                        (secs, 0)
                     } else {
-                        (
-                            -(dur.as_secs() as i64) - 1,
-                            1_000_000_000 - dur.subsec_nanos(),
-                        )
+                        (secs.wrapping_sub(1), 1_000_000_000 - dur.subsec_nanos())
                     }
                 }
             };
@@ -421,7 +377,7 @@ impl NamedFile {
                 "{:x}:{:x}:{:x}:{:x}",
                 ino,
                 self.md.len(),
-                secs as u64,
+                secs,
                 nanos
             ))
         })
@@ -527,6 +483,80 @@ impl NamedFile {
 
         let mut res = HttpResponse::build(self.status_code);
 
+        if precondition_failed || (not_modified && !is_get_or_head) {
+            if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            }
+
+            return res.status(StatusCode::PRECONDITION_FAILED).finish();
+        } else if not_modified {
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            } else if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
+            return res
+                .status(StatusCode::NOT_MODIFIED)
+                .body(body::None::new())
+                .map_into_boxed_body();
+        }
+
+        let mut length = self.md.len();
+        let mut offset = 0;
+        let mut ranged_req = false;
+
+        if let Some(ranges) = req
+            .headers()
+            .get(header::RANGE)
+            // RFC 9110 Section 14.2 defines range handling only for GET.
+            .filter(|_| req.method() == Method::GET)
+            // RFC 9110 Section 14.2 allows ignoring Range on zero-length representations.
+            .filter(|_| length > 0)
+            .filter(|_| if_range_matches(etag.as_ref(), last_modified, req))
+            // RFC 9110 section 14.2 requires unknown range units to be ignored.
+            .filter(|ranges| {
+                ranges
+                    .to_str()
+                    .ok()
+                    .and_then(|value| value.split_once('='))
+                    .is_none_or(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+            })
+        {
+            if let Ok(ranges_header) = ranges.to_str() {
+                if let Some(range) = HttpRange::parse(ranges_header, length)
+                    .ok()
+                    .and_then(|ranges| ranges.first().copied())
+                {
+                    ranged_req = true;
+                    length = range.length;
+                    offset = range.start;
+
+                    res.insert_header((
+                        header::CONTENT_RANGE,
+                        format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
+                    ));
+                } else {
+                    if let Some(lm) = last_modified {
+                        res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                    }
+
+                    if let Some(etag) = &etag {
+                        res.insert_header((header::ETAG, etag.to_string()));
+                    }
+
+                    res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
+                    return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
+                };
+            } else {
+                return res.status(StatusCode::BAD_REQUEST).finish();
+            };
+        };
+
         let ct = if self.flags.contains(Flags::PREFER_UTF8) {
             equiv_utf8_text(self.content_type.clone())
         } else {
@@ -555,56 +585,6 @@ impl NamedFile {
         }
 
         res.insert_header((header::ACCEPT_RANGES, "bytes"));
-
-        if precondition_failed || (not_modified && !is_get_or_head) {
-            return res.status(StatusCode::PRECONDITION_FAILED).finish();
-        } else if not_modified {
-            return res
-                .status(StatusCode::NOT_MODIFIED)
-                .body(body::None::new())
-                .map_into_boxed_body();
-        }
-
-        let mut length = self.md.len();
-        let mut offset = 0;
-        let mut ranged_req = false;
-
-        // RFC 9110 Section 14.2 defines range handling only for GET.
-        if let Some(ranges) = req
-            .headers()
-            .get(header::RANGE)
-            .filter(|_| req.method() == Method::GET)
-            .filter(|_| if_range_matches(etag.as_ref(), last_modified, req))
-            // RFC 9110 section 14.2 requires unknown range units to be ignored.
-            .filter(|ranges| {
-                ranges
-                    .to_str()
-                    .ok()
-                    .and_then(|value| value.split_once('='))
-                    .is_none_or(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
-            })
-        {
-            if let Ok(ranges_header) = ranges.to_str() {
-                if let Some(range) = HttpRange::parse(ranges_header, length)
-                    .ok()
-                    .and_then(|ranges| ranges.first().copied())
-                {
-                    ranged_req = true;
-                    length = range.length;
-                    offset = range.start;
-
-                    res.insert_header((
-                        header::CONTENT_RANGE,
-                        format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
-                    ));
-                } else {
-                    res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
-                    return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
-                };
-            } else {
-                return res.status(StatusCode::BAD_REQUEST).finish();
-            };
-        };
 
         let reader = chunked::new_chunked_read(length, offset, self.file, self.read_mode_threshold);
 
@@ -747,23 +727,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn etag_handles_minimum_unix_timestamp() {
+        use std::time::Duration;
+
+        let Some(mtime) = UNIX_EPOCH.checked_sub(Duration::from_secs(1_u64 << 63)) else {
+            return;
+        };
+
+        let mut file = NamedFile::from_file(tempfile::tempfile().unwrap(), "file.txt").unwrap();
+        file.modified = Some(mtime);
+
+        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+        let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap();
+        assert!(etag.ends_with(":8000000000000000:0\""));
+    }
+
+    #[test]
     fn audio_files_use_inline_content_disposition() {
         let (_ct, cd) = get_content_type_and_disposition(Path::new("sound.mp3")).unwrap();
         assert_eq!(cd.disposition, DispositionType::Inline);
     }
 
     #[test]
-    fn special_chars_are_escaped_in_content_disposition_filename() {
+    fn special_chars_get_a_fallback_and_an_extended_content_disposition_filename() {
         let (_ct, cd) =
             get_content_type_and_disposition(Path::new("test\n\x0B\x0C\rnewline.text")).unwrap();
 
         assert_eq!(
             cd.to_string(),
-            "inline; filename=\"test%0A%0B%0C%0Dnewline.text\"",
+            "inline; filename=\"test____newline.text\"; \
+             filename*=UTF-8''test%0A%0B%0C%0Dnewline.text",
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn control_characters_in_the_filename_do_not_fail_the_response() {
+        let file = NamedFile::from_file(
+            tempfile::tempfile().unwrap(),
+            "a\x01b\x08c\x1Fd\x7Fe\tf.txt",
+        )
+        .unwrap();
+
+        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "inline; filename=\"a_b_c_d_e\tf.txt\"; \
+             filename*=UTF-8''a%01b%08c%1Fd%7Fe%09f.txt",
         );
     }
 
     #[cfg(any(unix, windows))]
+    #[allow(
+        deprecated,
+        reason = "use std::fs::set_times when the MSRV reaches 1.99"
+    )]
     #[tokio::test(flavor = "local")]
     async fn if_none_match_does_not_match_a_different_file_with_same_size_and_mtime() {
         use std::fs;

@@ -14,6 +14,72 @@ use actix_web_codegen::{
 };
 use futures_core::future::LocalBoxFuture;
 
+#[tokio::test(flavor = "local")]
+async fn generic_handler() {
+    use std::fmt::Display;
+
+    use actix_web::test::{call_and_read_body, init_service, TestRequest};
+
+    #[get("/")]
+    async fn index<T: Display>(value: web::Data<T>) -> String {
+        value.get_ref().to_string()
+    }
+
+    async fn request<T: Display + 'static>(value: T) -> web::Bytes {
+        let app = App::new()
+            .app_data(web::Data::new(value))
+            .service(index::<T>);
+
+        let srv = init_service(app).await;
+        call_and_read_body(&srv, TestRequest::get().to_request()).await
+    }
+
+    assert_eq!(request(42u32).await, "42");
+    assert_eq!(request("hello").await, "hello");
+}
+
+#[tokio::test(flavor = "local")]
+async fn repeated_app_data() {
+    use actix_web::test::{call_and_read_body, call_service, init_service, TestRequest};
+
+    fn make_data(value: u32) -> web::Data<u32> {
+        web::Data::new(value)
+    }
+
+    fn json_config() -> web::JsonConfig {
+        web::JsonConfig::default().limit(1)
+    }
+
+    #[get("/", app_data = web::Data::new(1u32), app_data = make_data(2))]
+    async fn get_data(value: web::Data<u32>) -> String {
+        value.get_ref().to_string()
+    }
+
+    #[route(
+        "/",
+        method = "POST",
+        app_data = json_config(),
+        app_data = make_data(3)
+    )]
+    async fn post_data(value: web::Data<u32>, body: web::Json<u32>) -> String {
+        format!("{} {}", value.get_ref(), body.into_inner())
+    }
+
+    let srv = init_service(App::new().service(get_data).service(post_data)).await;
+
+    let req = TestRequest::get().uri("/").to_request();
+    assert_eq!(call_and_read_body(&srv, req).await, "2");
+
+    let req = TestRequest::post().uri("/").set_json(9u32).to_request();
+    assert_eq!(call_and_read_body(&srv, req).await, "3 9");
+
+    let req = TestRequest::post().uri("/").set_json(10u32).to_request();
+    assert_eq!(
+        call_service(&srv, req).await.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
 // Make sure that we can name function as 'config'
 #[get("/config")]
 async fn config() -> impl Responder {
@@ -486,7 +552,17 @@ async fn req(
     for &(k, v) in headers {
         r = r.insert_header((k, v));
     }
-    r.send().await.unwrap().status()
+
+    let response = r.send().await.unwrap();
+
+    if response.status() == StatusCode::NOT_FOUND {
+        assert!(
+            !response.headers().contains_key(http::header::ALLOW),
+            "path: {path}, headers: {headers:?}"
+        );
+    }
+
+    response.status()
 }
 
 #[actix_web::test]
@@ -495,8 +571,8 @@ async fn test_guard_obj_header() {
 
     for (headers, expected) in [
         (&[("x-ver", "1")][..], StatusCode::OK),
-        (&[("x-ver", "wrong")][..], StatusCode::METHOD_NOT_ALLOWED),
-        (&[][..], StatusCode::METHOD_NOT_ALLOWED),
+        (&[("x-ver", "wrong")][..], StatusCode::NOT_FOUND),
+        (&[][..], StatusCode::NOT_FOUND),
     ] {
         assert_eq!(
             req(&srv, http::Method::GET, "/test/guard_obj/header", headers).await,
@@ -542,7 +618,7 @@ async fn test_guard_obj_route_macro_and_coexistence() {
             &[("Accept", "text/plain"), ("x-secret", "allow")]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 
     assert_eq!(
@@ -553,7 +629,7 @@ async fn test_guard_obj_route_macro_and_coexistence() {
             &[("Accept", "image/*"), ("x-secret", "wrong")]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -564,7 +640,7 @@ async fn test_guard_obj_combinators_and_custom() {
     for path in ["/test/guard_obj/combo", "/test/guard_obj/multi_attr"] {
         for (headers, expected) in [
             (&[("x-a", "1"), ("x-b", "2")][..], StatusCode::OK),
-            (&[("x-a", "1")][..], StatusCode::METHOD_NOT_ALLOWED),
+            (&[("x-a", "1")][..], StatusCode::NOT_FOUND),
         ] {
             assert_eq!(
                 req(&srv, http::Method::GET, path, headers).await,
@@ -593,6 +669,6 @@ async fn test_guard_obj_combinators_and_custom() {
             &[]
         )
         .await,
-        StatusCode::METHOD_NOT_ALLOWED
+        StatusCode::NOT_FOUND
     );
 }

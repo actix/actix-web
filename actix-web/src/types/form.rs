@@ -1,16 +1,16 @@
 //! For URL-encoded form helper documentation, see [`Form`].
 
 use std::{
-    borrow::Cow,
-    fmt,
+    array,
     future::Future,
-    ops,
     pin::Pin,
     rc::Rc,
+    sync::LazyLock,
     task::{Context, Poll},
 };
 
 use actix_http::{error::PayloadError, Payload};
+use actix_router::Quoter;
 use bytes::BytesMut;
 use encoding_rs::{Encoding, UTF_8};
 use futures_core::{future::LocalBoxFuture, ready};
@@ -87,24 +87,13 @@ use crate::{
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Form<T>(pub T);
 
+impl_more::impl_deref_and_mut!(<T> in Form<T> => T);
+impl_more::forward_display!(<T> in Form<T>);
+
 impl<T> Form<T> {
     /// Unwrap into inner `T` value.
     pub fn into_inner(self) -> T {
         self.0
-    }
-}
-
-impl<T> ops::Deref for Form<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> ops::DerefMut for Form<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
     }
 }
 
@@ -168,12 +157,6 @@ where
         };
 
         Poll::Ready(res)
-    }
-}
-
-impl<T: fmt::Display> fmt::Display for Form<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 
@@ -265,6 +248,12 @@ impl Default for FormConfig {
         DEFAULT_CONFIG
     }
 }
+
+// Leave ASCII escapes such as %26, %2B, and %25 for the form parser so they stay literal.
+static NON_ASCII_QUOTER: LazyLock<Quoter> = LazyLock::new(|| {
+    let ascii: [u8; 128] = array::from_fn(|i| i as u8);
+    Quoter::new(b"", &ascii)
+});
 
 /// Future that resolves to some `T` when parsed from a URL-encoded payload.
 ///
@@ -403,9 +392,17 @@ where
                 if encoding == UTF_8 {
                     serde_urlencoded::from_bytes::<T>(&body).map_err(UrlencodedError::Parse)
                 } else {
+                    // serde_urlencoded interprets percent-decoded bytes as UTF-8. For single-byte
+                    // encodings, decode non-ASCII escapes before converting the body to UTF-8.
+                    let unescaped = if encoding.is_single_byte() {
+                        NON_ASCII_QUOTER.requote(&body)
+                    } else {
+                        None
+                    };
+
+                    let bytes = unescaped.as_deref().unwrap_or(&body);
                     let body = encoding
-                        .decode_without_bom_handling_and_without_replacement(&body)
-                        .map(Cow::into_owned)
+                        .decode_without_bom_handling_and_without_replacement(bytes)
                         .ok_or(UrlencodedError::Encoding)?;
 
                     serde_urlencoded::from_str::<T>(&body).map_err(UrlencodedError::Parse)
@@ -420,6 +417,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use bytes::Bytes;
     use serde::{Deserialize, Serialize};
 
@@ -454,6 +453,34 @@ mod tests {
                 counter: 123
             }
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn form_decodes_percent_escapes_with_declared_charset() {
+        for (charset, expected_e9, expected_c3_a9) in [
+            ("iso-8859-1", "café", "cafÃ©"),
+            ("windows-1252", "café", "cafÃ©"),
+            ("utf-8", "caf\u{FFFD}", "café"),
+        ] {
+            let (req, mut pl) = TestRequest::default()
+                .insert_header((
+                    CONTENT_TYPE,
+                    format!("application/x-www-form-urlencoded; charset={charset}"),
+                ))
+                .set_payload(Bytes::from_static(
+                    b"raw=caf\xE9&name=caf%E9&utf8=caf%C3%A9&caf%E9=%26+%2B%3D%25E9",
+                ))
+                .to_http_parts();
+
+            let Form(fields) = Form::<HashMap<String, String>>::from_request(&req, &mut pl)
+                .await
+                .unwrap();
+
+            assert_eq!(fields["raw"], expected_e9, "{charset}");
+            assert_eq!(fields["name"], expected_e9, "{charset}");
+            assert_eq!(fields["utf8"], expected_c3_a9, "{charset}");
+            assert_eq!(fields[expected_e9], "& +=%E9", "{charset}");
+        }
     }
 
     fn eq(err: UrlencodedError, other: UrlencodedError) -> bool {
@@ -528,6 +555,14 @@ mod tests {
                 counter: 123
             }
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn response_serialization_failure_is_a_server_error() {
+        let req = TestRequest::default().to_http_request();
+        let res = Form(42_u32).respond_to(&req);
+
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test(flavor = "local")]

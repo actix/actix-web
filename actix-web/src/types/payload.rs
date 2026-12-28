@@ -17,8 +17,10 @@ use futures_core::{ready, stream::Stream};
 use mime::Mime;
 
 use crate::{
-    body, dev, error::ErrorBadRequest, http::header, web, Error, FromRequest, HttpMessage,
-    HttpRequest,
+    body, dev,
+    error::{ErrorBadRequest, ErrorUnsupportedMediaType},
+    http::header,
+    web, Error, FromRequest, HttpMessage, HttpRequest,
 };
 
 /// Extract a request's raw payload stream.
@@ -305,11 +307,10 @@ impl PayloadConfig {
         // check content-type
         if let Some(ref mt) = self.mimetype {
             match req.mime_type() {
-                Ok(Some(ref req_mt)) => {
-                    if mt != req_mt {
-                        return Err(ErrorBadRequest("Unexpected Content-Type"));
-                    }
+                Ok(Some(ref req_mt)) if mt != req_mt => {
+                    return Err(ErrorUnsupportedMediaType("Unexpected Content-Type"));
                 }
+                Ok(Some(_)) => {}
                 Ok(None) => {
                     return Err(ErrorBadRequest("Content-Type is expected"));
                 }
@@ -558,6 +559,12 @@ mod tests {
         let req = TestRequest::with_uri("/bytes-app-data").to_request();
         let resp = call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let req = TestRequest::with_uri("/bytes-app-data")
+            .insert_header(header::ContentType(mime::TEXT_PLAIN))
+            .to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         let req = TestRequest::with_uri("/bytes-data").to_request();
         let resp = call_service(&srv, req).await;

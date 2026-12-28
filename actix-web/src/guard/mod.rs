@@ -28,6 +28,28 @@
 //! Guards can prevent resource definitions from overlapping which, when only considering paths,
 //! would result in inaccessible routes. See the [`Host`] guard for an example of virtual hosting.
 //!
+//! # The `Allow` header
+//!
+//! When a built-in method guard rejects a request, Actix Web records the method the guard expects.
+//! For example, [`Get()`] records `GET` for a `POST` request. Actix Web records each method at most
+//! once per request. A method guard records nothing if it matches or if an earlier guard prevents
+//! it from running.
+//!
+//! If any methods were recorded, the built-in default services return `405 Method Not Allowed` with
+//! an [`Allow`](crate::http::header::Allow) header that lists those methods.
+//!
+//! If no methods were recorded, the built-in default services omit `Allow`.
+//!
+//! - An app or scope returns `404 Not Found`. For example, a `GET` request can pass a scope's
+//!   [`Get()`] guard but match no path in that scope.
+//! - A matched resource returns `405 Method Not Allowed` if none of its routes match. This can
+//!   happen when a [`Header()`] guard rejects the request.
+//!
+//! [RFC 9110 §15.5.6] requires an `Allow` header on every `405` response. You can set the header
+//! explicitly in a custom [`Resource::default_service()`](crate::Resource::default_service).
+//!
+//! [RFC 9110 §15.5.6]: https://www.rfc-editor.org/info/rfc9110/#section-15.5.6
+//!
 //! # Examples
 //!
 //! In the following code, the `/guarded` resource has one defined route whose handler will only be
@@ -399,17 +421,19 @@ pub(crate) struct MethodGuard(HttpMethod);
 
 impl Guard for MethodGuard {
     fn check(&self, ctx: &GuardContext<'_>) -> bool {
-        let registered = ctx.req_data_mut().remove::<RegisteredMethods>();
-
-        if let Some(mut methods) = registered {
-            methods.0.push(self.0.clone());
-            ctx.req_data_mut().insert(methods);
-        } else {
-            ctx.req_data_mut()
-                .insert(RegisteredMethods(vec![self.0.clone()]));
+        // Only a method mismatch contributes to the fallback response's Allow header.
+        if ctx.head().method == self.0 {
+            return true;
         }
 
-        ctx.head().method == self.0
+        let mut extensions = ctx.req_data_mut();
+        let methods = extensions.get_or_insert_with(|| RegisteredMethods(Vec::new()));
+
+        if !methods.0.contains(&self.0) {
+            methods.0.push(self.0.clone());
+        }
+
+        false
     }
 
     #[cfg(feature = "experimental-introspection")]
@@ -471,7 +495,7 @@ pub fn Query() -> impl Guard {
     MethodGuard(HttpMethod::from_bytes(b"QUERY").unwrap())
 }
 
-/// Creates a guard that matches if request contains given header name and value.
+/// Creates a guard that matches if any value of the named request header exactly matches `value`.
 ///
 /// # Examples
 /// The handler below will be called when the request contains an `x-guarded` header with value
@@ -495,11 +519,10 @@ struct HeaderGuard(header::HeaderName, header::HeaderValue);
 
 impl Guard for HeaderGuard {
     fn check(&self, ctx: &GuardContext<'_>) -> bool {
-        if let Some(val) = ctx.head().headers.get(&self.0) {
-            return val == self.1;
-        }
-
-        false
+        ctx.head()
+            .headers
+            .get_all(&self.0)
+            .any(|value| value == self.1)
     }
 
     #[cfg(feature = "experimental-introspection")]
@@ -540,6 +563,19 @@ mod tests {
 
         let hdr = Header("content-type", "other");
         assert!(!hdr.check(&req.guard_ctx()));
+    }
+
+    #[test]
+    fn header_matches_any_repeated_value() {
+        let req = TestRequest::default()
+            .append_header(("x-guarded", "a"))
+            .append_header(("x-guarded", "secret"))
+            .to_srv_request();
+
+        let ctx = req.guard_ctx();
+        assert!(Header("x-guarded", "a").check(&ctx));
+        assert!(Header("x-guarded", "secret").check(&ctx));
+        assert!(!Header("x-guarded", "other").check(&ctx));
     }
 
     #[test]

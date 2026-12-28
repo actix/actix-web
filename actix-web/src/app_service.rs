@@ -46,6 +46,19 @@ where
     pub(crate) introspector: Rc<RefCell<crate::introspection::IntrospectionCollector>>,
 }
 
+pub(crate) async fn default_handler(req: ServiceRequest) -> Result<ServiceResponse, Error> {
+    let allowed = req.extensions().get::<RegisteredMethods>().cloned();
+
+    let response = match allowed {
+        Some(methods) => HttpResponse::MethodNotAllowed()
+            .insert_header(header::Allow(methods.0))
+            .finish(),
+        None => HttpResponse::NotFound().finish(),
+    };
+
+    Ok(req.into_response(response))
+}
+
 impl<T, B> ServiceFactory<Request> for AppInit<T, B>
 where
     T: ServiceFactory<
@@ -65,19 +78,6 @@ where
     type Future = LocalBoxFuture<'static, Result<Self::Service, Self::InitError>>;
 
     fn new_service(&self, config: AppConfig) -> Self::Future {
-        async fn default_handler(req: ServiceRequest) -> Result<ServiceResponse, Error> {
-            let allowed = req.extensions().get::<RegisteredMethods>().cloned();
-
-            let response = match allowed {
-                Some(methods) => HttpResponse::MethodNotAllowed()
-                    .insert_header(header::Allow(methods.0))
-                    .finish(),
-                None => HttpResponse::NotFound().finish(),
-            };
-
-            Ok(req.into_response(response))
-        }
-
         // Use the built-in routing fallback if no user-defined default service exists.
         let default = self
             .default

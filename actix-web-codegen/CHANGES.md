@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 4.8.0
+
+- Add support for type and const parameters in route handlers defined with attribute macros.
+- The `#[route]` attribute macro now generates method guards in declaration order for reproducible builds.
+
+## 4.7.0
+
+- Add `logger!` macro to validate `Logger` format strings at compile time.
+- Accept repeated `app_data = expression` attributes on `#[get]`, `#[post]`, etc. and `#[route]` for local app data overrides.
+
 ## 4.6.0
 
 - Add `guard_obj` parameter to all route attribute macros where `guard` is allowed, allowing any expressions to be used where it returns a `Guard`.
