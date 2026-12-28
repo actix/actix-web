@@ -43,41 +43,21 @@ pub struct HttpRange {
 }
 
 impl HttpRange {
-    /// Parses a Range HTTP header string as specified in [RFC 9110 §14.1.1].
+    /// Parses a Range HTTP header string as specified in [RFC 9110 §14.1.1] and
+    /// [RFC 9110 §14.1.2].
     ///
     /// `header` is HTTP Range header (e.g. `bytes=0-9`).
     /// `size` is full size of response (file).
     ///
     /// [RFC 9110 §14.1.1]: https://www.rfc-editor.org/info/rfc9110/#section-14.1.1
+    /// [RFC 9110 §14.1.2]: https://www.rfc-editor.org/info/rfc9110/#section-14.1.2
     pub fn parse(header: &str, size: u64) -> Result<Vec<HttpRange>, ParseRangeErr> {
-        // Check syntax before http-range trims positions or skips ranges beyond the file.
-        if let Some((_, ranges)) = header.split_once('=') {
-            let valid = ranges.split(',').all(|range| {
-                let range = range.trim_matches([' ', '\t']);
-
-                if range.is_empty() {
-                    return true;
-                }
-
-                range.split_once('-').is_some_and(|(start, end)| {
-                    let both_positions_empty = start.is_empty() && end.is_empty();
-
-                    !both_positions_empty
-                        && start.bytes().all(|b| b.is_ascii_digit())
-                        && end.bytes().all(|b| b.is_ascii_digit())
-                })
-            });
-
-            if !valid {
-                return Err(ParseRangeErr(HttpRangeParseError::InvalidRange));
-            }
-        }
-
-        let ranges =
-            http_range::HttpRange::parse(header, size).map_err(|err| ParseRangeErr(err.into()))?;
+        let ranges = http_range::ParseOptions::strict()
+            .parse(header, size)
+            .map_err(|err| ParseRangeErr(err.into()))?;
 
         Ok(ranges
-            .iter()
+            .into_iter()
             .map(|range| HttpRange {
                 start: range.start,
                 length: range.length,
@@ -119,6 +99,52 @@ mod tests {
             HttpRange::parse(header, 10)
                 .expect_err(&format!("Range {header:?} should be rejected"));
         }
+    }
+
+    #[test]
+    fn test_parse_strict_rfc9110_compliance() {
+        // Empty range-sets must return Err rather than Ok(vec![]).
+        for header in ["", "bytes=", "bytes=         ", "bytes= , , ,   "] {
+            assert!(
+                matches!(
+                    HttpRange::parse(header, 10),
+                    Err(ParseRangeErr(HttpRangeParseError::InvalidRange))
+                ),
+                "empty range-set {header:?} should return InvalidRange"
+            );
+        }
+
+        // Large decimal numerals (> u64::MAX) must clamp or skip as unsatisfiable.
+        let ranges = HttpRange::parse("bytes=0-99999999999999999999", 10).unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!((ranges[0].start, ranges[0].length), (0, 10));
+
+        let ranges = HttpRange::parse("bytes=-99999999999999999999", 10).unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!((ranges[0].start, ranges[0].length), (0, 10));
+
+        let ranges = HttpRange::parse("bytes=99999999999999999999-,0-5", 10).unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!((ranges[0].start, ranges[0].length), (0, 6));
+
+        assert!(matches!(
+            HttpRange::parse("bytes=99999999999999999999-", 10),
+            Err(ParseRangeErr(HttpRangeParseError::NoOverlap))
+        ));
+        assert!(matches!(
+            HttpRange::parse("bytes=99999999999999999999-10", 10),
+            Err(ParseRangeErr(HttpRangeParseError::InvalidRange))
+        ));
+
+        // Out-of-bounds reversed ranges must fail syntax validation.
+        assert!(matches!(
+            HttpRange::parse("bytes=20-10, 0-5", 10),
+            Err(ParseRangeErr(HttpRangeParseError::InvalidRange))
+        ));
+
+        // More than 200 ranges are ignored (returns Ok(vec![])).
+        let many = format!("bytes={}", vec!["0-0"; 201].join(","));
+        assert!(HttpRange::parse(&many, 10).unwrap().is_empty());
     }
 
     #[test]

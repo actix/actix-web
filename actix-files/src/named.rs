@@ -528,30 +528,37 @@ impl NamedFile {
             })
         {
             if let Ok(ranges_header) = ranges.to_str() {
-                if let Some(range) = HttpRange::parse(ranges_header, length)
-                    .ok()
-                    .and_then(|ranges| ranges.first().copied())
-                {
-                    ranged_req = true;
-                    length = range.length;
-                    offset = range.start;
+                match HttpRange::parse(ranges_header, length) {
+                    Ok(ranges) => {
+                        if let Some(range) = ranges.first().copied() {
+                            ranged_req = true;
+                            length = range.length;
+                            offset = range.start;
 
-                    res.insert_header((
-                        header::CONTENT_RANGE,
-                        format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
-                    ));
-                } else {
-                    if let Some(lm) = last_modified {
-                        res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                            res.insert_header((
+                                header::CONTENT_RANGE,
+                                format!(
+                                    "bytes {}-{}/{}",
+                                    offset,
+                                    offset + length - 1,
+                                    self.md.len()
+                                ),
+                            ));
+                        }
                     }
+                    Err(_) => {
+                        if let Some(lm) = last_modified {
+                            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                        }
 
-                    if let Some(etag) = &etag {
-                        res.insert_header((header::ETAG, etag.to_string()));
+                        if let Some(etag) = &etag {
+                            res.insert_header((header::ETAG, etag.to_string()));
+                        }
+
+                        res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
+                        return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
                     }
-
-                    res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
-                    return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
-                };
+                }
             } else {
                 return res.status(StatusCode::BAD_REQUEST).finish();
             };

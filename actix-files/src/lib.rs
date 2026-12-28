@@ -607,6 +607,7 @@ mod tests {
             "bytes=0 - 1",
             "bytes=0-1, 2 -3",
             "bytes=20-+30, 0-1",
+            "bytes=20-10, 0-1",
         ] {
             let req = TestRequest::get()
                 .insert_header((header::RANGE, range))
@@ -891,7 +892,7 @@ mod tests {
     async fn test_named_file_empty_range_headers() {
         let srv = actix_test::start(|| App::new().service(Files::new("/", ".")));
 
-        for range in ["", "bytes="] {
+        for range in ["", "bytes=", "bytes= , , "] {
             let response = srv
                 .get("/tests/test.binary")
                 .insert_header((header::RANGE, range))
@@ -903,6 +904,48 @@ mod tests {
             let content_range = response.headers().get(header::CONTENT_RANGE).unwrap();
             assert_eq!(content_range.to_str().unwrap(), "bytes */100");
         }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_large_numeral_and_excessive_ranges() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"0123456789").unwrap();
+
+        for (range, content_range, expected_body) in [
+            ("bytes=0-99999999999999999999", "bytes 0-9/10", "0123456789"),
+            ("bytes=-99999999999999999999", "bytes 0-9/10", "0123456789"),
+            ("bytes=99999999999999999999-,0-5", "bytes 0-5/10", "012345"),
+        ] {
+            let req = TestRequest::get()
+                .insert_header((header::RANGE, range))
+                .to_http_request();
+            let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_RANGE).unwrap(),
+                content_range,
+                "{range}"
+            );
+            assert_eq!(
+                body::to_bytes(response.into_body()).await.unwrap(),
+                expected_body,
+                "{range}"
+            );
+        }
+
+        // > 200 ranges are ignored by ParseOptions::strict(), serving 200 OK.
+        let many = format!("bytes={}", vec!["0-0"; 201].join(","));
+        let req = TestRequest::get()
+            .insert_header((header::RANGE, many))
+            .to_http_request();
+        let response = NamedFile::open(file.path()).unwrap().into_response(&req);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(
+            body::to_bytes(response.into_body()).await.unwrap(),
+            b"0123456789".as_slice()
+        );
     }
 
     #[tokio::test(flavor = "local")]
