@@ -258,15 +258,15 @@ fn is_identity_acceptable(items: &'_ [QualityItem<Preference<Encoding>>]) -> boo
     // Items are sorted in descending order of quality, but an explicit "identity" entry always
     // takes precedence over "*" per RFC 9110 §12.5.3.
     for q in items {
-        match &q.item {
+        match (q.quality, &q.item) {
             // occurrence of "identity;q=n"; return true if quality is non-zero
-            Preference::Specific(Encoding::Known(ContentEncoding::Identity)) => {
-                return q.quality > Quality::ZERO;
+            (q, Preference::Specific(Encoding::Known(ContentEncoding::Identity))) => {
+                return q > Quality::ZERO
             }
 
             // occurrence of "*;q=n"; record highest-quality wildcard as fallback
-            Preference::Any if wildcard_acceptable.is_none() => {
-                wildcard_acceptable = Some(q.quality > Quality::ZERO);
+            (q, Preference::Any) if wildcard_acceptable.is_none() => {
+                wildcard_acceptable = Some(q > Quality::ZERO);
             }
 
             _ => {}
