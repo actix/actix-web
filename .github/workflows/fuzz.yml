@@ -31,7 +31,7 @@ jobs:
           cache-workspaces: actix-http/fuzz
 
       - name: Install cargo-fuzz
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-fuzz
 
