@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `header::split_value()` function to split header values at delimiters outside quoted strings.
+- Add `header::list_elements()` function to iterate over trimmed, nonempty elements of a comma-separated header value.
+
 ## 3.24.0
 
 - HTTP/1 connections now stay open for pipelined requests queued behind an empty response.
