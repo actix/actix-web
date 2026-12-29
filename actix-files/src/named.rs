@@ -747,17 +747,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn named_file_rejects_directory() {
+        use crate::fixtures::{dir, temp_dir};
+
+        let root = temp_dir([dir("src")]);
+        let src = root.path().join("src");
+
         let err = NamedFile::open(".").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
 
-        let err = NamedFile::open("src").unwrap_err();
+        let err = NamedFile::open(&src).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
 
         let dir = File::open(".").unwrap();
         let err = NamedFile::from_file(dir, "dir").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
 
-        let dir = File::open("src").unwrap();
+        let dir = File::open(src).unwrap();
         let err = NamedFile::from_file(dir, "src").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
     }

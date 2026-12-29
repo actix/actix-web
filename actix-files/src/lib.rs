@@ -1734,9 +1734,7 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn index_file_directory_is_not_served_as_file() {
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("subdir")).unwrap();
-        fs::write(root.path().join("subdir/hello.txt"), "hello").unwrap();
+        let root = temp_dir([file("subdir/hello.txt", "hello")]);
 
         let srv = test::init_service(
             App::new().service(Files::new("/", root.path()).index_file("subdir")),
@@ -1761,8 +1759,8 @@ mod tests {
         assert!(str::from_utf8(&body).unwrap().contains("subdir/"));
 
         // Multi-root fallback continues to the next root when index_file is a directory.
-        let root2 = tempfile::tempdir().unwrap();
-        fs::write(root2.path().join("subdir"), "from root2").unwrap();
+        let root2 = temp_dir([file("subdir", "from root2")]);
+
         let srv = test::init_service(
             App::new().service(Files::new("/", [root.path(), root2.path()]).index_file("subdir")),
         )
