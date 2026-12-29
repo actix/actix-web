@@ -1406,6 +1406,88 @@ async fn h2c_auto() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn h2c_auto_fragmented_preface() {
+    use actix_service::{Service as _, ServiceFactory as _};
+
+    let service = HttpService::build()
+        .client_request_timeout(Duration::ZERO)
+        .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+        .tcp_auto_h2c()
+        .new_service(())
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+
+    client.write_all(b"PRI").await.unwrap();
+    server.readable().await.unwrap();
+
+    // Poll detection before the rest of the preface can reach the socket.
+    let mut connection = pin!(service.call(server));
+    assert!(connection.as_mut().now_or_never().is_none());
+
+    client
+        .write_all(b" * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .unwrap();
+
+    let mut header = [0; 9];
+    tokio::select! {
+        result = &mut connection => panic!("Connection ended early: {result:?}"),
+        result = client.read_exact(&mut header).timeout(Duration::from_secs(2)) => {
+            result.unwrap().unwrap();
+            assert_eq!(header[3], 0x04, "Expected an HTTP/2 SETTINGS frame");
+        }
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2c_auto_short_prefix() {
+    use actix_http::error::DispatchError;
+    use actix_service::{Service as _, ServiceFactory as _};
+    use tokio::sync::Notify;
+
+    let connected = Arc::new(Notify::new());
+    let notify = Arc::clone(&connected);
+    let service = HttpService::build()
+        .client_request_timeout(Duration::from_millis(100))
+        .on_connect_ext(move |_, _| notify.notify_one())
+        .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+        .tcp_auto_h2c()
+        .new_service(())
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    client.write_all(b"PR").await.unwrap();
+
+    let result = service
+        .call(server)
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(DispatchError::SlowRequestTimeout)));
+    assert!(connected.notified().now_or_never().is_none());
+
+    // A mismatch must dispatch to HTTP/1 without waiting for a full 12 bytes.
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    client.write_all(b"POST").await.unwrap();
+
+    tokio::select! {
+        result = service.call(server) => panic!("Connection ended early: {result:?}"),
+        () = connected.notified() => {}
+    }
+}
+
+#[tokio::test(flavor = "local")]
 async fn h2c_auto_peek_timeout() {
     let mut srv = test_server(|| {
         HttpService::build()
@@ -1562,4 +1644,82 @@ async fn h2_graceful_shutdown_sends_goaway() {
         stopped_after < Duration::from_secs(5),
         "shutdown waited for the timeout: {stopped_after:?}"
     );
+}
+
+async fn reset_content_response(req: Request) -> Result<Response<BoxBody>, Infallible> {
+    let res = match req.path() {
+        "/bytes" => Response::with_body(StatusCode::RESET_CONTENT, "data").map_into_boxed_body(),
+        "/stream" => {
+            let stream = once(ready(Ok::<_, Infallible>(Bytes::from_static(b"data"))));
+            Response::build(StatusCode::RESET_CONTENT)
+                .insert_header((header::CONTENT_LENGTH, "4"))
+                .body(BodyStream::new(stream))
+                .map_into_boxed_body()
+        }
+        _ => Response::with_body(StatusCode::OK, "next").map_into_boxed_body(),
+    };
+
+    Ok(res)
+}
+
+#[tokio::test(flavor = "local")]
+async fn h1_reset_content_preserves_pipeline() {
+    let mut srv = test_server(|| HttpService::build().h1(reset_content_response).tcp()).await;
+    let mut tcp = TcpStream::connect(srv.addr()).await.unwrap();
+
+    tcp.write_all(
+        b"GET /bytes HTTP/1.1\r\nHost: localhost\r\n\r\n\
+          GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n\
+          GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+
+    let mut raw = String::new();
+    tcp.read_to_string(&mut raw)
+        .timeout(Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut responses = raw.split("\r\n\r\n");
+    for _ in 0..2 {
+        let head = responses.next().unwrap();
+        assert!(head.starts_with("HTTP/1.1 205 "), "{head}");
+        let lengths = head
+            .lines()
+            .filter_map(|line| line.strip_prefix("content-length: "));
+        assert!(lengths.eq(["0"]), "{head}");
+        assert!(!head.contains("transfer-encoding:"));
+    }
+
+    assert!(responses.next().unwrap().starts_with("HTTP/1.1 200 "));
+    assert_eq!(responses.next(), Some("next"));
+
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2_reset_content_ends_stream_at_headers() {
+    let mut srv = test_server(|| HttpService::build().h2(reset_content_response).tcp()).await;
+    let tcp = TcpStream::connect(srv.addr()).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+    tokio::spawn(connection);
+
+    for path in ["/bytes", "/stream"] {
+        client = client.ready().await.unwrap();
+        let request = http::Request::builder().uri(path).body(()).unwrap();
+        let (response, _) = client.send_request(request, true).unwrap();
+        let res = response.await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::RESET_CONTENT);
+        assert!(res.body().is_end_stream());
+        assert!(res
+            .headers()
+            .get_all(header::CONTENT_LENGTH)
+            .iter()
+            .eq(["0"]));
+    }
+
+    srv.stop().await;
 }

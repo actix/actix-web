@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- The `ContentRange` header parser now recognizes the `bytes` range unit case-insensitively.
-- The `AcceptEncoding::negotiate()` method now evaluates wildcard `*` entries by quality against unlisted content encodings before falling back to `identity`, and honors explicit `identity` quality entries over `*`.
+## 4.25.2
+
+- The `ContentRange` header now recognizes the `bytes` range unit case-insensitively.
+- The `AcceptEncoding::negotiate()` method now returns an acceptable compression encoding in more situations when the request header allows wildcards.
 
 ## 4.25.1
 

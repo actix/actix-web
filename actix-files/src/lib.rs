@@ -1108,10 +1108,10 @@ mod tests {
         // Create the file we want to test against ad-hoc. We can't check it in as otherwise
         // Windows can't even checkout this repository.
         let filename = "test\n\x0B\x0C\rnewline.text";
-        let root = temp_dir([file(filename, "Look at my newlines")]);
+        let dir = temp_dir([file(filename, "Look at my newlines")]);
 
         let srv = test::init_service(
-            App::new().service(Files::new("/", root.path()).index_file("Cargo.toml")),
+            App::new().service(Files::new("/", dir.path()).index_file("Cargo.toml")),
         )
         .await;
         let request = TestRequest::get()
@@ -1121,7 +1121,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
 
         let bytes = test::read_body(response).await;
-        let data = web::Bytes::from(fs::read(root.path().join(filename)).unwrap());
+        let data = web::Bytes::from(fs::read(dir.join(filename)).unwrap());
         assert_eq!(bytes, data);
     }
 
@@ -1310,7 +1310,7 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn test_redirect_to_slash_directory_stays_same_origin() {
-        let root = temp_dir([
+        let dir = temp_dir([
             dir("tests/nested"),
             #[cfg(unix)]
             dir(r"\tests"),
@@ -1318,7 +1318,7 @@ mod tests {
 
         let srv = test::init_service(
             App::new().service(
-                Files::new("/", root.path())
+                Files::new("/", dir.path())
                     .show_files_listing()
                     .redirect_to_slash_directory(),
             ),
@@ -1734,10 +1734,10 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn index_file_directory_is_not_served_as_file() {
-        let root = temp_dir([file("subdir/hello.txt", "hello")]);
+        let dir = temp_dir([file("subdir/hello.txt", "hello")]);
 
         let srv = test::init_service(
-            App::new().service(Files::new("/", root.path()).index_file("subdir")),
+            App::new().service(Files::new("/", dir.path()).index_file("subdir")),
         )
         .await;
         let req = TestRequest::with_uri("/").to_request();
@@ -1746,7 +1746,7 @@ mod tests {
 
         let srv = test::init_service(
             App::new().service(
-                Files::new("/", root.path())
+                Files::new("/", dir.path())
                     .index_file("subdir")
                     .show_files_listing(),
             ),
@@ -1759,10 +1759,10 @@ mod tests {
         assert!(str::from_utf8(&body).unwrap().contains("subdir/"));
 
         // Multi-root fallback continues to the next root when index_file is a directory.
-        let root2 = temp_dir([file("subdir", "from root2")]);
+        let fallback = temp_dir([file("subdir", "from root2")]);
 
         let srv = test::init_service(
-            App::new().service(Files::new("/", [root.path(), root2.path()]).index_file("subdir")),
+            App::new().service(Files::new("/", [dir.path(), fallback.path()]).index_file("subdir")),
         )
         .await;
         let req = TestRequest::with_uri("/").to_request();
@@ -1843,9 +1843,9 @@ mod tests {
                 write!(&mut buf, "%{:02X}", c).unwrap();
                 buf
             });
-        let root = temp_dir([file(filename, "")]);
+        let dir = temp_dir([file(filename, "")]);
 
-        let srv = test::init_service(App::new().service(Files::new("/", root.path()))).await;
+        let srv = test::init_service(App::new().service(Files::new("/", dir.path()))).await;
 
         let req = TestRequest::get()
             .uri(&format!("/{}", filename_encoded))
@@ -1970,7 +1970,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
     async fn disabled_symlinks() {
-        let root = temp_dir([
+        let dir = temp_dir([
             file("real.txt", "first"),
             symlink("link.txt", "real.txt"),
             symlink("shared.txt", "real.txt"),
@@ -1980,7 +1980,7 @@ mod tests {
         ]);
         let fallback = temp_dir([file("shared.txt", "second")]);
 
-        let files = Files::new("/", [root.path(), fallback.path()])
+        let files = Files::new("/", [dir.path(), fallback.path()])
             .follow_symlinks(false)
             .index_file("index.html")
             .try_compressed();
@@ -2078,12 +2078,12 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn test_directory_listing_nested_href() {
-        let root = temp_dir([
+        let dir = temp_dir([
             file("nested/file #1.txt", "file contents"),
             dir("nested/folder & more"),
         ]);
 
-        let service = Files::new("/", root.path())
+        let service = Files::new("/", dir.path())
             .show_files_listing()
             .new_service(())
             .await
@@ -2101,9 +2101,10 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn test_directory_listing_encoded_parent() {
-        let root = tempfile::tempdir().unwrap();
+        let dir = temp_dir([]);
+
         let service = test::init_service(
-            App::new().service(Files::new("/", root.path()).show_files_listing()),
+            App::new().service(Files::new("/", dir.path()).show_files_listing()),
         )
         .await;
 
@@ -2115,9 +2116,7 @@ mod tests {
             ("a&b", "/a%26b/", "a&amp;b"),
             ("%20", "/%2520/", "%20"),
         ] {
-            let dir = root.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            fs::write(dir.join("file.txt"), "hello").unwrap();
+            dir.write(format!("{name}/file.txt"), "hello");
 
             let req = TestRequest::with_uri(path).to_request();
             let resp = test::call_service(&service, req).await;
@@ -2147,7 +2146,7 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn test_directory_listing_stays_same_origin() {
-        let root = temp_dir([
+        let dir = temp_dir([
             file("file.txt", "root"),
             file("subdir/file.txt", "sub"),
             file("subdir/nested/file.txt", "nested"),
@@ -2156,7 +2155,7 @@ mod tests {
         ]);
 
         let srv = test::init_service(
-            App::new().service(Files::new("/", root.path()).show_files_listing()),
+            App::new().service(Files::new("/", dir.path()).show_files_listing()),
         )
         .await;
 
@@ -2222,7 +2221,7 @@ mod tests {
 
     #[actix_web::test]
     async fn default_listing_applies_path_filter() {
-        let root = temp_dir([
+        let dir = temp_dir([
             file("allowed.txt", "contents"),
             file("blocked.txt", "contents"),
             file(".hidden", "contents"),
@@ -2237,11 +2236,11 @@ mod tests {
         {
             // Builder order must not matter.
             let files = if filter_first {
-                Files::new("/static", root.path())
+                Files::new("/static", dir.path())
                     .path_filter(listing_filter)
                     .show_files_listing()
             } else {
-                Files::new("/static", root.path())
+                Files::new("/static", dir.path())
                     .show_files_listing()
                     .path_filter(listing_filter)
             };
@@ -2281,11 +2280,11 @@ mod tests {
 
     #[actix_web::test]
     async fn custom_renderer_keeps_two_argument_callback() {
-        let root = temp_dir([file("blocked.txt", "contents")]);
+        let dir = temp_dir([file("blocked.txt", "contents")]);
 
         let app = test::init_service(
             App::new().service(
-                Files::new("/static", root.path())
+                Files::new("/static", dir.path())
                     .show_files_listing()
                     // Custom renderers stay responsible for their own listing contents.
                     .path_filter(|path, _| path.as_os_str().is_empty())
@@ -2308,15 +2307,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "local")]
     async fn listing_filter_receives_non_utf8_paths() {
-        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 
-        let root = tempfile::tempdir().unwrap();
+        let dir = temp_dir([]);
         let allowed = OsStr::from_bytes(b"allowed-\xff");
         let blocked = OsStr::from_bytes(b"blocked-\xfe");
-        fs::write(root.path().join(allowed), "").unwrap();
-        fs::write(root.path().join(blocked), "").unwrap();
 
-        let files = Files::new("/", root.path())
+        dir.write(allowed, "");
+        dir.write(blocked, "");
+
+        let files = Files::new("/", dir.path())
             .path_filter(move |path, _| path.as_os_str().is_empty() || path == Path::new(allowed))
             .show_files_listing();
 
@@ -2331,9 +2331,9 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn index_file_applies_path_filter() {
-        let root = temp_dir([file("index.html", "home"), file("docs/index.html", "index")]);
+        let dir = temp_dir([file("index.html", "home"), file("docs/index.html", "index")]);
 
-        let files = Files::new("/", root.path())
+        let files = Files::new("/", dir.path())
             .index_file("index.html")
             .path_filter(|path, _| path != Path::new("docs/index.html"));
         let app = test::init_service(App::new().service(files)).await;

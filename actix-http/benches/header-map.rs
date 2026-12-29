@@ -107,7 +107,7 @@ fn fill_custom(map: &mut HeaderMap, names: &[HeaderName]) {
     }
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_build_custom_reserved(b: Bencher<'_, '_>) {
     let names = CUSTOM_NAMES.map(HeaderName::from_static);
 
@@ -118,7 +118,7 @@ fn actix_http_header_map_build_custom_reserved(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_clear_and_append_custom_headers(b: Bencher<'_, '_>) {
     let names = CUSTOM_NAMES.map(HeaderName::from_static);
     let mut map = HeaderMap::with_capacity(16);
@@ -131,7 +131,7 @@ fn actix_http_header_map_clear_and_append_custom_headers(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 8)]
 fn actix_http_header_map_get_custom_batch(b: Bencher<'_, '_>) {
     let names = CUSTOM_NAMES.map(HeaderName::from_static);
     let mut map = HeaderMap::with_capacity(16);
@@ -144,19 +144,19 @@ fn actix_http_header_map_get_custom_batch(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_build_request() {
     let mut map = HeaderMap::new();
     fill(&mut map);
     black_box(map);
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_build_request_reserved() {
     black_box(request_headers());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_clear_and_append_request_headers(b: Bencher<'_, '_>) {
     let mut map = request_headers();
 
@@ -167,7 +167,7 @@ fn actix_http_header_map_clear_and_append_request_headers(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench(args = NAMES)]
+#[divan::bench(sample_size = 128, args = NAMES)]
 fn actix_http_header_map_get_header_name(b: Bencher<'_, '_>, name: &'static str) {
     let map = request_headers();
     let name = HeaderName::from_static(name);
@@ -175,14 +175,14 @@ fn actix_http_header_map_get_header_name(b: Bencher<'_, '_>, name: &'static str)
     b.bench(|| map.get(black_box(&name)));
 }
 
-#[divan::bench(args = STRINGS)]
+#[divan::bench(sample_size = 32, args = STRINGS)]
 fn actix_http_header_map_get_str(b: Bencher<'_, '_>, name: &str) {
     let map = request_headers();
 
     b.bench(|| map.get(black_box(name)));
 }
 
-#[divan::bench(args = NAMES)]
+#[divan::bench(sample_size = 128, args = NAMES)]
 fn actix_http_header_map_contains_key_header_name(b: Bencher<'_, '_>, name: &'static str) {
     let map = request_headers();
     let name = HeaderName::from_static(name);
@@ -190,14 +190,14 @@ fn actix_http_header_map_contains_key_header_name(b: Bencher<'_, '_>, name: &'st
     b.bench(|| map.contains_key(black_box(&name)));
 }
 
-#[divan::bench(args = STRINGS)]
+#[divan::bench(sample_size = 32, args = STRINGS)]
 fn actix_http_header_map_contains_key_str(b: Bencher<'_, '_>, name: &str) {
     let map = request_headers();
 
     b.bench(|| map.contains_key(black_box(name)));
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 128, args = COUNTS)]
 fn actix_http_header_map_get_all_set_cookie(b: Bencher<'_, '_>, existing: usize) {
     let map = headers_with_cookies(existing);
     let name = header::SET_COOKIE;
@@ -209,7 +209,7 @@ fn actix_http_header_map_get_all_set_cookie(b: Bencher<'_, '_>, existing: usize)
     });
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 128, args = COUNTS)]
 fn actix_http_header_map_get_all_custom_header(b: Bencher<'_, '_>, existing: usize) {
     let name = TRACE_ID;
     let map = headers_with_values(&name, existing);
@@ -221,7 +221,7 @@ fn actix_http_header_map_get_all_custom_header(b: Bencher<'_, '_>, existing: usi
     });
 }
 
-#[divan::bench(args = STRINGS)]
+#[divan::bench(sample_size = 32, args = STRINGS)]
 fn actix_http_header_map_get_all_str(b: Bencher<'_, '_>, name: &str) {
     let map = request_headers();
 
@@ -232,7 +232,7 @@ fn actix_http_header_map_get_all_str(b: Bencher<'_, '_>, name: &str) {
     });
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 32, args = COUNTS)]
 fn actix_http_header_map_insert_set_cookie(b: Bencher<'_, '_>, existing: usize) {
     b.with_inputs(|| headers_with_cookies(existing))
         .bench_local_refs(|map| {
@@ -241,7 +241,7 @@ fn actix_http_header_map_insert_set_cookie(b: Bencher<'_, '_>, existing: usize) 
         });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 32)]
 fn actix_http_header_map_insert_authorization(b: Bencher<'_, '_>) {
     b.with_inputs(request_headers).bench_local_refs(|map| {
         map.insert(header::AUTHORIZATION, HeaderValue::from_static("abc"));
@@ -249,7 +249,7 @@ fn actix_http_header_map_insert_authorization(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench(args = [0, 1, 2])]
+#[divan::bench(sample_size = 32, args = [0, 1, 2])]
 fn actix_http_header_map_insert_custom_header(b: Bencher<'_, '_>, existing: usize) {
     b.with_inputs(|| headers_with_values(&TRACE_ID, existing))
         .bench_local_refs(|map| {
@@ -259,7 +259,7 @@ fn actix_http_header_map_insert_custom_header(b: Bencher<'_, '_>, existing: usiz
 }
 
 // Include counts on both sides of the inline capacity and later growth boundaries.
-#[divan::bench(args = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34])]
+#[divan::bench(sample_size = 32, args = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 32, 33, 34])]
 fn actix_http_header_map_append_set_cookie(b: Bencher<'_, '_>, existing: usize) {
     b.with_inputs(|| headers_with_cookies(existing))
         .bench_local_refs(|map| {
@@ -268,7 +268,7 @@ fn actix_http_header_map_append_set_cookie(b: Bencher<'_, '_>, existing: usize) 
         });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 32)]
 fn actix_http_header_map_append_authorization(b: Bencher<'_, '_>) {
     b.with_inputs(request_headers).bench_local_refs(|map| {
         map.append(header::AUTHORIZATION, HeaderValue::from_static("abc"));
@@ -276,7 +276,7 @@ fn actix_http_header_map_append_authorization(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench(args = [0, 1, 2])]
+#[divan::bench(sample_size = 32, args = [0, 1, 2])]
 fn actix_http_header_map_append_custom_header(b: Bencher<'_, '_>, existing: usize) {
     b.with_inputs(|| headers_with_values(&TRACE_ID, existing))
         .bench_local_refs(|map| {
@@ -286,7 +286,7 @@ fn actix_http_header_map_append_custom_header(b: Bencher<'_, '_>, existing: usiz
 }
 
 // Measure the same batch on fresh maps and maps that previously held that many cookies.
-#[divan::bench(args = [2, 3, 4])]
+#[divan::bench(sample_size = 16, args = [2, 3, 4])]
 fn actix_http_header_map_append_set_cookie_batch_fresh(b: Bencher<'_, '_>, count: usize) {
     b.with_inputs(request_headers).bench_local_refs(|map| {
         append_cookies_to(map, count);
@@ -294,7 +294,7 @@ fn actix_http_header_map_append_set_cookie_batch_fresh(b: Bencher<'_, '_>, count
     });
 }
 
-#[divan::bench(args = [2, 3, 4])]
+#[divan::bench(sample_size = 16, args = [2, 3, 4])]
 fn actix_http_header_map_append_set_cookie_batch_reused(b: Bencher<'_, '_>, count: usize) {
     b.with_inputs(|| {
         let mut map = headers_with_cookies(count);
@@ -308,7 +308,7 @@ fn actix_http_header_map_append_set_cookie_batch_reused(b: Bencher<'_, '_>, coun
     });
 }
 
-#[divan::bench(args = NAMES)]
+#[divan::bench(sample_size = 64, args = NAMES)]
 fn actix_http_header_map_remove_header_name(b: Bencher<'_, '_>, name: &'static str) {
     let name = HeaderName::from_static(name);
 
@@ -318,7 +318,7 @@ fn actix_http_header_map_remove_header_name(b: Bencher<'_, '_>, name: &'static s
     });
 }
 
-#[divan::bench(args = STRINGS)]
+#[divan::bench(sample_size = 16, args = STRINGS)]
 fn actix_http_header_map_remove_str(b: Bencher<'_, '_>, name: &str) {
     b.with_inputs(request_headers).bench_local_refs(|map| {
         map.remove(black_box(name));
@@ -326,7 +326,7 @@ fn actix_http_header_map_remove_str(b: Bencher<'_, '_>, name: &str) {
     });
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 64, args = COUNTS)]
 fn actix_http_header_map_remove_set_cookie(b: Bencher<'_, '_>, existing: usize) {
     b.with_inputs(|| headers_with_cookies(existing))
         .bench_local_refs(|map| {
@@ -335,14 +335,14 @@ fn actix_http_header_map_remove_set_cookie(b: Bencher<'_, '_>, existing: usize) 
         });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 1024)]
 fn actix_http_header_map_len_request(b: Bencher<'_, '_>) {
     let map = request_headers();
 
     b.bench(|| black_box(&map).len());
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 16, args = COUNTS)]
 fn actix_http_header_map_iter_sum(b: Bencher<'_, '_>, cookies: usize) {
     let map = headers_with_cookies(cookies);
 
@@ -354,7 +354,7 @@ fn actix_http_header_map_iter_sum(b: Bencher<'_, '_>, cookies: usize) {
     });
 }
 
-#[divan::bench(args = COUNTS)]
+#[divan::bench(sample_size = 16, args = COUNTS)]
 fn actix_http_header_map_iter_for_loop(b: Bencher<'_, '_>, cookies: usize) {
     let map = headers_with_cookies(cookies);
 
@@ -420,7 +420,7 @@ fn shaped_headers(shape: Shape) -> HeaderMap {
     }
 }
 
-#[divan::bench(args = SHAPES)]
+#[divan::bench(sample_size = 256, args = SHAPES)]
 fn actix_http_header_map_iter_by_map_shape(b: Bencher<'_, '_>, shape: Shape) {
     let map = shaped_headers(shape);
 
@@ -437,7 +437,7 @@ fn visit_headers(map: &HeaderMap) -> usize {
     sum
 }
 
-#[divan::bench(args = [0, 4, 32])]
+#[divan::bench(sample_size = 4, args = [0, 4, 32])]
 fn actix_http_header_map_into_iter(b: Bencher<'_, '_>, cookies: usize) {
     b.with_inputs(|| headers_with_cookies(cookies))
         .bench_local_values(|map| {
@@ -447,7 +447,7 @@ fn actix_http_header_map_into_iter(b: Bencher<'_, '_>, cookies: usize) {
         });
 }
 
-#[divan::bench(args = [0, 4, 32])]
+#[divan::bench(sample_size = 4, args = [0, 4, 32])]
 fn actix_http_header_map_drain(b: Bencher<'_, '_>, cookies: usize) {
     b.with_inputs(|| headers_with_cookies(cookies))
         .bench_local_refs(|map| {
@@ -457,14 +457,14 @@ fn actix_http_header_map_drain(b: Bencher<'_, '_>, cookies: usize) {
         });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_clone_request(b: Bencher<'_, '_>) {
     let map = request_headers();
 
     b.bench(|| map.clone());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 64)]
 fn actix_http_header_map_replace_content_length(b: Bencher<'_, '_>) {
     let mut map = request_headers();
 
@@ -475,7 +475,7 @@ fn actix_http_header_map_replace_content_length(b: Bencher<'_, '_>) {
 }
 
 // Use the same twelve distinct names as the custom append batch.
-#[divan::bench]
+#[divan::bench(sample_size = 4)]
 fn actix_http_header_map_clear_and_insert_custom_headers(b: Bencher<'_, '_>) {
     let names = CUSTOM_NAMES.map(HeaderName::from_static);
     let mut map = HeaderMap::with_capacity(16);
@@ -492,7 +492,7 @@ fn actix_http_header_map_clear_and_insert_custom_headers(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 8)]
 fn actix_http_header_map_clear_and_insert_response_headers(b: Bencher<'_, '_>) {
     // Match the initial capacity of ResponseHead.
     let mut map = HeaderMap::with_capacity(12);
@@ -504,7 +504,7 @@ fn actix_http_header_map_clear_and_insert_response_headers(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench(args = [2, 3, 4])]
+#[divan::bench(sample_size = 16, args = [2, 3, 4])]
 fn actix_http_header_map_clear_and_append_set_cookie_batch(b: Bencher<'_, '_>, count: usize) {
     let mut map = HeaderMap::with_capacity(12);
 

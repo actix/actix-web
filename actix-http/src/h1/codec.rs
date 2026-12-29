@@ -171,6 +171,7 @@ impl Encoder<Message<(Response<()>, BodySize)>> for Codec {
                 };
 
                 // encode message
+                let length = res.head().body_size(length);
                 self.encoder.encode(
                     dst,
                     &mut res,

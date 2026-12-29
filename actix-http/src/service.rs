@@ -1,3 +1,5 @@
+#[cfg(feature = "http2")]
+use std::cmp;
 use std::{
     fmt,
     future::Future,
@@ -238,28 +240,15 @@ where
         let head_timeout = self.cfg.request_head_timeout();
 
         fn_service(move |io: TcpStream| async move {
-            // subset of HTTP/2 preface defined by RFC 9113 §3.4
-            // this subset was chosen to maximize likelihood that peeking only once will allow us to
-            // reliably determine version or else it should fallback to h1 and fail quickly if data
-            // on the wire is junk
-            const H2_PREFACE: &[u8] = b"PRI * HTTP/2";
+            let detect = detect_protocol(&io);
 
-            let mut buf = [0; 12];
-
-            let peek = io.peek(&mut buf);
-
-            if head_timeout.is_zero() {
-                peek.await?;
+            let proto = if head_timeout.is_zero() {
+                detect.await?
             } else {
-                peek.timeout(head_timeout)
+                detect
+                    .timeout(head_timeout)
                     .await
-                    .map_err(|_| DispatchError::SlowRequestTimeout)??;
-            }
-
-            let proto = if buf == H2_PREFACE {
-                Protocol::Http2
-            } else {
-                Protocol::Http1
+                    .map_err(|_| DispatchError::SlowRequestTimeout)??
             };
 
             if let Some(nodelay) = desired_nodelay(tcp_nodelay) {
@@ -271,6 +260,47 @@ where
             Ok((io, proto, peer_addr))
         })
         .and_then(self)
+    }
+}
+
+#[cfg(feature = "http2")]
+async fn detect_protocol(io: &TcpStream) -> std::io::Result<Protocol> {
+    use std::time::Duration;
+
+    use tokio::{task::yield_now, time::sleep};
+
+    // Start of the HTTP/2 connection preface (RFC 9113 §3.4).
+    const H2_PREFACE: &[u8] = b"PRI * HTTP/2";
+
+    let mut buf = [0; H2_PREFACE.len()];
+    let mut delay = Duration::ZERO;
+    let mut closed = false;
+
+    loop {
+        let n = io.peek(&mut buf).await?;
+
+        if &buf[..n] == H2_PREFACE {
+            return Ok(Protocol::Http2);
+        }
+
+        if n == 0 || closed || !H2_PREFACE.starts_with(&buf[..n]) {
+            return Ok(Protocol::Http1);
+        }
+
+        // Peek leaves the socket readable. Yield once, then back off to avoid spinning.
+        if delay.is_zero() {
+            yield_now().await;
+            delay = Duration::from_millis(1);
+        } else {
+            sleep(delay).await;
+            delay = cmp::min(delay * 2, Duration::from_millis(16));
+        }
+
+        // Peek once more after a half-close to include any final bytes.
+        closed = io
+            .ready(tokio::io::Interest::READABLE)
+            .await?
+            .is_read_closed();
     }
 }
 

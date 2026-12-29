@@ -1,5 +1,8 @@
 #[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
+#[cfg_attr(
+    unix,
+    expect(dead_code, reason = "These tests do not use FIFO fixtures")
+)]
 mod fixtures;
 
 use actix_files::{Files, NamedFile};
@@ -114,7 +117,7 @@ async fn test_compression_encodings_multiple_directories() {
     let first_dir = temp_dir([]);
     let second_dir = temp_dir([file("fallback.txt.gz", "compressed")]);
 
-    let compressed_path = second_dir.path().join("fallback.txt.gz");
+    let compressed_path = second_dir.join("fallback.txt.gz");
     let compressed_len = std::fs::metadata(compressed_path).unwrap().len();
 
     let srv = test::init_service(

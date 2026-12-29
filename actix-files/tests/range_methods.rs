@@ -1,5 +1,8 @@
 #[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
+#[cfg_attr(
+    unix,
+    expect(dead_code, reason = "These tests do not use FIFO fixtures")
+)]
 mod fixtures;
 
 use actix_files::NamedFile;
@@ -13,7 +16,7 @@ use self::fixtures::{file, temp_dir};
 
 async fn assert_range_ignored(method: Method, range: &str) {
     let dir = temp_dir([file("file.txt", "0123456789")]);
-    let path = dir.path().join("file.txt");
+    let path = dir.join("file.txt");
 
     let req = TestRequest::default()
         .method(method)
