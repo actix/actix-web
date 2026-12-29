@@ -1,4 +1,4 @@
-#[path = "../src/fixtures/support.rs"]
+#[path = "../src/fixtures.rs"]
 #[expect(dead_code, reason = "This test only uses file fixtures")]
 mod fixtures;
 

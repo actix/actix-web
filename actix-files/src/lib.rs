@@ -32,7 +32,12 @@ mod encoding;
 mod error;
 mod files;
 #[cfg(test)]
-mod fixtures;
+mod fixtures {
+    // Integration tests import fixtures.rs directly. Run the fixture tests only here.
+    include!("fixtures.rs");
+
+    mod tests;
+}
 mod hidden_files;
 mod named;
 mod path_buf;
