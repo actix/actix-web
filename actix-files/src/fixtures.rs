@@ -3,6 +3,7 @@ use std::{
     path::{Component, Path},
 };
 
+use err_report::Report;
 use tempfile::TempDir;
 
 pub struct Entry<'a>(&'a str, Kind<'a>);
@@ -42,9 +43,11 @@ pub fn temp_dir<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> TempDir {
 
         let path = root.path().join(name);
 
-        fs::create_dir_all(path.parent().unwrap()).unwrap_or_else(|err| {
-            panic!("Failed to create parent directories for {name:?}: {err}")
-        });
+        fs::create_dir_all(path.parent().unwrap())
+            .map_err(Report::new)
+            .unwrap_or_else(|err| {
+                panic!("Failed to create parent directories for {name:?}: {err}")
+            });
 
         match kind {
             Kind::File(contents) => fs::write(&path, contents),
@@ -52,6 +55,7 @@ pub fn temp_dir<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> TempDir {
             #[cfg(unix)]
             Kind::Symlink(target) => std::os::unix::fs::symlink(target, &path),
         }
+        .map_err(Report::new)
         .unwrap_or_else(|err| panic!("Failed to create {name:?}: {err}"));
     }
 

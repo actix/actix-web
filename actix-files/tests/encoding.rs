@@ -8,6 +8,7 @@ use actix_web::{
     web, App,
 };
 
+#[path = "../src/fixtures.rs"]
 pub mod fixtures;
 
 use fixtures::{file, temp_dir};

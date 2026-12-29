@@ -6,6 +6,7 @@ use actix_web::{
     test, web, App,
 };
 
+#[path = "../src/fixtures.rs"]
 pub mod fixtures;
 
 use fixtures::{file, temp_dir};

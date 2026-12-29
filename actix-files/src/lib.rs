@@ -38,7 +38,6 @@ mod range;
 mod service;
 
 #[cfg(test)]
-#[path = "../tests/fixtures/mod.rs"]
 mod fixtures;
 
 pub use self::{
