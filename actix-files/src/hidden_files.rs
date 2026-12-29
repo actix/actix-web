@@ -90,8 +90,6 @@ impl HiddenFilesPolicy {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use actix_web::{
         http::StatusCode,
         test::{self, TestRequest},
@@ -100,24 +98,21 @@ mod tests {
     };
 
     use super::HiddenFilesPolicy;
-    use crate::Files;
+    use crate::{
+        fixtures::{file, temp_dir},
+        Files,
+    };
 
     #[tokio::test(flavor = "local")]
     async fn test_hidden_files_policy() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp_dir([
+            file("public.txt", "public"),
+            file(".env", "secret"),
+            file(".well-known/acme-challenge/token", "acme-ok"),
+            file(".well-known/.secret", "nested-secret"),
+            file("sub/.well-known/token", "nested-wk"),
+        ]);
         let root = dir.path();
-
-        fs::write(root.join("public.txt"), "public").unwrap();
-        fs::write(root.join(".env"), "secret").unwrap();
-
-        let well_known = root.join(".well-known");
-        fs::create_dir_all(well_known.join("acme-challenge")).unwrap();
-        fs::write(well_known.join("acme-challenge/token"), "acme-ok").unwrap();
-        fs::write(well_known.join(".secret"), "nested-secret").unwrap();
-
-        let nested_well_known = root.join("sub/.well-known");
-        fs::create_dir_all(&nested_well_known).unwrap();
-        fs::write(nested_well_known.join("token"), "nested-wk").unwrap();
 
         // Default policy (AllowWellKnown) allows top-level .well-known and rejects other dotfiles
         let srv = test::init_service(App::new().service(Files::new("/", root))).await;

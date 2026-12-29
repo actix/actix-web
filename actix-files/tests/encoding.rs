@@ -8,6 +8,10 @@ use actix_web::{
     web, App,
 };
 
+pub mod fixtures;
+
+use fixtures::{file, temp_dir};
+
 #[tokio::test(flavor = "local")]
 async fn test_utf8_file_contents() {
     // use default ISO-8859-1 encoding
@@ -105,11 +109,10 @@ async fn test_compression_encodings() {
 async fn test_compression_encodings_multiple_directories() {
     use actix_web::body::MessageBody;
 
-    let first_dir = tempfile::tempdir().unwrap();
-    let second_dir = tempfile::tempdir().unwrap();
+    let first_dir = temp_dir([]);
+    let second_dir = temp_dir([file("fallback.txt.gz", "compressed")]);
 
     let compressed_path = second_dir.path().join("fallback.txt.gz");
-    std::fs::write(&compressed_path, b"compressed").unwrap();
     let compressed_len = std::fs::metadata(compressed_path).unwrap().len();
 
     let srv = test::init_service(
@@ -260,13 +263,12 @@ async fn test_compression_vary_and_identity_negotiation() {
 
 #[tokio::test(flavor = "local")]
 async fn test_compression_not_acceptable_multidir_and_index() {
-    let dir1 = tempfile::tempdir().unwrap();
-    let dir2 = tempfile::tempdir().unwrap();
+    let dir1 = temp_dir([
+        file("foo.txt", "plain"),
+        file("index.html", "<h1>plain</h1>"),
+    ]);
+    let dir2 = temp_dir([file("foo.txt.gz", "compressed-from-dir2")]);
     let vary_ae = HeaderValue::from_static("accept-encoding");
-
-    std::fs::write(dir1.path().join("foo.txt"), b"plain").unwrap();
-    std::fs::write(dir2.path().join("foo.txt.gz"), b"compressed-from-dir2").unwrap();
-    std::fs::write(dir1.path().join("index.html"), b"<h1>plain</h1>").unwrap();
 
     let srv = test::init_service(
         App::new().service(

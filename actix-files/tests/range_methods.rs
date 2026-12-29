@@ -5,10 +5,13 @@ use actix_web::{
     test::TestRequest,
 };
 
+pub mod fixtures;
+
+use fixtures::{file, temp_dir};
+
 async fn assert_range_ignored(method: Method, range: &str) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir([file("file.txt", "0123456789")]);
     let path = dir.path().join("file.txt");
-    std::fs::write(&path, b"0123456789").unwrap();
 
     let req = TestRequest::default()
         .method(method)
