@@ -36,6 +36,33 @@ crate::http::header::common_header! {
                 instance_length: Some(500)
             })));
 
+        #[test]
+        fn test_bytes_unit_case_insensitive() {
+            // Range units are case-insensitive; formatting normalizes to lowercase.
+            for raw in ["Bytes 0-499/500", "BYTES 0-499/500"] {
+                assert_eq!(
+                    raw.parse::<ContentRangeSpec>().unwrap(),
+                    ContentRangeSpec::Bytes {
+                        range: Some((0, 499)),
+                        instance_length: Some(500)
+                    },
+                    "{raw}"
+                );
+            }
+
+            assert_eq!(
+                "BYTES */500".parse::<ContentRangeSpec>().unwrap(),
+                ContentRangeSpec::Bytes {
+                    range: None,
+                    instance_length: Some(500)
+                }
+            );
+        }
+
+        crate::http::header::common_header_test!(test_bytes_unit_case_insensitive_invalid_bounds,
+            [b"Bytes 499-0/500"],
+            None::<ContentRange>);
+
         crate::http::header::common_header_test!(test_unregistered,
             [b"seconds 1-2"],
             Some(ContentRange(ContentRangeSpec::Unregistered {
@@ -148,7 +175,7 @@ impl FromStr for ContentRangeSpec {
 
     fn from_str(s: &str) -> Result<Self, ParseError> {
         let res = match s.split_once(' ') {
-            Some(("bytes", resp)) => {
+            Some((unit, resp)) if unit.eq_ignore_ascii_case("bytes") => {
                 let (range, instance_length) = resp.split_once('/').ok_or(ParseError::Header)?;
 
                 let instance_length = if instance_length == "*" {
