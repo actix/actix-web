@@ -58,7 +58,15 @@ pub(crate) fn directory_listing(
     let mut body = String::new();
 
     // The request path is already URL-encoded. Only the entry name needs percent-encoding.
-    let base = v_html5escape::escape_fmt(req.path().trim_end_matches('/'));
+    // Start with at most one slash so links stay on the same origin. Browsers also treat a
+    // leading backslash as a slash in HTTP URLs.
+    let path = req.path().trim_matches('/');
+    let (prefix, rest) = match path.strip_prefix('\\') {
+        Some(rest) => ("/%5C", rest),
+        None if path.is_empty() => ("", ""),
+        None => ("/", path),
+    };
+    let rest = v_html5escape::escape_fmt(rest);
 
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
@@ -81,13 +89,13 @@ pub(crate) fn directory_listing(
 
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            let encoded_name = utf8_percent_encode(&name, PATH_SEGMENT);
+            let display_name = v_htmlescape::escape_fmt(&name);
             let suffix = if metadata.is_dir() { "/" } else { "" };
 
             let _ = write!(
                 body,
-                "<li><a href=\"{base}/{}\">{}{suffix}</a></li>",
-                utf8_percent_encode(&name, PATH_SEGMENT),
-                v_htmlescape::escape_fmt(&name),
+                "<li><a href=\"{prefix}{rest}/{encoded_name}\">{display_name}{suffix}</a></li>",
             );
         }
     }
