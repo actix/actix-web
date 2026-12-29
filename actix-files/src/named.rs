@@ -797,12 +797,11 @@ mod tests {
         use actix_web::{body::to_bytes, test::TestRequest};
         use filetime::{set_file_mtime, FileTime};
 
-        let dir = tempfile::tempdir().unwrap();
+        use crate::fixtures::{file, temp_dir};
+
+        let dir = temp_dir([file("first.txt", "first"), file("second.txt", "other")]);
         let first_path = dir.path().join("first.txt");
         let second_path = dir.path().join("second.txt");
-
-        fs::write(&first_path, b"first").unwrap();
-        fs::write(&second_path, b"other").unwrap();
 
         let mtime = FileTime::from_unix_time(1_600_000_000, 0);
 

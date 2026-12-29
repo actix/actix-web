@@ -31,6 +31,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "derive_more",
+ "err-report",
  "filetime",
  "futures-core",
  "http-range",

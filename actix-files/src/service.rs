@@ -539,14 +539,17 @@ async fn find_compressed(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::{path::Path, process::Command};
 
     use actix_web::{
         http::{header, StatusCode},
         test, App,
     };
 
-    use crate::{Files, HiddenFilesPolicy};
+    use crate::{
+        fixtures::{dir, file, temp_dir},
+        Files, HiddenFilesPolicy,
+    };
 
     fn short_name(path: &Path) -> String {
         let output = Command::new("cmd")
@@ -581,17 +584,16 @@ mod tests {
     #[tokio::test(flavor = "local")]
     #[ignore = "requires an NTFS temporary directory with 8.3 name creation enabled"]
     async fn hidden_short_names() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = temp_dir([
+            file(".static/public.txt", "public"),
+            file(".static/.env", "secret"),
+            file(".static/.git/config", "secret"),
+            file(".static/.git/index.html", "secret"),
+            file(".static/.git/only.gz", "compressed secret"),
+            dir(".static/.git/empty"),
+            file(".static/.config.gz", "compressed secret"),
+        ]);
         let root = temp.path().join(".static");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("public.txt"), "public").unwrap();
-        fs::write(root.join(".env"), "secret").unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        fs::write(root.join(".git/config"), "secret").unwrap();
-        fs::write(root.join(".git/index.html"), "secret").unwrap();
-        fs::write(root.join(".git/only.gz"), "compressed secret").unwrap();
-        fs::create_dir(root.join(".git/empty")).unwrap();
-        fs::write(root.join(".config.gz"), "compressed secret").unwrap();
 
         let env = short_name(&root.join(".env"));
         let git = short_name(&root.join(".git"));
