@@ -279,6 +279,33 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
     }
 
+    #[test]
+    fn test_malformed_if_match_returns_412() {
+        let since = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .last_modified()
+            .unwrap();
+
+        let malformed_headers = [
+            b"".as_slice(),
+            b"invalid",
+            b"*foo, foo",
+            b"\xff",
+            b"\"\xff\"",
+            b"*, \"nonmatching\"",
+        ];
+
+        for raw in malformed_headers {
+            let file = NamedFile::open("Cargo.toml").unwrap();
+            let req = TestRequest::default()
+                .insert_header((header::IF_MATCH, raw))
+                .insert_header((header::IF_UNMODIFIED_SINCE, since))
+                .to_http_request();
+            let resp = file.respond_to(&req);
+            assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED, "{raw:?}");
+        }
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_if_unmodified_since() {
         let file = NamedFile::open("Cargo.toml").unwrap();
