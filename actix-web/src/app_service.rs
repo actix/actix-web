@@ -238,7 +238,7 @@ where
     actix_service::forward_ready!(service);
 
     fn call(&self, mut req: Request) -> Self::Future {
-        let extensions = Rc::new(RefCell::new(req.take_req_data()));
+        let req_data = req.take_req_data();
         let conn_data = req.take_conn_data();
         let (head, payload) = req.into_parts();
 
@@ -251,7 +251,7 @@ where
                 inner.resource_path_matched = false;
                 inner.head = head;
                 inner.conn_data = conn_data;
-                inner.extensions = extensions;
+                inner.extensions.get_mut().extend(req_data);
                 req
             }
 
@@ -261,7 +261,7 @@ where
                 Rc::clone(&self.app_state),
                 Rc::clone(&self.app_data),
                 conn_data,
-                extensions,
+                RefCell::new(req_data),
             ),
         };
 
@@ -432,6 +432,168 @@ mod tests {
             let _ = app.call(req).await.unwrap();
         }
         assert!(data.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn pooled_request_reuses_extensions_in_place_without_leaking_previous_entries() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use actix_http::Extensions;
+
+        use crate::{HttpMessage as _, HttpRequest};
+
+        struct Observed {
+            inner_ptr: usize,
+            ext_ptr: usize,
+            prev_val: Option<u32>,
+        }
+
+        let observed = Rc::new(RefCell::new(Vec::<Observed>::new()));
+        let observed_handler = Rc::clone(&observed);
+
+        let app = init_service(App::new().service(web::resource("/test").to(
+            move |req: HttpRequest| {
+                let inner_ptr = Rc::as_ptr(&req.inner) as usize;
+                let (ext_ptr, prev_val) = {
+                    let ext = req.extensions();
+                    (
+                        &*ext as *const Extensions as usize,
+                        ext.get::<u32>().copied(),
+                    )
+                };
+                observed_handler.borrow_mut().push(Observed {
+                    inner_ptr,
+                    ext_ptr,
+                    prev_val,
+                });
+                req.extensions_mut().insert(42u32);
+                HttpResponse::Ok().finish()
+            },
+        )))
+        .await;
+
+        let res1 = app
+            .call(TestRequest::with_uri("/test").to_request())
+            .await
+            .unwrap();
+        drop(res1);
+
+        let res2 = app
+            .call(TestRequest::with_uri("/test").to_request())
+            .await
+            .unwrap();
+        drop(res2);
+
+        let observed = observed.borrow();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].prev_val, None);
+        assert_eq!(observed[1].prev_val, None);
+        assert_eq!(observed[0].inner_ptr, observed[1].inner_ptr);
+        assert_eq!(observed[0].ext_ptr, observed[1].ext_ptr);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn pooled_request_preserves_incoming_req_data_and_isolates_prior_extensions() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::{HttpMessage as _, HttpRequest};
+
+        struct Observed {
+            inner_ptr: usize,
+            prev_u32: Option<u32>,
+            incoming_str: Option<String>,
+        }
+
+        let observed = Rc::new(RefCell::new(Vec::<Observed>::new()));
+        let observed_handler = Rc::clone(&observed);
+
+        let app = init_service(App::new().service(web::resource("/test").to(
+            move |req: HttpRequest| {
+                let inner_ptr = Rc::as_ptr(&req.inner) as usize;
+                let (prev_u32, incoming_str) = {
+                    let ext = req.extensions();
+                    (ext.get::<u32>().copied(), ext.get::<String>().cloned())
+                };
+                observed_handler.borrow_mut().push(Observed {
+                    inner_ptr,
+                    prev_u32,
+                    incoming_str,
+                });
+                req.extensions_mut().insert(111u32);
+                HttpResponse::Ok().finish()
+            },
+        )))
+        .await;
+
+        let res1 = app
+            .call(TestRequest::with_uri("/test").to_request())
+            .await
+            .unwrap();
+        drop(res1);
+
+        let req2 = TestRequest::with_uri("/test").to_request();
+        req2.extensions_mut().insert("from-http".to_owned());
+        let res2 = app.call(req2).await.unwrap();
+        drop(res2);
+
+        let observed = observed.borrow();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].inner_ptr, observed[1].inner_ptr);
+        assert_eq!(observed[1].prev_u32, None);
+        assert_eq!(observed[1].incoming_str.as_deref(), Some("from-http"));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn held_request_clone_is_not_reused_or_modified_while_alive() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::{HttpMessage as _, HttpRequest};
+
+        struct Observed {
+            inner_ptr: usize,
+            incoming: Option<u32>,
+        }
+
+        let held = Rc::new(RefCell::new(None::<HttpRequest>));
+        let held_handler = Rc::clone(&held);
+        let ptrs = Rc::new(RefCell::new(Vec::<Observed>::new()));
+        let ptrs_handler = Rc::clone(&ptrs);
+
+        let app = init_service(App::new().service(web::resource("/test").to(
+            move |req: HttpRequest| {
+                let incoming = req.extensions().get::<u32>().copied();
+                ptrs_handler.borrow_mut().push(Observed {
+                    inner_ptr: Rc::as_ptr(&req.inner) as usize,
+                    incoming,
+                });
+                if held_handler.borrow().is_none() {
+                    req.extensions_mut().insert(777u32);
+                    *held_handler.borrow_mut() = Some(req);
+                }
+                HttpResponse::Ok().finish()
+            },
+        )))
+        .await;
+
+        let res1 = app
+            .call(TestRequest::with_uri("/test").to_request())
+            .await
+            .unwrap();
+        drop(res1);
+
+        let req2 = TestRequest::with_uri("/test").to_request();
+        req2.extensions_mut().insert(888u32);
+        let res2 = app.call(req2).await.unwrap();
+        drop(res2);
+
+        let held_req = held.borrow();
+        let held_req = held_req.as_ref().unwrap();
+        assert_eq!(held_req.extensions().get::<u32>(), Some(&777u32));
+
+        let ptrs = ptrs.borrow();
+        assert_eq!(ptrs.len(), 2);
+        assert_ne!(ptrs[0].inner_ptr, ptrs[1].inner_ptr);
+        assert_eq!(ptrs[1].incoming, Some(888u32));
     }
 
     #[cfg(feature = "macros")]

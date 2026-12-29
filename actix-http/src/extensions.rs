@@ -180,7 +180,16 @@ impl Extensions {
     }
 
     /// Extends self with the items from another `Extensions`.
+    #[inline]
     pub fn extend(&mut self, other: Extensions) {
+        if !other.map.is_empty() {
+            self.extend_non_empty(other);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn extend_non_empty(&mut self, other: Extensions) {
         self.map.extend(other.map);
     }
 }
