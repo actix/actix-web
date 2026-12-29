@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HTTP/1 and HTTP/2 responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.
+
 ## 3.25.0
 
 - Add `header::split_value()` function to split header values at delimiters outside quoted strings.
