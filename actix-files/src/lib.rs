@@ -2370,24 +2370,22 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
     async fn test_permission_denied_is_masked_without_listing() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = temp_dir([file("secret.txt", "top secret"), dir("locked")]);
-        let secret = root.path().join("secret.txt");
-        let locked = root.path().join("locked");
-        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let dir = temp_dir([
+            file("secret.txt", "top secret").mode(0o000),
+            dir("locked").mode(0o000),
+        ]);
 
         // Skip when running as root (CAP_DAC_OVERRIDE bypasses mode 000).
-        if fs::File::open(&secret).is_ok() || fs::read_dir(&locked).is_ok() {
-            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+        if fs::File::open(dir.join("secret.txt")).is_ok()
+            || fs::read_dir(dir.join("locked")).is_ok()
+        {
             return;
         }
 
         // 1. With SPA default_service, forbidden and missing paths produce identical responses.
         let app = test::init_service(
             App::new()
-                .service(Files::new("/", root.path()).show_files_listing())
+                .service(Files::new("/", dir.path()).show_files_listing())
                 .default_service(web::to(|| async {
                     HttpResponse::Ok().body("spa fallback")
                 })),
@@ -2412,7 +2410,7 @@ mod tests {
         );
 
         // 2. Standalone Files returns identical empty 404 for forbidden and missing paths.
-        let svc = Files::new("/", root.path())
+        let svc = Files::new("/", dir.path())
             .show_files_listing()
             .new_service(())
             .await
@@ -2431,7 +2429,7 @@ mod tests {
         assert!(test::read_body(locked_resp).await.is_empty());
 
         // 3. PermissionDenied on index_file must not fall back to directory listing.
-        let svc = Files::new("/", root.path())
+        let svc = Files::new("/", dir.path())
             .index_file("secret.txt")
             .show_files_listing()
             .new_service(())
@@ -2444,7 +2442,7 @@ mod tests {
         // 4. redirect_to_slash_directory must not disclose unreadable dirs via 307.
         for (use_index, show_listing) in [(false, true), (true, false), (true, true)] {
             let make_files = || {
-                let mut files = Files::new("/", root.path()).redirect_to_slash_directory();
+                let mut files = Files::new("/", dir.path()).redirect_to_slash_directory();
                 if use_index {
                     files = files.index_file("index.html");
                 }
@@ -2506,18 +2504,16 @@ mod tests {
                 assert!(test::read_body(missing_resp).await.is_empty());
             }
         }
-
-        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
     async fn test_server_errors_do_not_collapse_or_leak_os_message() {
-        let root = temp_dir([symlink("a", "b"), symlink("b", "a")]);
+        let dir = temp_dir([symlink("a", "b"), symlink("b", "a")]);
 
         let app = test::init_service(
             App::new()
-                .service(Files::new("/", root.path()).follow_symlinks(true))
+                .service(Files::new("/", dir.path()).follow_symlinks(true))
                 .default_service(web::to(|| async {
                     HttpResponse::Ok().body("spa fallback")
                 })),
@@ -2528,7 +2524,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(test::read_body(resp).await.is_empty());
 
-        let svc = Files::new("/", root.path())
+        let svc = Files::new("/", dir.path())
             .follow_symlinks(true)
             .new_service(())
             .await
@@ -2540,9 +2536,9 @@ mod tests {
 
     #[tokio::test(flavor = "local")]
     async fn test_is_directory_calls_default_handler() {
-        let root = temp_dir([dir("subdir")]);
+        let dir = temp_dir([dir("subdir")]);
 
-        let svc = Files::new("/", root.path())
+        let svc = Files::new("/", dir.path())
             .default_handler(|req: ServiceRequest| async {
                 Ok(req.into_response(HttpResponse::Ok().body("default content")))
             })
@@ -2556,7 +2552,7 @@ mod tests {
         assert_eq!(test::read_body(resp).await, "default content");
 
         // Without a default handler, standalone Files still returns FilesError::IsDirectory (404).
-        let svc = Files::new("/", root.path()).new_service(()).await.unwrap();
+        let svc = Files::new("/", dir.path()).new_service(()).await.unwrap();
         let req = TestRequest::with_uri("/subdir/").to_srv_request();
         let resp = test::call_service(&svc, req).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
