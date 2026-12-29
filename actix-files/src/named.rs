@@ -778,8 +778,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn named_file_rejects_directory() {
-        let root = temp_dir([dir("src")]);
-        let src = root.path().join("src");
+        let dir = temp_dir([dir("src")]);
+        let src = dir.join("src");
 
         let err = NamedFile::open(".").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
@@ -801,7 +801,7 @@ mod tests {
     fn named_file_rejects_fifo_without_blocking() {
         let dir = temp_dir([fifo("my_pipe")]);
 
-        let err = NamedFile::open(dir.path().join("my_pipe")).unwrap_err();
+        let err = NamedFile::open(dir.join("my_pipe")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
@@ -814,7 +814,7 @@ mod tests {
         };
 
         let dir = temp_dir([file("file.txt", "")]);
-        let mut file = NamedFile::open(dir.path().join("file.txt")).unwrap();
+        let mut file = NamedFile::open(dir.join("file.txt")).unwrap();
         file.modified = Some(mtime);
 
         let res = file.into_response(&TestRequest::default().to_http_request());
@@ -869,8 +869,8 @@ mod tests {
         use filetime::{set_file_mtime, FileTime};
 
         let dir = temp_dir([file("first.txt", "first"), file("second.txt", "other")]);
-        let first_path = dir.path().join("first.txt");
-        let second_path = dir.path().join("second.txt");
+        let first_path = dir.join("first.txt");
+        let second_path = dir.join("second.txt");
 
         let mtime = FileTime::from_unix_time(1_600_000_000, 0);
 

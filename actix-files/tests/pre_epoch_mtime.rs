@@ -1,5 +1,8 @@
 #[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
+#[cfg_attr(
+    unix,
+    expect(dead_code, reason = "These tests do not use FIFO fixtures")
+)]
 mod fixtures;
 
 use std::time::UNIX_EPOCH;
@@ -21,7 +24,7 @@ async fn serves_file_with_pre_epoch_mtime() {
     use filetime::{set_file_mtime, FileTime};
 
     let dir = temp_dir([file("pre_epoch.txt", "hello")]);
-    let path = dir.path().join("pre_epoch.txt");
+    let path = dir.join("pre_epoch.txt");
 
     // set mtime to before UNIX epoch; this used to panic during ETag/Last-Modified generation
     set_file_mtime(&path, FileTime::from_unix_time(-60, 0)).unwrap();
