@@ -662,8 +662,8 @@ impl HeaderMap {
     }
 }
 
-/// Note that this implementation will clone a [HeaderName] for each value. Consider using
-/// [`drain`](Self::drain) to control header name cloning.
+/// Clones the [`HeaderName`] for each additional value. Use [`HeaderMap::drain()`] to avoid cloning
+/// header names.
 impl IntoIterator for HeaderMap {
     type Item = (HeaderName, HeaderValue);
     type IntoIter = IntoIter;
@@ -862,8 +862,7 @@ impl iter::FusedIterator for Iter<'_> {}
 #[derive(Debug)]
 pub struct Drain<'a> {
     inner: hash_map::Drain<'a, HeaderName, Value>,
-    multi_inner: Option<(Option<HeaderName>, SmallVec<[HeaderValue; 2]>)>,
-    multi_idx: usize,
+    pending: Option<smallvec::IntoIter<[HeaderValue; 2]>>,
     remaining: usize,
 }
 
@@ -871,8 +870,7 @@ impl<'a> Drain<'a> {
     fn new(iter: hash_map::Drain<'a, HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner: iter,
-            multi_inner: None,
-            multi_idx: 0,
+            pending: None,
             remaining,
         }
     }
@@ -882,24 +880,31 @@ impl Iterator for Drain<'_> {
     type Item = (Option<HeaderName>, HeaderValue);
 
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value iterators first
-        if let Some((ref mut name, ref mut vals)) = self.multi_inner {
-            if !vals.is_empty() {
-                // OPTIMIZE: array removals
-                self.remaining -= 1;
-                return Some((name.take(), vals.remove(0)));
-            } else {
-                // no more items in value iterator; reset state
-                self.multi_inner = None;
-                self.multi_idx = 0;
+        if let Some(values) = &mut self.pending {
+            let value = values
+                .next()
+                .expect("Header value list should not be empty");
+
+            if values.len() == 0 {
+                self.pending = None;
             }
+
+            self.remaining -= 1;
+            return Some((None, value));
         }
 
-        let (name, value) = self.inner.next()?;
+        let (name, values) = self.inner.next()?;
+        let mut values = values.inner.into_iter();
+        let value = values
+            .next()
+            .expect("Header value list should not be empty");
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((Some(name), value.inner));
-        self.next()
+        if values.len() > 0 {
+            self.pending = Some(values);
+        }
+
+        self.remaining -= 1;
+        Some((Some(name), value))
     }
 
     #[inline]
@@ -914,11 +919,11 @@ impl iter::FusedIterator for Drain<'_> {}
 
 /// Iterator over owned name-value pairs.
 ///
-/// Implementation necessarily clones header names for each value.
+/// Clones the header name for each additional value.
 #[derive(Debug)]
 pub struct IntoIter {
     inner: hash_map::IntoIter<HeaderName, Value>,
-    multi_inner: Option<(HeaderName, smallvec::IntoIter<[HeaderValue; 2]>)>,
+    pending: Option<(HeaderName, smallvec::IntoIter<[HeaderValue; 2]>)>,
     remaining: usize,
 }
 
@@ -926,7 +931,7 @@ impl IntoIter {
     fn new(inner: hash_map::IntoIter<HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner,
-            multi_inner: None,
+            pending: None,
             remaining,
         }
     }
@@ -936,25 +941,33 @@ impl Iterator for IntoIter {
     type Item = (HeaderName, HeaderValue);
 
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value iterators first
-        if let Some((ref name, ref mut vals)) = self.multi_inner {
-            match vals.next() {
-                Some(val) => {
-                    self.remaining -= 1;
-                    return Some((name.clone(), val));
-                }
-                None => {
-                    // no more items in value iterator; reset state
-                    self.multi_inner = None;
-                }
-            }
+        if let Some((name, values)) = &mut self.pending {
+            let value = values
+                .next()
+                .expect("Header value list should not be empty");
+
+            let name = if values.len() == 0 {
+                self.pending.take().unwrap().0
+            } else {
+                name.clone()
+            };
+
+            self.remaining -= 1;
+            return Some((name, value));
         }
 
-        let (name, value) = self.inner.next()?;
+        let (name, values) = self.inner.next()?;
+        let mut values = values.inner.into_iter();
+        let value = values
+            .next()
+            .expect("Header value list should not be empty");
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((name, value.inner.into_iter()));
-        self.next()
+        if values.len() > 0 {
+            self.pending = Some((name.clone(), values));
+        }
+
+        self.remaining -= 1;
+        Some((name, value))
     }
 
     #[inline]
@@ -1334,26 +1347,57 @@ mod tests {
     }
 
     #[test]
-    fn into_iter_len_counts_values() {
+    fn owned_and_drained_values() {
         let mut map = HeaderMap::new();
         map.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        assert_eq!(map.clone().into_iter().count(), 3);
-        assert_eq!(map.into_iter().len(), 3);
+        let capacity = map.capacity();
+        let mut owned = map.clone().into_iter();
+        let mut drained = map.drain();
+
+        assert_eq!(owned.len(), 3);
+        assert_eq!(drained.len(), 3);
+
+        for (remaining, name, value) in [
+            (2, Some(header::SET_COOKIE), "a=1"),
+            (1, None, "b=2"),
+            (0, None, "c=3"),
+        ] {
+            let value = HeaderValue::from_static(value);
+            assert_eq!(owned.next(), Some((header::SET_COOKIE, value.clone())));
+            assert_eq!(drained.next(), Some((name, value)));
+            assert_eq!(owned.len(), remaining);
+            assert_eq!(drained.len(), remaining);
+        }
+
+        for _ in 0..2 {
+            assert!(owned.next().is_none());
+            assert!(drained.next().is_none());
+        }
+        drop(drained);
+
+        assert!(map.is_empty());
+        assert_eq!(map.capacity(), capacity);
     }
 
     #[test]
-    fn drain_len_counts_values() {
+    fn drop_partial_drain() {
         let mut map = HeaderMap::new();
         map.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        let mut drained = map.clone();
-        assert_eq!(map.drain().count(), 3);
-        assert_eq!(drained.drain().len(), 3);
+        let capacity = map.capacity();
+        assert!(map.drain().next().is_some());
+
+        assert!(map.is_empty());
+        assert_eq!(map.len(), 0);
+        assert_eq!(map.capacity(), capacity);
+
+        map.append(header::HOST, HeaderValue::from_static("example.org"));
+        assert_eq!(map.get(header::HOST).unwrap(), "example.org");
     }
 
     #[test]
