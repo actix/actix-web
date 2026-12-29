@@ -414,7 +414,12 @@ impl FilesService {
                     return Ok(req.into_response(response));
                 }
 
-                let dir = Directory::new(directory.to_path_buf(), path);
+                let dir = Directory::with_options(
+                    directory.to_path_buf(),
+                    path,
+                    self.hidden_files,
+                    self.path_filter.clone(),
+                );
 
                 if self.index.is_none() {
                     return self.show_index(req, dir).await;
