@@ -123,10 +123,18 @@ impl FilesService {
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
         let resolved = self.canonicalize_path(directory, path)?;
+        let md = resolved.metadata()?;
 
         // Check before opening because Windows returns PermissionDenied when opening a directory.
-        if resolved.is_dir() {
+        if md.is_dir() {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+
+        if !md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Not a regular file",
+            ));
         }
 
         NamedFile::open(path)
@@ -293,7 +301,8 @@ impl Service<ServiceRequest> for FilesService {
                 let path = directory.join(&path_on_disk);
 
                 let resolved = this.canonicalize_path(directory, &path);
-                let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
+                let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
+                let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
 
                 let mut identity_not_acceptable = false;
 
@@ -416,6 +425,14 @@ impl Service<ServiceRequest> for FilesService {
                         None => found_unrenderable_dir = true,
                     }
                 } else {
+                    if md.as_ref().is_some_and(|m| !m.is_file()) {
+                        last_miss = Some(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "Not a regular file",
+                        ));
+                        continue;
+                    }
+
                     match NamedFile::open(&path) {
                         Ok(_) if identity_not_acceptable => found_not_acceptable = true,
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
