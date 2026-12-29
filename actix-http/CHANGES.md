@@ -3,6 +3,7 @@
 ## Unreleased
 
 - HTTP/1 and HTTP/2 responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.
+- The `HttpService::tcp_auto_h2c()` method now detects HTTP/2 when the connection preface arrives in fragments.
 
 ## 3.25.0
 

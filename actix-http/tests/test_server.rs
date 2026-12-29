@@ -1406,6 +1406,88 @@ async fn h2c_auto() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn h2c_auto_fragmented_preface() {
+    use actix_service::{Service as _, ServiceFactory as _};
+
+    let service = HttpService::build()
+        .client_request_timeout(Duration::ZERO)
+        .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+        .tcp_auto_h2c()
+        .new_service(())
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+
+    client.write_all(b"PRI").await.unwrap();
+    server.readable().await.unwrap();
+
+    // Poll detection before the rest of the preface can reach the socket.
+    let mut connection = pin!(service.call(server));
+    assert!(connection.as_mut().now_or_never().is_none());
+
+    client
+        .write_all(b" * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .unwrap();
+
+    let mut header = [0; 9];
+    tokio::select! {
+        result = &mut connection => panic!("Connection ended early: {result:?}"),
+        result = client.read_exact(&mut header).timeout(Duration::from_secs(2)) => {
+            result.unwrap().unwrap();
+            assert_eq!(header[3], 0x04, "Expected an HTTP/2 SETTINGS frame");
+        }
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn h2c_auto_short_prefix() {
+    use actix_http::error::DispatchError;
+    use actix_service::{Service as _, ServiceFactory as _};
+    use tokio::sync::Notify;
+
+    let connected = Arc::new(Notify::new());
+    let notify = Arc::clone(&connected);
+    let service = HttpService::build()
+        .client_request_timeout(Duration::from_millis(100))
+        .on_connect_ext(move |_, _| notify.notify_one())
+        .finish(|_: Request| ready(Ok::<_, Infallible>(Response::ok())))
+        .tcp_auto_h2c()
+        .new_service(())
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    client.write_all(b"PR").await.unwrap();
+
+    let result = service
+        .call(server)
+        .timeout(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(DispatchError::SlowRequestTimeout)));
+    assert!(connected.notified().now_or_never().is_none());
+
+    // A mismatch must dispatch to HTTP/1 without waiting for a full 12 bytes.
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    client.write_all(b"POST").await.unwrap();
+
+    tokio::select! {
+        result = service.call(server) => panic!("Connection ended early: {result:?}"),
+        () = connected.notified() => {}
+    }
+}
+
+#[tokio::test(flavor = "local")]
 async fn h2c_auto_peek_timeout() {
     let mut srv = test_server(|| {
         HttpService::build()
