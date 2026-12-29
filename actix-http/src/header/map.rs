@@ -544,6 +544,7 @@ impl HeaderMap {
     /// assert!(pairs.contains(&(&header::SET_COOKIE, &HeaderValue::from_static("one=1"))));
     /// assert!(pairs.contains(&(&header::SET_COOKIE, &HeaderValue::from_static("two=2"))));
     /// ```
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter::new(self.inner.iter(), self.len())
     }
@@ -680,7 +681,7 @@ impl<'a> IntoIterator for &'a HeaderMap {
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
-        Iter::new(self.inner.iter(), self.len())
+        self.iter()
     }
 }
 
@@ -790,8 +791,7 @@ impl iter::FusedIterator for Keys<'_> {}
 #[derive(Debug)]
 pub struct Iter<'a> {
     inner: hash_map::Iter<'a, HeaderName, Value>,
-    multi_inner: Option<(&'a HeaderName, &'a SmallVec<[HeaderValue; 2]>)>,
-    multi_idx: usize,
+    pending: Option<(&'a HeaderName, &'a [HeaderValue])>,
     remaining: usize,
 }
 
@@ -799,8 +799,7 @@ impl<'a> Iter<'a> {
     fn new(iter: hash_map::Iter<'a, HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner: iter,
-            multi_idx: 0,
-            multi_inner: None,
+            pending: None,
             remaining,
         }
     }
@@ -809,28 +808,42 @@ impl<'a> Iter<'a> {
 impl<'a> Iterator for Iter<'a> {
     type Item = (&'a HeaderName, &'a HeaderValue);
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value lists first
-        if let Some((name, ref mut vals)) = self.multi_inner {
-            match vals.get(self.multi_idx) {
-                Some(val) => {
-                    self.multi_idx += 1;
-                    self.remaining -= 1;
-                    return Some((name, val));
-                }
-                None => {
-                    // no more items in value list; reset state
-                    self.multi_idx = 0;
-                    self.multi_inner = None;
-                }
+        let (name, values) = match self.pending {
+            Some(pending) => pending,
+            None => {
+                let (name, values) = self.inner.next()?;
+                (name, values.as_slice())
             }
+        };
+
+        let (value, rest) = values
+            .split_first()
+            .expect("Header value list should not be empty");
+        self.pending = (!rest.is_empty()).then_some((name, rest));
+        self.remaining -= 1;
+
+        Some((name, value))
+    }
+
+    #[inline]
+    fn fold<B, F>(self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        // Each unvisited name has at least one value. Equal lengths also rule out pending values.
+        if self.remaining == self.inner.len() {
+            return self
+                .inner
+                .fold(acc, |acc, (name, values)| f(acc, (name, values.first())));
         }
 
-        let (name, value) = self.inner.next()?;
+        for pair in self {
+            acc = f(acc, pair);
+        }
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((name, &value.inner));
-        self.next()
+        acc
     }
 
     #[inline]
@@ -988,6 +1001,34 @@ mod tests {
 
         map.insert(header::LOCATION, HeaderValue::from_static("/test"));
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn iter_fold_after_next() {
+        let mut distinct = HeaderMap::new();
+        distinct.append(header::HOST, HeaderValue::from_static("example.com"));
+        distinct.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        distinct.append(header::CONNECTION, HeaderValue::from_static("close"));
+
+        let mut repeated = HeaderMap::new();
+        repeated.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
+        repeated.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/plain"));
+
+        for map in [distinct, repeated] {
+            let expected = map.iter().collect::<Vec<_>>();
+            let mut iter = map.iter();
+            assert_eq!(iter.next(), Some(expected[0]));
+            assert_eq!(iter.len(), expected.len() - 1);
+
+            let rest = iter.fold(Vec::new(), |mut rest, pair| {
+                rest.push(pair);
+                rest
+            });
+
+            assert_eq!(rest, &expected[1..]);
+        }
     }
 
     #[test]
@@ -1277,8 +1318,19 @@ mod tests {
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        assert_eq!(map.iter().count(), 3);
-        assert_eq!(map.iter().len(), 3);
+        let mut iter = map.iter();
+        assert_eq!(iter.len(), 3);
+
+        for (remaining, expected) in [(2, "a=1"), (1, "b=2"), (0, "c=3")] {
+            let (name, value) = iter.next().unwrap();
+            assert_eq!(name, header::SET_COOKIE);
+            assert_eq!(value, expected);
+            assert_eq!(iter.len(), remaining);
+        }
+
+        assert!(iter.next().is_none());
+        assert!(iter.next().is_none());
+        assert_eq!(iter.len(), 0);
     }
 
     #[test]
