@@ -1061,6 +1061,30 @@ avoid exposing introspection endpoints in production"
 mod tests {
     use super::*;
 
+    macro_rules! assert_has_reachability_note {
+        ($item:expr, $expected:expr $(,)?) => {{
+            let notes = &$item.reachability_notes;
+            let expected = $expected;
+
+            assert!(
+                notes.iter().any(|note| note == expected),
+                "Expected reachability note {expected:?} in {notes:?}"
+            );
+        }};
+    }
+
+    macro_rules! assert_does_not_have_reachability_note {
+        ($item:expr, $unexpected:expr $(,)?) => {{
+            let notes = &$item.reachability_notes;
+            let unexpected = $unexpected;
+
+            assert!(
+                !notes.iter().any(|note| note == unexpected),
+                "Unexpected reachability note {unexpected:?} in {notes:?}"
+            );
+        }};
+    }
+
     fn route_info(
         full_path: &str,
         methods: Vec<Method>,
@@ -1138,7 +1162,7 @@ mod tests {
             .expect("Missing metadata route");
 
         assert_eq!(item.resource_name.as_deref(), Some("meta-resource"));
-        assert!(item.patterns.contains(&"/meta".to_string()));
+        assert!(item.patterns.iter().any(|pattern| pattern == "/meta"));
         assert_eq!(item.resource_type, "resource");
         assert_eq!(item.scope_depth, 1);
         assert_eq!(item.guards_detail.len(), 1);
@@ -1182,9 +1206,7 @@ mod tests {
             .expect("Missing route");
 
         assert!(item.potentially_unreachable);
-        assert!(item
-            .reachability_notes
-            .contains(&"conflicting_method_guards".to_string()));
+        assert_has_reachability_note!(item, "conflicting_method_guards");
     }
 
     #[test]
@@ -1211,9 +1233,7 @@ mod tests {
             .expect("Missing route");
 
         assert!(!item.potentially_unreachable);
-        assert!(!item
-            .reachability_notes
-            .contains(&"conflicting_method_guards".to_string()));
+        assert_does_not_have_reachability_note!(item, "conflicting_method_guards");
     }
 
     #[test]
@@ -1237,9 +1257,7 @@ mod tests {
             .expect("Missing route");
 
         assert!(item.potentially_unreachable);
-        assert!(item
-            .reachability_notes
-            .contains(&"conflicting_method_guards".to_string()));
+        assert_has_reachability_note!(item, "conflicting_method_guards");
     }
 
     #[test]
@@ -1295,15 +1313,9 @@ mod tests {
             .expect("Missing route");
 
         assert!(item.potentially_unreachable);
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_scope".to_string()));
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_path:/extra".to_string()));
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_order:0".to_string()));
+        assert_has_reachability_note!(item, "shadowed_by_scope");
+        assert_has_reachability_note!(item, "shadowed_by_path:/extra");
+        assert_has_reachability_note!(item, "shadowed_by_order:0");
     }
 
     #[test]
@@ -1338,14 +1350,8 @@ mod tests {
             .expect("Missing route");
 
         assert!(item.potentially_unreachable);
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_route".to_string()));
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_path:/shadow".to_string()));
-        assert!(item
-            .reachability_notes
-            .contains(&"shadowed_by_order:0".to_string()));
+        assert_has_reachability_note!(item, "shadowed_by_route");
+        assert_has_reachability_note!(item, "shadowed_by_path:/shadow");
+        assert_has_reachability_note!(item, "shadowed_by_order:0");
     }
 }

@@ -46,9 +46,9 @@ pub struct HttpRequest {
 pub(crate) struct HttpRequestInner {
     pub(crate) head: Message<RequestHead>,
     pub(crate) path: Path<Url>,
-    pub(crate) resource_path: SmallVec<[u16; 4]>,
+    pub(crate) resource_path: SmallVec<u16, 4>,
     pub(crate) resource_path_matched: bool,
-    pub(crate) app_data: SmallVec<[Rc<Extensions>; 4]>,
+    pub(crate) app_data: SmallVec<Rc<Extensions>, 4>,
     pub(crate) conn_data: Option<Rc<Extensions>>,
     pub(crate) extensions: Rc<RefCell<Extensions>>,
     app_state: Rc<AppInitServiceState>,
@@ -64,9 +64,6 @@ impl HttpRequest {
         conn_data: Option<Rc<Extensions>>,
         extensions: Rc<RefCell<Extensions>>,
     ) -> HttpRequest {
-        let mut data = SmallVec::<[Rc<Extensions>; 4]>::new();
-        data.push(app_data);
-
         HttpRequest {
             inner: Rc::new(HttpRequestInner {
                 head,
@@ -74,7 +71,7 @@ impl HttpRequest {
                 resource_path: SmallVec::new(),
                 resource_path_matched: false,
                 app_state,
-                app_data: data,
+                app_data: SmallVec::inline([app_data]),
                 conn_data,
                 extensions,
             }),
