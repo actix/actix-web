@@ -47,12 +47,15 @@ use super::AsHeaderName;
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct HeaderMap {
-    pub(crate) inner: FoldHashMap<HeaderName, Value>,
+    inner: FoldHashMap<HeaderName, Value>,
+
+    // Each key accounts for its first value. Only count additional values here.
+    len_excess: usize,
 }
 
 /// A bespoke non-empty list for HeaderMap values.
 #[derive(Debug, Clone)]
-pub(crate) struct Value {
+struct Value {
     inner: SmallVec<[HeaderValue; 2]>,
 }
 
@@ -111,6 +114,7 @@ impl HeaderMap {
     pub fn with_capacity(capacity: usize) -> Self {
         HeaderMap {
             inner: FoldHashMap::with_capacity(capacity),
+            len_excess: 0,
         }
     }
 
@@ -144,7 +148,7 @@ impl HeaderMap {
 
     /// Returns the number of values stored in the map.
     ///
-    /// See also: [`len_keys`](Self::len_keys).
+    /// See also [`len_keys()`](Self::len_keys).
     ///
     /// # Examples
     /// ```
@@ -160,12 +164,12 @@ impl HeaderMap {
     /// assert_eq!(map.len(), 3);
     /// ```
     pub fn len(&self) -> usize {
-        self.inner.values().map(|vals| vals.len()).sum()
+        self.inner.len() + self.len_excess
     }
 
     /// Returns the number of _keys_ stored in the map.
     ///
-    /// The number of values stored will be at least this number. See also: [`Self::len`].
+    /// The number of values is at least this number. See also [`len()`](Self::len).
     ///
     /// # Examples
     /// ```
@@ -196,7 +200,7 @@ impl HeaderMap {
     /// assert!(!map.is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
-        self.inner.len() == 0
+        self.inner.is_empty()
     }
 
     /// Clears the map, removing all name-value pairs.
@@ -216,6 +220,7 @@ impl HeaderMap {
     /// assert!(map.is_empty());
     /// ```
     pub fn clear(&mut self) {
+        self.len_excess = 0;
         self.inner.clear();
     }
 
@@ -379,8 +384,8 @@ impl HeaderMap {
     /// assert!(!removed.is_empty());
     /// ```
     pub fn insert(&mut self, name: HeaderName, val: HeaderValue) -> Removed {
-        let value = self.inner.insert(name, Value::one(val));
-        Removed::new(value)
+        let previous = self.inner.insert(name, Value::one(val));
+        self.removed_values(previous)
     }
 
     /// Appends a name-value pair to the map.
@@ -407,6 +412,7 @@ impl HeaderMap {
         match self.inner.entry(key) {
             hash_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().append(value);
+                self.len_excess += 1;
             }
             hash_map::Entry::Vacant(entry) => {
                 entry.insert(Value::one(value));
@@ -456,6 +462,14 @@ impl HeaderMap {
             Ok(Cow::Owned(name)) => self.inner.remove(&name),
             Err(_) => None,
         };
+
+        self.removed_values(value)
+    }
+
+    fn removed_values(&mut self, value: Option<Value>) -> Removed {
+        if let Some(values) = &value {
+            self.len_excess -= values.len() - 1;
+        }
 
         Removed::new(value)
     }
@@ -534,6 +548,13 @@ impl HeaderMap {
         Iter::new(self.inner.iter(), self.len())
     }
 
+    /// Yields each header name once with all its values in insertion order.
+    pub(crate) fn iter_grouped(&self) -> impl Iterator<Item = (&HeaderName, &[HeaderValue])> {
+        self.inner
+            .iter()
+            .map(|(name, values)| (name, values.as_slice()))
+    }
+
     /// An iterator over all contained header names.
     ///
     /// Each name will only be yielded once even if it has multiple associated values. The iteration
@@ -586,7 +607,20 @@ impl HeaderMap {
         F: FnMut(&HeaderName, &mut HeaderValue) -> bool,
     {
         self.inner.retain(|name, vals| {
-            vals.inner.retain(|val| retain_fn(name, val));
+            // Update the count as we go. SmallVec removes rejected values even if a later call to
+            // the predicate panics. Removing the last value removes the key itself.
+            let mut extras = vals.len() - 1;
+
+            vals.inner.retain(|val| {
+                let keep = retain_fn(name, val);
+
+                if !keep && extras > 0 {
+                    extras -= 1;
+                    self.len_excess -= 1;
+                }
+
+                keep
+            });
 
             // invariant: make sure newly empty value lists are removed
             !vals.is_empty()
@@ -621,6 +655,8 @@ impl HeaderMap {
     /// ```
     pub fn drain(&mut self) -> Drain<'_> {
         let len = self.len();
+        self.len_excess = 0;
+
         Drain::new(self.inner.drain(), len)
     }
 }
@@ -1079,7 +1115,6 @@ mod tests {
 
         assert_eq!(map.len(), 2);
         assert_eq!(map.len_keys(), 1);
-        assert_eq!(map.inner.len(), 1);
         assert_eq!(map.capacity(), 3);
 
         // remove everything
@@ -1087,7 +1122,6 @@ mod tests {
 
         assert_eq!(map.len(), 0);
         assert_eq!(map.len_keys(), 0);
-        assert_eq!(map.inner.len(), 0);
         assert_eq!(map.capacity(), 3);
     }
 
@@ -1186,6 +1220,54 @@ mod tests {
 
         // check for fused-ness
         assert!(vals.next().is_none());
+    }
+
+    #[test]
+    fn len_after_replacing_and_removing_repeated_headers() {
+        let mut map = HeaderMap::new();
+
+        for value in ["a=1", "b=2", "c=3"] {
+            map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            map.append(header::COOKIE, HeaderValue::from_static(value));
+        }
+
+        assert_eq!(map.len(), 6);
+        assert_eq!(map.len_keys(), 2);
+
+        map.insert(header::COOKIE, HeaderValue::from_static("d=4"));
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.iter().len(), 4);
+
+        map.remove(header::SET_COOKIE);
+        assert_eq!(map.len(), 1);
+
+        map.append(header::COOKIE, HeaderValue::from_static("e=5"));
+        map.clear();
+        assert_eq!(map.len(), 0);
+    }
+
+    #[test]
+    fn len_after_retain_panics() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut map = HeaderMap::new();
+
+        for value in ["a=1", "b=2", "c=3"] {
+            map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+        }
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            map.retain(|_, value| {
+                assert_ne!(value.as_bytes(), b"b=2");
+                false
+            });
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.len(), map.iter().count());
+        assert_eq!(map.drain().len(), 2);
+        assert_eq!(map.len(), 0);
     }
 
     #[test]
