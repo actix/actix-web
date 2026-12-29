@@ -122,7 +122,13 @@ impl FilesService {
     ///
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        self.canonicalize_path(directory, path)?;
+        let resolved = self.canonicalize_path(directory, path)?;
+
+        // Check before opening because Windows returns PermissionDenied when opening a directory.
+        if resolved.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+
         NamedFile::open(path)
     }
 
