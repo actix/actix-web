@@ -139,13 +139,24 @@ impl NamedFile {
     /// Ok(())
     /// ```
     pub fn from_file<P: AsRef<Path>>(file: File, path: P) -> io::Result<NamedFile> {
+        let md = file.metadata()?;
+
+        if md.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+
+        if !md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NamedFile only supports regular files",
+            ));
+        }
+
         let path = path.as_ref().to_path_buf();
 
         // Get the name of the file and use it to construct default Content-Type
         // and Content-Disposition values
         let (content_type, content_disposition) = get_content_type_and_disposition(&path)?;
-
-        let md = file.metadata()?;
 
         let modified = md.modified().ok();
         let encoding = None;
@@ -732,6 +743,24 @@ impl HttpServiceFactory for NamedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn named_file_rejects_directory() {
+        let err = NamedFile::open(".").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let err = NamedFile::open("src").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let dir = File::open(".").unwrap();
+        let err = NamedFile::from_file(dir, "dir").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let dir = File::open("src").unwrap();
+        let err = NamedFile::from_file(dir, "src").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+    }
 
     #[test]
     fn etag_handles_minimum_unix_timestamp() {

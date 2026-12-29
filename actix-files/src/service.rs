@@ -379,6 +379,14 @@ impl Service<ServiceRequest> for FilesService {
                             match this.open_named_file(directory, &named_path) {
                                 Ok(_) if index_not_acceptable => found_not_acceptable = true,
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
+                                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
+                                    if this.show_index && first_index_listing.is_none() {
+                                        first_index_listing =
+                                            Some((directory.to_path_buf(), path.clone()));
+                                    } else if !this.show_index {
+                                        found_unrenderable_dir = true;
+                                    }
+                                }
                                 Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =

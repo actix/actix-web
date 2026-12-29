@@ -1747,6 +1747,47 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn index_file_directory_is_not_served_as_file() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("subdir")).unwrap();
+        fs::write(root.path().join("subdir/hello.txt"), "hello").unwrap();
+
+        let srv = test::init_service(
+            App::new().service(Files::new("/", root.path()).index_file("subdir")),
+        )
+        .await;
+        let req = TestRequest::with_uri("/").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .index_file("subdir")
+                    .show_files_listing(),
+            ),
+        )
+        .await;
+        let req = TestRequest::with_uri("/").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = test::read_body(resp).await;
+        assert!(str::from_utf8(&body).unwrap().contains("subdir/"));
+
+        // Multi-root fallback continues to the next root when index_file is a directory.
+        let root2 = tempfile::tempdir().unwrap();
+        fs::write(root2.path().join("subdir"), "from root2").unwrap();
+        let srv = test::init_service(
+            App::new().service(Files::new("/", [root.path(), root2.path()]).index_file("subdir")),
+        )
+        .await;
+        let req = TestRequest::with_uri("/").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "from root2");
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn integration_percent_encoded() {
         let srv = test::init_service(
             App::new().service(Files::new("test", ".").index_file("Cargo.toml")),

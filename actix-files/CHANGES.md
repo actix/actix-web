@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `NamedFile::from_file()` and `NamedFile::open()` constructors now reject directories and other non-regular files instead of failing mid-response. The `Files::index_file()` method now treats a directory index path as unavailable instead of serving it or returning an internal server error.
 - Use strict RFC 9110 `Range` parsing via `http-range` 0.1.7, clamping overflowing byte positions and rejecting empty range-sets.
 - The `Files::try_compressed()` method now includes `Vary: accept-encoding` on uncompressed fallbacks and returns `406 Not Acceptable` when `Accept-Encoding` rejects `identity` and no acceptable compressed file exists.
 - Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
