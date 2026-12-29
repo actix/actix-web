@@ -31,14 +31,13 @@ mod directory;
 mod encoding;
 mod error;
 mod files;
+#[cfg(test)]
+mod fixtures;
 mod hidden_files;
 mod named;
 mod path_buf;
 mod range;
 mod service;
-
-#[cfg(test)]
-mod fixtures;
 
 pub use self::{
     chunked::ChunkedReadFile,

@@ -6,7 +6,8 @@ use actix_web::{
 };
 
 #[path = "../src/fixtures.rs"]
-pub mod fixtures;
+#[expect(dead_code, reason = "This test only uses file fixtures")]
+mod fixtures;
 
 use fixtures::{file, temp_dir};
 

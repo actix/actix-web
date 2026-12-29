@@ -6,7 +6,7 @@ use std::{
 use err_report::Report;
 use tempfile::TempDir;
 
-pub struct Entry<'a>(&'a str, Kind<'a>);
+pub(crate) struct Entry<'a>(&'a str, Kind<'a>);
 
 enum Kind<'a> {
     File(&'a str),
@@ -15,22 +15,22 @@ enum Kind<'a> {
     Symlink(&'a str),
 }
 
-pub fn file<'a>(path: &'a str, contents: &'a str) -> Entry<'a> {
+pub(crate) fn file<'a>(path: &'a str, contents: &'a str) -> Entry<'a> {
     Entry(path, Kind::File(contents))
 }
 
-pub fn dir(path: &str) -> Entry<'_> {
+pub(crate) fn dir(path: &str) -> Entry<'_> {
     Entry(path, Kind::Dir)
 }
 
 #[cfg(unix)]
-pub fn symlink<'a>(path: &'a str, target: &'a str) -> Entry<'a> {
+pub(crate) fn symlink<'a>(path: &'a str, target: &'a str) -> Entry<'a> {
     Entry(path, Kind::Symlink(target))
 }
 
 /// Creates the entries in order, including any missing parent directories.
 #[track_caller]
-pub fn temp_dir<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> TempDir {
+pub(crate) fn temp_dir<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> TempDir {
     let root = tempfile::tempdir().unwrap();
 
     for Entry(name, kind) in entries {
