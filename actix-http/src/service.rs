@@ -1,3 +1,5 @@
+#[cfg(feature = "http2")]
+use std::cmp;
 use std::{
     fmt,
     future::Future,
@@ -239,6 +241,7 @@ where
 
         fn_service(move |io: TcpStream| async move {
             let detect = detect_protocol(&io);
+
             let proto = if head_timeout.is_zero() {
                 detect.await?
             } else {
@@ -264,11 +267,13 @@ where
 async fn detect_protocol(io: &TcpStream) -> std::io::Result<Protocol> {
     use std::time::Duration;
 
+    use tokio::{task::yield_now, time::sleep};
+
     // Start of the HTTP/2 connection preface (RFC 9113 §3.4).
     const H2_PREFACE: &[u8] = b"PRI * HTTP/2";
 
     let mut buf = [0; H2_PREFACE.len()];
-    let mut delay = Duration::from_millis(1);
+    let mut delay = Duration::ZERO;
     let mut closed = false;
 
     loop {
@@ -282,9 +287,14 @@ async fn detect_protocol(io: &TcpStream) -> std::io::Result<Protocol> {
             return Ok(Protocol::Http1);
         }
 
-        // Peek leaves the socket readable. Back off to avoid spinning on the same bytes.
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(Duration::from_millis(16));
+        // Peek leaves the socket readable. Yield once, then back off to avoid spinning.
+        if delay.is_zero() {
+            yield_now().await;
+            delay = Duration::from_millis(1);
+        } else {
+            sleep(delay).await;
+            delay = cmp::min(delay * 2, Duration::from_millis(16));
+        }
 
         // Peek once more after a half-close to include any final bytes.
         closed = io
