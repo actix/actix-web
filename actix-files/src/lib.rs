@@ -2118,6 +2118,61 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "local")]
+    async fn test_directory_listing_stays_same_origin() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("file.txt"), "root").unwrap();
+        fs::create_dir_all(root.path().join("subdir/nested")).unwrap();
+        fs::write(root.path().join("subdir/file.txt"), "sub").unwrap();
+        fs::write(root.path().join("subdir/nested/file.txt"), "nested").unwrap();
+
+        #[cfg(unix)]
+        {
+            #[expect(
+                clippy::join_absolute_paths,
+                reason = "the leading backslash is part of the directory name on Unix"
+            )]
+            let bs_dir = root.path().join(r"\subdir");
+            fs::create_dir(&bs_dir).unwrap();
+            fs::write(bs_dir.join("file.txt"), "backslash").unwrap();
+        }
+
+        let srv = test::init_service(
+            App::new().service(Files::new("/", root.path()).show_files_listing()),
+        )
+        .await;
+
+        let cases = [
+            ("//", "/file.txt", "root"),
+            ("//subdir/", "/subdir/file.txt", "sub"),
+            ("///subdir//nested/", "/subdir//nested/file.txt", "nested"),
+            #[cfg(unix)]
+            (r"/\subdir/", "/%5Csubdir/file.txt", "backslash"),
+            #[cfg(unix)]
+            (r"//\subdir/", "/%5Csubdir/file.txt", "backslash"),
+        ];
+
+        for (uri, expected_href, expected_body) in cases {
+            let req = TestRequest::with_uri(uri).to_request();
+            let resp = test::call_service(&srv, req).await;
+            assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
+
+            let body = test::read_body(resp).await;
+            let body = str::from_utf8(&body).unwrap();
+            assert!(!body.contains("href=\"//"), "{body}");
+            assert!(!body.contains("href=\"/\\"), "{body}");
+            assert!(
+                body.contains(&format!("<a href=\"{expected_href}\">")),
+                "{uri}: {body}"
+            );
+
+            let req = TestRequest::with_uri(expected_href).to_request();
+            let resp = test::call_service(&srv, req).await;
+            assert_eq!(resp.status(), StatusCode::OK, "GET {expected_href}");
+            assert_eq!(test::read_body(resp).await, expected_body);
+        }
+    }
+
     #[test]
     fn directory_public_api() {
         let dir = Directory {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Default directory listings now keep entry links on the same origin when the request path starts with multiple slashes or a leading backslash.
 - Use strict RFC 9110 `Range` parsing via `http-range` 0.1.7, clamping overflowing byte positions and rejecting empty range-sets.
 - The `Files::try_compressed()` method now includes `Vary: accept-encoding` on uncompressed fallbacks and returns `406 Not Acceptable` when `Accept-Encoding` rejects `identity` and no acceptable compressed file exists.
 - Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
