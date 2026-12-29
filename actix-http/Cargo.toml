@@ -188,3 +188,7 @@ harness = false
 [[bench]]
 name = "h1"
 harness = false
+
+[[bench]]
+name = "header-map"
+harness = false
