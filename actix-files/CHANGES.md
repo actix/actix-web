@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `Files` service now masks permission errors (including under `Files::redirect_to_slash_directory()`) through `Files::default_handler()` or `404` without falling back to directory listings, preserves `500` errors without exposing raw OS error messages, and calls `Files::default_handler()` for directories without an index file.
 - The `NamedFile::open()` constructor and `Files` service now reject FIFOs and other non-regular files before opening them so requests do not block worker threads.
 - The `NamedFile::from_file()` and `NamedFile::open()` constructors now reject directories and other non-regular files instead of failing mid-response. The `Files::index_file()` method now treats a directory index path as unavailable instead of serving it or returning an internal server error.
 - Default directory listings now keep entry links on the same origin when the request path starts with multiple slashes or a leading backslash.

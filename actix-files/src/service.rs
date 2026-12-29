@@ -167,11 +167,18 @@ impl FilesService {
     ) -> Result<ServiceResponse, Error> {
         log::debug!("error handling {}: {}", req.path(), err);
 
-        if let Some(ref default) = self.default {
-            default.call(req).await
-        } else {
-            Ok(req.error_response(err))
+        // Mask permission errors like missing paths so callers cannot probe for forbidden files
+        // (RFC 9110 §15.5.4).
+        if is_path_miss(&err) || err.kind() == io::ErrorKind::PermissionDenied {
+            if let Some(ref default) = self.default {
+                return default.call(req).await;
+            }
+
+            return Ok(req.into_response(HttpResponse::NotFound().finish()));
         }
+
+        // Preserve genuine server/I/O failures as 500 without leaking raw OS error messages.
+        Ok(req.into_response(HttpResponse::InternalServerError().finish()))
     }
 
     fn serve_named_file_with_encoding(
@@ -226,20 +233,57 @@ impl FilesService {
         self.serve_named_file_with_encoding(req, named_file, header::ContentEncoding::Identity)
     }
 
-    fn show_index(&self, req: ServiceRequest, base: PathBuf, path: PathBuf) -> ServiceResponse {
+    fn slash_redirect_response(&self, req: &ServiceRequest) -> Option<HttpResponse> {
+        if !self.redirect_to_slash || req.path().ends_with('/') {
+            return None;
+        }
+
+        // Start with one slash so browsers keep the current host. Browsers
+        // also treat a leading backslash as a slash in HTTP URLs.
+        let path = req.path().trim_start_matches('/');
+        let (prefix, path) = match path.strip_prefix('\\') {
+            Some(rest) => ("/%5C", rest),
+            None => ("/", path),
+        };
+
+        let redirect_to = match req.uri().query() {
+            Some(query) => format!("{prefix}{path}/?{query}"),
+            None => format!("{prefix}{path}/"),
+        };
+
+        let response = if self.with_permanent_redirect {
+            HttpResponse::PermanentRedirect()
+        } else {
+            HttpResponse::TemporaryRedirect()
+        }
+        .insert_header((header::LOCATION, redirect_to))
+        .finish();
+
+        Some(response)
+    }
+
+    async fn show_index(
+        &self,
+        req: ServiceRequest,
+        base: PathBuf,
+        path: PathBuf,
+    ) -> Result<ServiceResponse, Error> {
         let dir = Directory::new(base, path);
 
-        let (req, _) = req.into_parts();
-
-        (self.renderer)(&dir, &req, self.path_filter.as_deref())
-            .unwrap_or_else(|err| ServiceResponse::from_err(err, req))
+        match (self.renderer)(&dir, req.request(), self.path_filter.as_deref()) {
+            Ok(res) => Ok(res),
+            Err(err) => self.handle_err(err, req).await,
+        }
     }
 }
 
 fn is_path_miss(err: &io::Error) -> bool {
     matches!(
         err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+        io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::InvalidFilename
+            | io::ErrorKind::InvalidInput
     )
 }
 
@@ -330,34 +374,6 @@ impl Service<ServiceRequest> for FilesService {
                 }
 
                 if is_dir {
-                    if this.redirect_to_slash
-                        && !req.path().ends_with('/')
-                        && (this.index.is_some() || this.show_index)
-                    {
-                        // Start with one slash so browsers keep the current host. Browsers
-                        // also treat a leading backslash as a slash in HTTP URLs.
-                        let path = req.path().trim_start_matches('/');
-                        let (prefix, path) = match path.strip_prefix('\\') {
-                            Some(rest) => ("/%5C", rest),
-                            None => ("/", path),
-                        };
-
-                        let redirect_to = match req.uri().query() {
-                            Some(query) => format!("{prefix}{path}/?{query}"),
-                            None => format!("{prefix}{path}/"),
-                        };
-
-                        let response = if this.with_permanent_redirect {
-                            HttpResponse::PermanentRedirect()
-                        } else {
-                            HttpResponse::TemporaryRedirect()
-                        }
-                        .insert_header((header::LOCATION, redirect_to))
-                        .finish();
-
-                        return Ok(req.into_response(response));
-                    }
-
                     match &this.index {
                         Some(index) => {
                             let named_path = path.join(index);
@@ -369,8 +385,16 @@ impl Service<ServiceRequest> for FilesService {
                             });
 
                             if !index_allowed {
-                                if this.show_index && first_index_listing.is_none() {
-                                    first_index_listing = Some((directory.to_path_buf(), path));
+                                if this.show_index {
+                                    if let Err(err) = std::fs::read_dir(&path) {
+                                        return this.handle_err(err, req).await;
+                                    }
+                                    if let Some(response) = this.slash_redirect_response(&req) {
+                                        return Ok(req.into_response(response));
+                                    }
+                                    if first_index_listing.is_none() {
+                                        first_index_listing = Some((directory.to_path_buf(), path));
+                                    }
                                 }
 
                                 continue;
@@ -381,6 +405,9 @@ impl Service<ServiceRequest> for FilesService {
                             if this.try_compressed {
                                 match find_compressed(&req, &named_path, &this, directory).await {
                                     CompressedFile::Found(named_file, encoding) => {
+                                        if let Some(response) = this.slash_redirect_response(&req) {
+                                            return Ok(req.into_response(response));
+                                        }
                                         return Ok(this.serve_named_file_with_encoding(
                                             req, named_file, encoding,
                                         ));
@@ -392,35 +419,51 @@ impl Service<ServiceRequest> for FilesService {
 
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
-                                Ok(_) if index_not_acceptable => found_not_acceptable = true,
-                                Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
-                                    if this.show_index && first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    } else if !this.show_index {
+                                Ok(named_file) => {
+                                    if let Some(response) = this.slash_redirect_response(&req) {
+                                        return Ok(req.into_response(response));
+                                    }
+                                    if index_not_acceptable {
+                                        found_not_acceptable = true;
+                                    } else {
+                                        return Ok(this.serve_named_file(req, named_file));
+                                    }
+                                }
+                                Err(err)
+                                    if err.kind() == io::ErrorKind::IsADirectory
+                                        || is_path_miss(&err) =>
+                                {
+                                    if this.show_index {
+                                        if let Err(read_err) = std::fs::read_dir(&path) {
+                                            return this.handle_err(read_err, req).await;
+                                        }
+                                        if let Some(response) = this.slash_redirect_response(&req) {
+                                            return Ok(req.into_response(response));
+                                        }
+                                        if first_index_listing.is_none() {
+                                            first_index_listing =
+                                                Some((directory.to_path_buf(), path.clone()));
+                                        }
+                                        if is_path_miss(&err) {
+                                            last_miss = Some(err);
+                                        }
+                                    } else if err.kind() == io::ErrorKind::IsADirectory {
                                         found_unrenderable_dir = true;
+                                    } else {
+                                        last_miss = Some(err);
                                     }
-                                }
-                                Err(err) if is_path_miss(&err) => {
-                                    if this.show_index && first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    }
-                                    last_miss = Some(err);
-                                }
-                                Err(_) if this.show_index => {
-                                    if first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    }
-                                    break;
                                 }
                                 Err(err) => return this.handle_err(err, req).await,
                             }
                         }
                         None if this.show_index => {
-                            return Ok(this.show_index(req, directory.to_path_buf(), path));
+                            if let Some(response) = this.slash_redirect_response(&req) {
+                                if let Err(err) = std::fs::read_dir(&path) {
+                                    return this.handle_err(err, req).await;
+                                }
+                                return Ok(req.into_response(response));
+                            }
+                            return this.show_index(req, directory.to_path_buf(), path).await;
                         }
                         None => found_unrenderable_dir = true,
                     }
@@ -453,14 +496,18 @@ impl Service<ServiceRequest> for FilesService {
             }
 
             if let Some((base, path)) = first_index_listing {
-                return Ok(this.show_index(req, base, path));
+                return this.show_index(req, base, path).await;
             }
 
             if found_unrenderable_dir {
-                return Ok(ServiceResponse::from_err(
-                    FilesError::IsDirectory,
-                    req.into_parts().0,
-                ));
+                return if let Some(ref default) = this.default {
+                    default.call(req).await
+                } else {
+                    Ok(ServiceResponse::from_err(
+                        FilesError::IsDirectory,
+                        req.into_parts().0,
+                    ))
+                };
             }
 
             // Only NotFound maps to a 404 when there is no default handler.
