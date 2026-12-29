@@ -241,7 +241,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn modes_allow_nested_entries_and_cleanup_on_panic() {
-        use std::{fs, os::unix::fs::PermissionsExt as _};
+        use std::{fs, panic::catch_unwind};
 
         let dir = temp_dir([
             dir("outer").mode(0o500),
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(mode("outer/locked"), 0o000);
         assert_eq!(mode("outer/secret"), 0o400);
 
-        let result = std::panic::catch_unwind(move || {
+        let result = catch_unwind(move || {
             let _dir = dir;
             panic!("Simulated test failure");
         });
