@@ -11,7 +11,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::{
     body::BodySize,
     header::{
-        map::Value, HeaderMap, HeaderName, CONNECTION, CONTENT_LENGTH, DATE, TRANSFER_ENCODING,
+        HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, DATE, TRANSFER_ENCODING,
         UPGRADE,
     },
     helpers::{self, MutWriter},
@@ -190,7 +190,7 @@ pub(crate) trait MessageType: Sized {
             let k = key.as_str().as_bytes();
             let k_len = k.len();
 
-            for val in value.iter() {
+            for val in value {
                 let v = val.as_ref();
                 let v_len = v.len();
 
@@ -270,19 +270,18 @@ pub(crate) trait MessageType: Sized {
 
     fn write_headers<F>(&mut self, mut f: F)
     where
-        F: FnMut(&HeaderName, &Value),
+        F: FnMut(&HeaderName, &[HeaderValue]),
     {
         match self.extra_headers() {
             Some(headers) => {
                 // merging headers from head and extra headers.
                 self.headers()
-                    .inner
-                    .iter()
+                    .iter_grouped()
                     .filter(|(name, _)| !headers.contains_key(*name))
-                    .chain(headers.inner.iter())
+                    .chain(headers.iter_grouped())
                     .for_each(|(k, v)| f(k, v))
             }
-            None => self.headers().inner.iter().for_each(|(k, v)| f(k, v)),
+            None => self.headers().iter_grouped().for_each(|(k, v)| f(k, v)),
         }
     }
 }
