@@ -165,7 +165,7 @@ regex-lite = "0.1"
 serde = "1.0"
 serde_json = "1.0"
 serde_urlencoded = "0.7"
-smallvec = "2"
+smallvec = "1.6.1"
 socket2 = "0.6"
 time = { version = "0.3", default-features = false, features = ["formatting"] }
 tokio = { version = "1.38.2", features = ["net", "rt", "signal", "time"] }

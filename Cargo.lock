@@ -103,7 +103,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "smallvec 2.0.0",
+ "smallvec",
  "static_assertions",
  "tokio",
  "tokio-test",
@@ -376,7 +376,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "smallvec 2.0.0",
+ "smallvec",
  "socket2",
  "static_assertions",
  "time",
@@ -1627,7 +1627,7 @@ dependencies = [
  "parking_lot",
  "rand 0.10.5",
  "resolv-conf",
- "smallvec 1.16.6",
+ "smallvec",
  "system-configuration",
  "thiserror 2.0.21",
  "tokio",
@@ -1737,7 +1737,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec 1.16.6",
+ "smallvec",
  "zerovec",
 ]
 
@@ -1796,7 +1796,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec 1.16.6",
+ "smallvec",
  "utf8_iter",
 ]
 
@@ -2100,7 +2100,7 @@ dependencies = [
  "equivalent",
  "parking_lot",
  "portable-atomic",
- "smallvec 1.16.6",
+ "smallvec",
  "tagptr",
  "uuid",
 ]
@@ -2296,7 +2296,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall",
- "smallvec 1.16.6",
+ "smallvec",
  "windows-link",
 ]
 
@@ -2975,12 +2975,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
-name = "smallvec"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
-
-[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3464,7 +3458,7 @@ dependencies = [
  "once_cell",
  "regex-automata",
  "sharded-slab",
- "smallvec 1.16.6",
+ "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
