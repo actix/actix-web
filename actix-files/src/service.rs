@@ -624,7 +624,7 @@ mod tests {
             dir(".static/.git/empty"),
             file(".static/.config.gz", "compressed secret"),
         ]);
-        let root = temp.path().join(".static");
+        let root = temp.join(".static");
 
         let env = short_name(&root.join(".env"));
         let git = short_name(&root.join(".git"));

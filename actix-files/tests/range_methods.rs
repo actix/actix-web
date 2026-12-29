@@ -1,4 +1,4 @@
-#[path = "../src/fixtures.rs"]
+#[path = "../src/fixtures/support.rs"]
 #[expect(dead_code, reason = "This test only uses file fixtures")]
 mod fixtures;
 
@@ -13,7 +13,7 @@ use self::fixtures::{file, temp_dir};
 
 async fn assert_range_ignored(method: Method, range: &str) {
     let dir = temp_dir([file("file.txt", "0123456789")]);
-    let path = dir.path().join("file.txt");
+    let path = dir.join("file.txt");
 
     let req = TestRequest::default()
         .method(method)
