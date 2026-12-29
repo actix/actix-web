@@ -133,7 +133,7 @@ impl FilesService {
         if !md.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "not a regular file",
+                "Not a regular file",
             ));
         }
 
@@ -428,7 +428,7 @@ impl Service<ServiceRequest> for FilesService {
                     if md.as_ref().is_some_and(|m| !m.is_file()) {
                         last_miss = Some(io::Error::new(
                             io::ErrorKind::NotFound,
-                            "not a regular file",
+                            "Not a regular file",
                         ));
                         continue;
                     }

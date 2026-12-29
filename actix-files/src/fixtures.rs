@@ -9,8 +9,17 @@ use tempfile::TempDir;
 pub(crate) struct Entry<'a>(&'a str, Kind<'a>);
 
 enum Kind<'a> {
+    /// A regular file with the given contents.
     File(&'a str),
+
+    /// A directory.
     Dir,
+
+    /// A named pipe that delivers data in first-in, first-out order.
+    #[cfg(unix)]
+    Fifo,
+
+    /// A symbolic link to the given target path.
     #[cfg(unix)]
     Symlink(&'a str),
 }
@@ -21,6 +30,11 @@ pub(crate) fn file<'a>(path: &'a str, contents: &'a str) -> Entry<'a> {
 
 pub(crate) fn dir(path: &str) -> Entry<'_> {
     Entry(path, Kind::Dir)
+}
+
+#[cfg(unix)]
+pub(crate) fn fifo(path: &str) -> Entry<'_> {
+    Entry(path, Kind::Fifo)
 }
 
 #[cfg(unix)]
@@ -52,6 +66,15 @@ pub(crate) fn temp_dir<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> Temp
         match kind {
             Kind::File(contents) => fs::write(&path, contents),
             Kind::Dir => fs::create_dir(&path),
+
+            #[cfg(unix)]
+            Kind::Fifo => std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .map(|status| {
+                    assert!(status.success(), "Failed to create FIFO {name:?}: {status}")
+                }),
+
             #[cfg(unix)]
             Kind::Symlink(target) => std::os::unix::fs::symlink(target, &path),
         }

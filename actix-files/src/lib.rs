@@ -101,7 +101,7 @@ mod tests {
 
     use super::*;
     #[cfg(unix)]
-    use crate::fixtures::symlink;
+    use crate::fixtures::{fifo, symlink};
     use crate::{
         fixtures::{dir, file, temp_dir},
         named::File,
@@ -1774,13 +1774,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
     async fn fifo_does_not_block_files_service() {
-        let root1 = temp_dir([symlink("zero", "/dev/null")]);
-        let pipe_path = root1.path().join("my_pipe");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&pipe_path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let root1 = temp_dir([symlink("zero", "/dev/null"), fifo("my_pipe")]);
 
         let srv = test::init_service(
             App::new().service(Files::new("/", root1.path()).follow_symlinks(true)),
