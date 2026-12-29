@@ -630,24 +630,29 @@ impl HeaderMap {
     where
         F: FnMut(&HeaderName, &mut HeaderValue) -> bool,
     {
-        self.inner.retain(|name, vals| {
-            // Update the count as we go. SmallVec removes rejected values even if a later call to
-            // the predicate panics. Removing the last value removes the key itself.
-            let mut extras = vals.len() - 1;
+        struct RetainGuard<'a> {
+            values: &'a mut Value,
+            len_excess: &'a mut usize,
+        }
 
-            vals.inner.retain(|val| {
-                let keep = retain_fn(name, val);
+        impl Drop for RetainGuard<'_> {
+            fn drop(&mut self) {
+                // If the predicate panics, SmallVec may still contain rejected values.
+                // Count the values left after it finishes unwinding.
+                *self.len_excess += self.values.len().saturating_sub(1);
+            }
+        }
 
-                if !keep && extras > 0 {
-                    extras -= 1;
-                    self.len_excess -= 1;
-                }
+        self.inner.retain(|name, values| {
+            self.len_excess -= values.len() - 1;
 
-                keep
-            });
+            let guard = RetainGuard {
+                values,
+                len_excess: &mut self.len_excess,
+            };
 
-            // invariant: make sure newly empty value lists are removed
-            !vals.is_empty()
+            guard.values.inner.retain(|val| retain_fn(name, val));
+            !guard.values.is_empty()
         })
     }
 
@@ -1367,22 +1372,59 @@ mod tests {
     fn len_after_retain_panics() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
-        let mut map = HeaderMap::new();
+        // Exercise both inline and heap-backed value lists.
+        for count in [2, 3] {
+            let mut map = HeaderMap::new();
 
-        for value in ["a=1", "b=2", "c=3"] {
+            for value in ["a=1", "b=2", "c=3"].into_iter().take(count) {
+                map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            }
+
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                map.retain(|_, value| {
+                    assert_ne!(value.as_bytes(), b"b=2");
+                    false
+                });
+            }));
+
+            assert!(result.is_err());
+
+            // SmallVec versions differ on whether they finish removing rejected values on panic.
+            let remaining = map.get_all(header::SET_COOKIE).len();
+            assert!(remaining == count || remaining == count - 1);
+            assert_eq!(map.len(), remaining);
+            assert_eq!(map.iter().len(), remaining);
+            assert_eq!(map.iter().count(), remaining);
+            assert_eq!(map.remove(header::SET_COOKIE).count(), remaining);
+            assert_eq!(map.len(), 0);
+        }
+    }
+
+    #[test]
+    fn retain_panics_after_removing_a_key() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut map = HeaderMap::new();
+        for value in ["a=1", "b=2"] {
             map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            map.append(header::COOKIE, HeaderValue::from_static(value));
         }
 
+        // Reject both values of whichever key is visited first.
+        let mut visited = 0;
+
         let result = catch_unwind(AssertUnwindSafe(|| {
-            map.retain(|_, value| {
-                assert_ne!(value.as_bytes(), b"b=2");
+            map.retain(|_, _| {
+                visited += 1;
+                assert_ne!(visited, 3);
                 false
             });
         }));
 
         assert!(result.is_err());
+        assert_eq!(visited, 3);
+        assert_eq!(map.len_keys(), 1);
         assert_eq!(map.len(), 2);
-        assert_eq!(map.len(), map.iter().count());
         assert_eq!(map.drain().len(), 2);
         assert_eq!(map.len(), 0);
     }
