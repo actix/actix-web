@@ -1,3 +1,7 @@
+#[path = "../src/fixtures.rs"]
+#[expect(dead_code, reason = "This test only uses file fixtures")]
+mod fixtures;
+
 use actix_files::{Files, NamedFile};
 use actix_web::{
     http::{
@@ -8,11 +12,7 @@ use actix_web::{
     web, App,
 };
 
-#[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
-mod fixtures;
-
-use fixtures::{file, temp_dir};
+use self::fixtures::{file, temp_dir};
 
 #[tokio::test(flavor = "local")]
 async fn test_utf8_file_contents() {

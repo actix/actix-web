@@ -1,3 +1,7 @@
+#[path = "../src/fixtures.rs"]
+#[expect(dead_code, reason = "This test only uses file fixtures")]
+mod fixtures;
+
 use std::time::UNIX_EPOCH;
 
 use actix_files::NamedFile;
@@ -6,11 +10,7 @@ use actix_web::{
     test, web, App,
 };
 
-#[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
-mod fixtures;
-
-use fixtures::{file, temp_dir};
+use self::fixtures::{file, temp_dir};
 
 #[allow(
     deprecated,

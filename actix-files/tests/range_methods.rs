@@ -1,3 +1,7 @@
+#[path = "../src/fixtures.rs"]
+#[expect(dead_code, reason = "This test only uses file fixtures")]
+mod fixtures;
+
 use actix_files::NamedFile;
 use actix_web::{
     body::{to_bytes, BodySize, MessageBody},
@@ -5,11 +9,7 @@ use actix_web::{
     test::TestRequest,
 };
 
-#[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
-mod fixtures;
-
-use fixtures::{file, temp_dir};
+use self::fixtures::{file, temp_dir};
 
 async fn assert_range_ignored(method: Method, range: &str) {
     let dir = temp_dir([file("file.txt", "0123456789")]);
