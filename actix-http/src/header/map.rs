@@ -1,6 +1,6 @@
 //! A multi-value [`HeaderMap`] and its iterators.
 
-use std::{borrow::Cow, collections::hash_map, iter};
+use std::{borrow::Cow, collections::hash_map, iter, mem};
 
 use foldhash::{HashMap as FoldHashMap, HashMapExt as _};
 use http::header::{HeaderName, HeaderValue};
@@ -383,9 +383,28 @@ impl HeaderMap {
     /// let removed = map.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
     /// assert!(!removed.is_empty());
     /// ```
+    #[inline(always)]
     pub fn insert(&mut self, name: HeaderName, val: HeaderValue) -> Removed {
-        let previous = self.inner.insert(name, Value::one(val));
-        self.removed_values(previous)
+        match self.inner.entry(name) {
+            hash_map::Entry::Occupied(mut entry) => {
+                let values = entry.get_mut();
+
+                // Swap a single inline value without moving the whole SmallVec. If retain left
+                // one value on the heap, replace the list so its allocation can be released.
+                if !values.spilled() && values.len() == 1 {
+                    let previous = mem::replace(values.first_mut(), val);
+                    return Removed::single(Some(previous));
+                }
+
+                let previous = entry.insert(Value::one(val));
+                self.removed_values(Some(previous))
+            }
+
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(Value::one(val));
+                Removed::single(None)
+            }
+        }
     }
 
     /// Appends a name-value pair to the map.
@@ -467,11 +486,15 @@ impl HeaderMap {
     }
 
     fn removed_values(&mut self, value: Option<Value>) -> Removed {
-        if let Some(values) = &value {
-            self.len_excess -= values.len() - 1;
-        }
+        let Some(values) = value else {
+            return Removed::single(None);
+        };
 
-        Removed::new(value)
+        self.len_excess -= values.len() - 1;
+
+        Removed {
+            inner: RemovedInner::List(values.inner.into_iter()),
+        }
     }
 
     /// Returns the number of single-value headers the map can hold without needing to reallocate.
@@ -722,13 +745,20 @@ impl From<&HeaderMap> for http::HeaderMap {
 /// and [`HeaderMap::remove`].
 #[derive(Debug)]
 pub struct Removed {
-    inner: Option<smallvec::IntoIter<[HeaderValue; 2]>>,
+    inner: RemovedInner,
+}
+
+#[derive(Debug)]
+enum RemovedInner {
+    One(Option<HeaderValue>),
+    List(smallvec::IntoIter<[HeaderValue; 2]>),
 }
 
 impl Removed {
-    fn new(value: Option<Value>) -> Self {
-        let inner = value.map(|value| value.inner.into_iter());
-        Self { inner }
+    fn single(value: Option<HeaderValue>) -> Self {
+        Self {
+            inner: RemovedInner::One(value),
+        }
     }
 
     /// Returns true if iterator contains no elements, without consuming it.
@@ -736,11 +766,7 @@ impl Removed {
     /// If called immediately after [`HeaderMap::insert`] or [`HeaderMap::remove`], it will indicate
     /// whether any items were actually replaced or removed, respectively.
     pub fn is_empty(&self) -> bool {
-        match self.inner {
-            // size hint lower bound of smallvec is the correct length
-            Some(ref iter) => iter.size_hint().0 == 0,
-            None => true,
-        }
+        self.len() == 0
     }
 }
 
@@ -749,15 +775,20 @@ impl Iterator for Removed {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.as_mut()?.next()
+        match &mut self.inner {
+            RemovedInner::One(value) => value.take(),
+            RemovedInner::List(values) => values.next(),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        match self.inner {
-            Some(ref iter) => iter.size_hint(),
-            None => (0, Some(0)),
-        }
+        let len = match &self.inner {
+            RemovedInner::One(value) => usize::from(value.is_some()),
+            RemovedInner::List(values) => values.len(),
+        };
+
+        (len, Some(len))
     }
 }
 
@@ -1014,6 +1045,38 @@ mod tests {
 
         map.insert(header::LOCATION, HeaderValue::from_static("/test"));
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn replace_single_value() {
+        let mut map = HeaderMap::new();
+        map.append(header::SET_COOKIE, HeaderValue::from_static("one"));
+        map.append(header::SET_COOKIE, HeaderValue::from_static("two"));
+        map.append(header::SET_COOKIE, HeaderValue::from_static("three"));
+
+        // Retaining one value can leave the list on the heap.
+        map.retain(|_, value| value.as_bytes() == b"two");
+        map.append(header::ACCEPT, HeaderValue::from_static("text/plain"));
+        map.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+
+        let mut removed = map.insert(header::SET_COOKIE, HeaderValue::from_static("four"));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed.next().unwrap(), "two");
+        assert!(removed.is_empty());
+        assert!(removed.next().is_none());
+        assert_eq!(map.get(header::SET_COOKIE).unwrap(), "four");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.iter().len(), 3);
+
+        // The first replacement stored the new value inline.
+        let mut removed = map.insert(header::SET_COOKIE, HeaderValue::from_static("five"));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed.next().unwrap(), "four");
+        assert!(removed.is_empty());
+        assert!(removed.next().is_none());
+        assert_eq!(map.get(header::SET_COOKIE).unwrap(), "five");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.iter().len(), 3);
     }
 
     #[test]
