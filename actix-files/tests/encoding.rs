@@ -1,5 +1,8 @@
 #[path = "../src/fixtures.rs"]
-#[expect(dead_code, reason = "This test only uses file fixtures")]
+#[cfg_attr(
+    unix,
+    expect(dead_code, reason = "These tests do not use FIFO fixtures")
+)]
 mod fixtures;
 
 use actix_files::{Files, NamedFile};
