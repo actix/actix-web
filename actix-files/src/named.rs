@@ -117,6 +117,21 @@ pub(crate) fn get_content_type_and_disposition(
     Ok((ct, cd))
 }
 
+fn check_regular_file(md: &Metadata) -> io::Result<()> {
+    if md.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+
+    if !md.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NamedFile only supports regular files",
+        ));
+    }
+
+    Ok(())
+}
+
 impl NamedFile {
     /// Creates an instance from a previously opened file.
     ///
@@ -140,17 +155,7 @@ impl NamedFile {
     /// ```
     pub fn from_file<P: AsRef<Path>>(file: File, path: P) -> io::Result<NamedFile> {
         let md = file.metadata()?;
-
-        if md.is_dir() {
-            return Err(io::Error::from(io::ErrorKind::IsADirectory));
-        }
-
-        if !md.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "NamedFile only supports regular files",
-            ));
-        }
+        check_regular_file(&md)?;
 
         let path = path.as_ref().to_path_buf();
 
@@ -183,6 +188,8 @@ impl NamedFile {
     /// let file = NamedFile::open("foo.txt");
     /// ```
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<NamedFile> {
+        // Read metadata before opening so FIFOs and device nodes do not block in open().
+        check_regular_file(&std::fs::metadata(&path)?)?;
         let file = File::open(&path)?;
         Self::from_file(file, path)
     }
@@ -765,6 +772,21 @@ mod tests {
         let dir = File::open(src).unwrap();
         let err = NamedFile::from_file(dir, "src").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_file_rejects_fifo_without_blocking() {
+        let dir = crate::fixtures::temp_dir([]);
+        let pipe_path = dir.path().join("my_pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&pipe_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let err = NamedFile::open(&pipe_path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

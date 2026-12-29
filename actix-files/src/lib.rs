@@ -1771,6 +1771,50 @@ mod tests {
         assert_eq!(test::read_body(resp).await, "from root2");
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn fifo_does_not_block_files_service() {
+        let root1 = temp_dir([symlink("zero", "/dev/null")]);
+        let pipe_path = root1.path().join("my_pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&pipe_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let srv = test::init_service(
+            App::new().service(Files::new("/", root1.path()).follow_symlinks(true)),
+        )
+        .await;
+        let req = TestRequest::with_uri("/my_pipe").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Symlink to a non-regular special file returns 404 without hitting InvalidInput.
+        let req = TestRequest::with_uri("/zero").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // FIFO configured as index_file also returns 404 (or falls back to listing when enabled).
+        let srv = test::init_service(
+            App::new().service(Files::new("/", root1.path()).index_file("my_pipe")),
+        )
+        .await;
+        let req = TestRequest::with_uri("/").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Multi-root lookup skips the FIFO in root1 and serves the regular file from root2.
+        let root2 = temp_dir([file("my_pipe", "from root2")]);
+        let srv =
+            test::init_service(App::new().service(Files::new("/", [root1.path(), root2.path()])))
+                .await;
+        let req = TestRequest::with_uri("/my_pipe").to_request();
+        let resp = test::call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "from root2");
+    }
+
     #[tokio::test(flavor = "local")]
     async fn integration_percent_encoded() {
         let srv = test::init_service(
