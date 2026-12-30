@@ -183,7 +183,8 @@ impl FilesService {
         Ok(req.into_response(response))
     }
 
-    fn serve_named_file_with_encoding(
+    /// Serves the selected representation with the configured file flags and encoding headers.
+    fn serve_named_file(
         &self,
         req: ServiceRequest,
         mut named_file: NamedFile,
@@ -231,8 +232,65 @@ impl FilesService {
         ServiceResponse::new(req, res)
     }
 
-    fn serve_named_file(&self, req: ServiceRequest, named_file: NamedFile) -> ServiceResponse {
-        self.serve_named_file_with_encoding(req, named_file, header::ContentEncoding::Identity)
+    /// Tries compressed representations before opening the original file.
+    ///
+    /// Returns [`FileLookup::Found`] with the selected file and encoding. Returns
+    /// [`FileLookup::NotAcceptable`] only if the original file opens but no encoding is acceptable.
+    /// Only errors from `open_identity` propagate.
+    fn open_file(
+        &self,
+        req: &ServiceRequest,
+        directory: &Path,
+        path: &Path,
+        open_identity: impl FnOnce() -> io::Result<NamedFile>,
+    ) -> io::Result<FileLookup> {
+        if self.try_compressed {
+            match find_compressed(req, path, self, directory) {
+                found @ FileLookup::Found(..) => return Ok(found),
+                FileLookup::NotAcceptable => {
+                    // Only report 406 if the original file exists and can be opened.
+                    open_identity()?;
+                    return Ok(FileLookup::NotAcceptable);
+                }
+                FileLookup::Fallback => {}
+            }
+        }
+
+        Ok(FileLookup::Found(
+            open_identity()?,
+            header::ContentEncoding::Identity,
+        ))
+    }
+
+    /// Looks up the index file for the directory at `path`.
+    ///
+    /// Returns [`FileLookup::Fallback`] if no index is configured or the path filter rejects it.
+    /// A missing index file returns `NotFound`. Other errors from [`Self::open_file()`] include
+    /// `IsADirectory` and `PermissionDenied`.
+    fn find_index(
+        &self,
+        req: &ServiceRequest,
+        directory: &Path,
+        path: &Path,
+    ) -> io::Result<FileLookup> {
+        let Some(index) = &self.index else {
+            return Ok(FileLookup::Fallback);
+        };
+
+        let index_path = path.join(index);
+
+        if let Some(filter) = &self.path_filter {
+            if !index_path
+                .strip_prefix(directory)
+                .is_ok_and(|relative| filter(relative, req.head()))
+            {
+                return Ok(FileLookup::Fallback);
+            }
+        }
+
+        self.open_file(req, directory, &index_path, || {
+            self.open_named_file(directory, &index_path)
+        })
     }
 
     /// Returns `Some` with a same-origin redirect that adds a trailing slash and keeps the query.
@@ -347,114 +405,57 @@ impl Service<ServiceRequest> for FilesService {
                 let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
                 let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
 
-                let mut identity_not_acceptable = false;
-
-                // Try serving pre-compressed file even if the uncompressed file doesn't exist yet.
-                // Still handle directories (index/listing) through the normal branch below.
-                if this.try_compressed && !is_dir {
-                    match find_compressed(&req, &path, &this, directory).await {
-                        CompressedFile::Found(named_file, encoding) => {
-                            return Ok(
-                                this.serve_named_file_with_encoding(req, named_file, encoding)
-                            );
-                        }
-                        CompressedFile::Fallback => {}
-                        CompressedFile::NotAcceptable => identity_not_acceptable = true,
-                    }
-                }
-
-                if let Err(err) = resolved {
-                    if is_path_miss(&err) {
-                        last_miss = Some(err);
-                        continue;
-                    }
-
-                    return this.handle_err(err, req).await;
-                }
-
-                if is_dir {
+                let result = if is_dir {
                     if this.index.is_some() || this.show_index {
                         if let Some(response) = this.slash_redirect_response(&req) {
                             return Ok(req.into_response(response));
                         }
                     }
 
-                    match &this.index {
-                        Some(index) => {
-                            let named_path = path.join(index);
-
-                            let index_allowed = this.path_filter.as_ref().is_none_or(|filter| {
-                                named_path
-                                    .strip_prefix(directory)
-                                    .is_ok_and(|relative| filter(relative, req.head()))
-                            });
-
-                            if !index_allowed {
-                                if this.show_index && first_index_listing.is_none() {
-                                    first_index_listing = Some((directory.to_path_buf(), path));
-                                }
-
-                                continue;
-                            }
-
-                            let mut index_not_acceptable = false;
-
-                            if this.try_compressed {
-                                match find_compressed(&req, &named_path, &this, directory).await {
-                                    CompressedFile::Found(named_file, encoding) => {
-                                        return Ok(this.serve_named_file_with_encoding(
-                                            req, named_file, encoding,
-                                        ));
-                                    }
-                                    CompressedFile::Fallback => {}
-                                    CompressedFile::NotAcceptable => index_not_acceptable = true,
-                                }
-                            }
-
-                            // fallback to the uncompressed version
-                            match this.open_named_file(directory, &named_path) {
-                                Ok(_) if index_not_acceptable => found_not_acceptable = true,
-                                Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
-                                    if this.show_index && first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    } else if !this.show_index {
-                                        found_unrenderable_dir = true;
-                                    }
-                                }
-                                Err(err) if is_path_miss(&err) => {
-                                    if this.show_index && first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    }
-                                    last_miss = Some(err);
-                                }
-                                Err(err) => return this.handle_err(err, req).await,
-                            }
-                        }
-                        None if this.show_index => {
-                            return Ok(this.show_index(req, directory.to_path_buf(), path));
-                        }
-                        None => found_unrenderable_dir = true,
-                    }
+                    this.find_index(&req, directory, &path)
                 } else {
-                    if md.as_ref().is_some_and(|m| !m.is_file()) {
-                        last_miss = Some(io::Error::new(
-                            io::ErrorKind::NotFound,
-                            "Not a regular file",
-                        ));
+                    // A compressed file can exist without the original.
+                    this.open_file(&req, directory, &path, || {
+                        resolved?;
+
+                        if md.is_some_and(|m| !m.is_file()) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "Not a regular file",
+                            ));
+                        }
+
+                        NamedFile::open(&path)
+                    })
+                };
+
+                match result {
+                    Ok(FileLookup::Found(file, encoding)) => {
+                        return Ok(this.serve_named_file(req, file, encoding));
+                    }
+                    Ok(FileLookup::NotAcceptable) => {
+                        found_not_acceptable = true;
                         continue;
                     }
-
-                    match NamedFile::open(&path) {
-                        Ok(_) if identity_not_acceptable => found_not_acceptable = true,
-                        Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
-                        Err(err) if is_path_miss(&err) => {
-                            last_miss = Some(err);
+                    Ok(FileLookup::Fallback) => {
+                        if this.index.is_none() {
+                            found_unrenderable_dir = true;
                         }
-                        Err(err) => return this.handle_err(err, req).await,
                     }
+                    Err(err) if is_dir && err.kind() == io::ErrorKind::IsADirectory => {
+                        found_unrenderable_dir = true;
+                    }
+                    Err(err) if is_path_miss(&err) => last_miss = Some(err),
+                    Err(err) => return this.handle_err(err, req).await,
+                }
+
+                if is_dir && this.show_index && first_index_listing.is_none() {
+                    if this.index.is_none() {
+                        return Ok(this.show_index(req, directory.to_path_buf(), path));
+                    }
+
+                    // A later root can still supply an index.
+                    first_index_listing = Some((directory.to_path_buf(), path));
                 }
             }
 
@@ -499,20 +500,24 @@ const SUPPORTED_PRECOMPRESSION_ENCODINGS: &[header::ContentEncoding] = &[
 ];
 
 #[allow(clippy::large_enum_variant)]
-enum CompressedFile {
+enum FileLookup {
     Found(NamedFile, header::ContentEncoding),
+    /// Try the original file after compression lookup, or a listing after index lookup.
     Fallback,
     NotAcceptable,
 }
 
 /// Searches disk for an acceptable alternate encoding of the content at the given path, as
 /// preferred by the request's `Accept-Encoding` header.
-async fn find_compressed(
+///
+/// Skips files that fail to open. Returns [`FileLookup::Fallback`] to try the original file or
+/// [`FileLookup::NotAcceptable`] if negotiation rejects every remaining encoding.
+fn find_compressed(
     req: &ServiceRequest,
     original_path: &Path,
     service: &FilesService,
     directory: &Path,
-) -> CompressedFile {
+) -> FileLookup {
     use actix_web::HttpMessage;
     use header::{AcceptEncoding, ContentEncoding, Encoding};
 
@@ -521,11 +526,11 @@ async fn find_compressed(
     let (content_type, content_disposition) =
         match crate::named::get_content_type_and_disposition(original_path) {
             Ok(values) => values,
-            Err(_) => return CompressedFile::Fallback,
+            Err(_) => return FileLookup::Fallback,
         };
 
     let Some(accept_encoding) = req.get_header::<AcceptEncoding>() else {
-        return CompressedFile::Fallback;
+        return FileLookup::Fallback;
     };
 
     let mut supported = SUPPORTED_PRECOMPRESSION_ENCODINGS
@@ -541,18 +546,18 @@ async fn find_compressed(
     loop {
         // Select next acceptable encoding (honouring q=0 rejections) from remaining supported set.
         let Some(chosen) = accept_encoding.negotiate(supported.iter()) else {
-            return CompressedFile::NotAcceptable;
+            return FileLookup::NotAcceptable;
         };
 
         let encoding = match chosen {
             Encoding::Known(enc) => enc,
             // No supported encoding should ever be unknown here.
-            Encoding::Unknown(_) => return CompressedFile::Fallback,
+            Encoding::Unknown(_) => return FileLookup::Fallback,
         };
 
         // Identity indicates there is no acceptable pre-compressed representation.
         if encoding == ContentEncoding::Identity {
-            return CompressedFile::Fallback;
+            return FileLookup::Fallback;
         }
 
         let extension = match encoding {
@@ -566,7 +571,7 @@ async fn find_compressed(
 
         let mut compressed_path = original_path.to_owned();
         let Some(mut filename) = compressed_path.file_name().map(OsStr::to_owned) else {
-            return CompressedFile::Fallback;
+            return FileLookup::Fallback;
         };
 
         filename.push(extension);
@@ -576,7 +581,7 @@ async fn find_compressed(
             Ok(mut named_file) => {
                 named_file.content_type = content_type.take().unwrap();
                 named_file.content_disposition = content_disposition.take().unwrap();
-                return CompressedFile::Found(named_file, encoding);
+                return FileLookup::Found(named_file, encoding);
             }
             // Ignore errors while searching disk for a suitable encoding.
             Err(_) => {
