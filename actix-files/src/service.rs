@@ -167,11 +167,20 @@ impl FilesService {
     ) -> Result<ServiceResponse, Error> {
         log::debug!("error handling {}: {}", req.path(), err);
 
-        if let Some(ref default) = self.default {
-            default.call(req).await
-        } else {
-            Ok(req.error_response(err))
+        if is_path_miss(&err) {
+            if let Some(ref default) = self.default {
+                return default.call(req).await;
+            }
+
+            return Ok(req.into_response(HttpResponse::NotFound().finish()));
         }
+
+        let response = match err.kind() {
+            io::ErrorKind::PermissionDenied => HttpResponse::Forbidden().finish(),
+            _ => HttpResponse::InternalServerError().finish(),
+        };
+
+        Ok(req.into_response(response))
     }
 
     fn serve_named_file_with_encoding(
@@ -239,7 +248,10 @@ impl FilesService {
 fn is_path_miss(err: &io::Error) -> bool {
     matches!(
         err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+        io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::InvalidFilename
+            | io::ErrorKind::InvalidInput
     )
 }
 
@@ -409,13 +421,6 @@ impl Service<ServiceRequest> for FilesService {
                                     }
                                     last_miss = Some(err);
                                 }
-                                Err(_) if this.show_index => {
-                                    if first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    }
-                                    break;
-                                }
                                 Err(err) => return this.handle_err(err, req).await,
                             }
                         }
@@ -457,16 +462,20 @@ impl Service<ServiceRequest> for FilesService {
             }
 
             if found_unrenderable_dir {
-                return Ok(ServiceResponse::from_err(
-                    FilesError::IsDirectory,
-                    req.into_parts().0,
-                ));
+                return if let Some(ref default) = this.default {
+                    default.call(req).await
+                } else {
+                    Ok(ServiceResponse::from_err(
+                        FilesError::IsDirectory,
+                        req.into_parts().0,
+                    ))
+                };
             }
 
-            // Only NotFound maps to a 404 when there is no default handler.
             let err = last_miss
                 .filter(|err| err.kind() == io::ErrorKind::NotFound)
                 .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
+
             this.handle_err(err, req).await
         })
     }

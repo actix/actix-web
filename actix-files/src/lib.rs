@@ -2367,6 +2367,88 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn permission_denied_bypasses_fallback_and_listing() {
+        let dir = temp_dir([file("secret.txt", "top secret").mode(0o000)]);
+
+        // Privileged processes may still be able to read the file.
+        if fs::File::open(dir.join("secret.txt")).is_ok() {
+            return;
+        }
+
+        let app = test::init_service(
+            App::new()
+                .service(
+                    Files::new("/", dir.path())
+                        .index_file("secret.txt")
+                        .show_files_listing(),
+                )
+                .default_service(web::to(|| async {
+                    HttpResponse::Ok().body("spa fallback")
+                })),
+        )
+        .await;
+
+        for uri in ["/secret.txt", "/"] {
+            let resp = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+            assert!(test::read_body(resp).await.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn test_server_errors_do_not_collapse_or_leak_os_message() {
+        let dir = temp_dir([symlink("a", "b"), symlink("b", "a")]);
+
+        let app = test::init_service(
+            App::new()
+                .service(Files::new("/", dir.path()).follow_symlinks(true))
+                .default_service(web::to(|| async {
+                    HttpResponse::Ok().body("spa fallback")
+                })),
+        )
+        .await;
+
+        let resp = test::call_service(&app, TestRequest::with_uri("/a").to_request()).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(test::read_body(resp).await.is_empty());
+
+        let svc = Files::new("/", dir.path())
+            .follow_symlinks(true)
+            .new_service(())
+            .await
+            .unwrap();
+        let resp = test::call_service(&svc, TestRequest::with_uri("/a").to_srv_request()).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(test::read_body(resp).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn test_is_directory_calls_default_handler() {
+        let dir = temp_dir([dir("subdir")]);
+
+        let svc = Files::new("/", dir.path())
+            .default_handler(|req: ServiceRequest| async {
+                Ok(req.into_response(HttpResponse::Ok().body("default content")))
+            })
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/subdir/").to_srv_request();
+        let resp = test::call_service(&svc, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(test::read_body(resp).await, "default content");
+
+        // Without a default handler, standalone Files still returns FilesError::IsDirectory (404).
+        let svc = Files::new("/", dir.path()).new_service(()).await.unwrap();
+        let req = TestRequest::with_uri("/subdir/").to_srv_request();
+        let resp = test::call_service(&svc, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test(flavor = "local")]
     async fn test_default_handler_filter() {
         let st = Files::new("/", ".")
