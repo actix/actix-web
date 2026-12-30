@@ -227,7 +227,7 @@ impl NamedFile {
     /// use actix_files::NamedFile;
     ///
     /// # fn path() -> io::Result<()> {
-    /// let file = NamedFile::open("test.txt")?;
+    /// let file = NamedFile::open("foo.txt")?;
     /// assert_eq!(file.path().as_os_str(), "foo.txt");
     /// # Ok(())
     /// # }
@@ -357,7 +357,7 @@ impl NamedFile {
 
     /// Specifies whether text responses should signal a UTF-8 encoding.
     ///
-    /// Default is false (but will default to true in a future version).
+    /// Default is true.
     #[inline]
     pub fn prefer_utf8(mut self, value: bool) -> Self {
         self.flags.set(Flags::PREFER_UTF8, value);

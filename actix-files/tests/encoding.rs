@@ -19,7 +19,7 @@ use self::fixtures::{file, temp_dir};
 
 #[tokio::test(flavor = "local")]
 async fn test_utf8_file_contents() {
-    // use default ISO-8859-1 encoding
+    // use default UTF-8 encoding
     let srv = test::init_service(App::new().service(Files::new("/", "./tests"))).await;
 
     let req = TestRequest::with_uri("/utf8.txt").to_request();

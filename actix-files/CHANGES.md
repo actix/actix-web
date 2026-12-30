@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cloned `Files` services no longer share app default services across registrations. Update `NamedFile::prefer_utf8()` and `Files::prefer_utf8()` docs to state that the default is `true`.
 - The `Files` service now returns an empty `403` for permission errors and an empty `500` for other unexpected file access errors. Neither error triggers a fallback handler or directory listing.
 - The `Files` service now calls the default handler for directories when it cannot serve an index or a listing.
 - The `NamedFile::open()` constructor and `Files` service now reject FIFOs and other non-regular files before opening them so requests do not block worker threads.

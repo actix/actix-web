@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
     ffi::{OsStr, OsString},
     fmt, io,
     path::{Path, PathBuf},
@@ -44,7 +43,7 @@ pub struct Files {
     show_index: bool,
     redirect_to_slash: bool,
     with_permanent_redirect: bool,
-    default: Rc<RefCell<Option<Rc<HttpNewService>>>>,
+    default: Option<Rc<HttpNewService>>,
     renderer: Rc<DirectoryRenderer>,
     mime_override: Option<Rc<MimeOverride>>,
     path_filter: Option<Rc<PathFilter>>,
@@ -259,7 +258,7 @@ impl Files {
             show_index: false,
             redirect_to_slash: false,
             with_permanent_redirect: false,
-            default: Rc::new(RefCell::new(None)),
+            default: None,
             renderer: Rc::new(directory_listing),
             mime_override: None,
             path_filter: None,
@@ -431,7 +430,7 @@ impl Files {
 
     /// Specifies whether text responses should signal a UTF-8 encoding.
     ///
-    /// Default is false (but will default to true in a future version).
+    /// Default is true.
     pub fn prefer_utf8(mut self, value: bool) -> Self {
         self.file_flags.set(named::Flags::PREFER_UTF8, value);
         self
@@ -513,9 +512,9 @@ impl Files {
             + 'static,
     {
         // create and configure default resource
-        self.default = Rc::new(RefCell::new(Some(Rc::new(boxed::factory(
+        self.default = Some(Rc::new(boxed::factory(
             f.into_factory().map_init_err(|_| ()),
-        )))));
+        )));
 
         self
     }
@@ -565,8 +564,8 @@ impl HttpServiceFactory for Files {
             )
         };
 
-        if self.default.borrow().is_none() {
-            *self.default.borrow_mut() = Some(config.default_service());
+        if self.default.is_none() {
+            self.default = Some(config.default_service());
         }
 
         let rdef = if config.is_root() {
@@ -606,7 +605,7 @@ impl ServiceFactory<ServiceRequest> for Files {
             with_permanent_redirect: self.with_permanent_redirect,
         };
 
-        if let Some(ref default) = *self.default.borrow() {
+        if let Some(ref default) = self.default {
             let fut = default.new_service(());
             Box::pin(async {
                 match fut.await {
@@ -628,7 +627,7 @@ mod tests {
     use actix_web::{
         http::StatusCode,
         test::{self, TestRequest},
-        App, HttpResponse,
+        web, App, HttpResponse,
     };
 
     use super::*;
@@ -678,5 +677,38 @@ mod tests {
             actual_path,
             expected_path
         );
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn cloned_files_do_not_share_app_default_service() {
+        let files = Files::new("/", "./tests");
+
+        let app_a = test::init_service(
+            App::new()
+                .default_service(web::to(|| async { "app-a" }))
+                .service(files.clone()),
+        )
+        .await;
+
+        let app_b = test::init_service(
+            App::new()
+                .default_service(web::to(|| async { "app-b" }))
+                .service(files),
+        )
+        .await;
+
+        let res_a = test::call_service(
+            &app_a,
+            TestRequest::with_uri("/does-not-exist").to_request(),
+        )
+        .await;
+        assert_eq!(test::read_body(res_a).await, "app-a");
+
+        let res_b = test::call_service(
+            &app_b,
+            TestRequest::with_uri("/does-not-exist").to_request(),
+        )
+        .await;
+        assert_eq!(test::read_body(res_b).await, "app-b");
     }
 }
