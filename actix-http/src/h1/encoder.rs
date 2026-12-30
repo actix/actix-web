@@ -2,6 +2,8 @@ use std::{
     cmp,
     io::{self, Write as _},
     marker::PhantomData,
+    mem::MaybeUninit,
+    num::NonZeroUsize,
     ptr::copy_nonoverlapping,
     slice::from_raw_parts_mut,
 };
@@ -24,6 +26,7 @@ const COLON_SPACE_LEN: usize = 2;
 const CRLF_LEN: usize = 2;
 const HEADER_DELIMITER_LEN: usize = COLON_SPACE_LEN + CRLF_LEN;
 const ASCII_TO_UPPERCASE_MASK: u8 = 0b1101_1111;
+const UPPER_HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 #[derive(Debug)]
 pub(crate) struct MessageEncoder<T: MessageType> {
@@ -499,11 +502,7 @@ impl TransferEncoding {
                     *eof = true;
                     buf.extend_from_slice(b"0\r\n\r\n");
                 } else {
-                    writeln!(MutWriter(buf), "{:X}\r", body.len())?;
-
-                    buf.reserve(body.len() + 2);
-                    buf.extend_from_slice(body);
-                    buf.extend_from_slice(b"\r\n");
+                    write_chunk(body, buf);
                 }
                 Ok(*eof)
             }
@@ -548,6 +547,65 @@ impl TransferEncoding {
                 Ok(())
             }
         }
+    }
+}
+
+/// Returns the number of hexadecimal digits required to format a non-zero length.
+const fn chunk_hex_len(len: NonZeroUsize) -> usize {
+    ((usize::BITS - 1 - len.leading_zeros()) / 4 + 1) as usize
+}
+
+/// Writes `len` as uppercase ASCII hexadecimal digits into `dst`, filling it from the end.
+///
+/// Callers must pass a slice whose length equals `chunk_hex_len(len)` so no leading zeros are
+/// emitted and no high nibbles are truncated.
+fn write_chunk_hex(mut len: usize, dst: &mut [MaybeUninit<u8>]) {
+    for slot in dst.iter_mut().rev() {
+        slot.write(UPPER_HEX_DIGITS[len & 0xF]);
+        len >>= 4;
+    }
+
+    debug_assert_eq!(len, 0);
+}
+
+/// Encodes one non-empty HTTP/1.1 chunk (`<hex-len>\r\n<body>\r\n`) into `buf` with a single
+/// reservation.
+fn write_chunk(body: &[u8], buf: &mut BytesMut) {
+    let Some(body_len) = NonZeroUsize::new(body.len()) else {
+        return;
+    };
+
+    let len = body_len.get();
+    let hex_len = chunk_hex_len(body_len);
+    let body_start = hex_len + CRLF_LEN;
+    let body_end = body_start + len;
+    let total = body_end + CRLF_LEN;
+
+    buf.reserve(total);
+
+    {
+        let spare = &mut buf.spare_capacity_mut()[..total];
+        write_chunk_hex(len, &mut spare[..hex_len]);
+        spare[hex_len].write(b'\r');
+        spare[hex_len + 1].write(b'\n');
+
+        // SAFETY: `spare[body_start..body_end]` has length `len == body.len()`, so its pointer is
+        // valid for writing `len` non-overlapping bytes from `body`.
+        unsafe {
+            write_data(
+                body,
+                spare[body_start..body_end].as_mut_ptr().cast::<u8>(),
+                len,
+            );
+        }
+
+        spare[body_end].write(b'\r');
+        spare[body_end + 1].write(b'\n');
+    }
+
+    // SAFETY: Every byte in `spare[..total]` was initialized above before advancing `buf`.
+    unsafe {
+        buf.advance_mut(total);
     }
 }
 
@@ -618,6 +676,102 @@ mod tests {
         assert_eq!(
             bytes.split().freeze(),
             Bytes::from_static(b"4\r\ntest\r\n0\r\n\r\n")
+        );
+    }
+
+    #[test]
+    fn test_chunk_hex_formatting_boundaries() {
+        let mut cases = (1usize..=512).collect::<Vec<_>>();
+        cases.extend([
+            0x0123_4567,
+            0x89AB_CDEF,
+            0xFEDC_BA98,
+            0x7654_3210,
+            usize::MAX >> 1,
+            usize::MAX - 1,
+            usize::MAX,
+            1usize << (usize::BITS - 1),
+        ]);
+        #[cfg(target_pointer_width = "64")]
+        cases.extend([0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210]);
+
+        for nibbles in 1..(usize::BITS / 4) {
+            let boundary = 1usize << (nibbles * 4);
+            cases.extend([boundary - 1, boundary, boundary + 1]);
+        }
+
+        let mut scratch = [MaybeUninit::<u8>::uninit(); (usize::BITS as usize) / 4];
+
+        for len in cases {
+            let expected = format!("{len:X}");
+            let nz = NonZeroUsize::new(len).expect("Test chunk lengths must be non-zero");
+            let hex_len = chunk_hex_len(nz);
+
+            assert_eq!(hex_len, expected.len(), "Length mismatch for {len:#X}");
+
+            let dst = &mut scratch[..hex_len];
+            write_chunk_hex(len, dst);
+
+            // SAFETY: `write_chunk_hex` initialized all `hex_len` bytes in `dst`.
+            let formatted =
+                unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), hex_len) };
+
+            assert_eq!(formatted, expected.as_bytes(), "Hex mismatch for {len:#X}");
+        }
+    }
+
+    #[test]
+    fn test_chunked_te_sizes_and_prefix() {
+        let sizes = [
+            1usize, 9, 10, 15, 16, 17, 64, 255, 256, 257, 4095, 4096, 4097, 65535, 65536,
+        ];
+
+        for size in sizes {
+            let payload = (0..size)
+                .map(|i| ((i.wrapping_mul(131).wrapping_add(17)) & 0xFF) as u8)
+                .collect::<Vec<_>>();
+
+            let mut expected = format!("{size:X}\r\n").into_bytes();
+            expected.extend_from_slice(&payload);
+            expected.extend_from_slice(b"\r\n");
+
+            let mut enc = TransferEncoding::chunked();
+            let mut fresh = BytesMut::new();
+
+            assert!(!enc.encode(&payload, &mut fresh).unwrap());
+            assert_eq!(
+                fresh.as_ref(),
+                expected.as_slice(),
+                "Fresh buffer mismatch at {size}"
+            );
+
+            // Leave one byte free so the buffer must grow and preserve the prefix.
+            let prefix = b"HTTP/1.1 200 OK\r\n";
+            let mut enc = TransferEncoding::chunked();
+            let mut prefixed = BytesMut::with_capacity(prefix.len() + 1);
+            prefixed.extend_from_slice(prefix);
+
+            assert!(!enc.encode(&payload, &mut prefixed).unwrap());
+            assert_eq!(&prefixed[..prefix.len()], prefix);
+            assert_eq!(
+                &prefixed[prefix.len()..],
+                expected.as_slice(),
+                "Prefixed buffer mismatch at {size}"
+            );
+        }
+
+        // Sequential chunks, EOF termination, and idempotent post-EOF calls.
+        let mut enc = TransferEncoding::chunked();
+        let mut buf = BytesMut::new();
+
+        assert!(!enc.encode(b"alpha", &mut buf).unwrap());
+        assert!(!enc.encode(b"0123456789ABCDEF", &mut buf).unwrap());
+        assert!(enc.encode(b"", &mut buf).unwrap());
+        assert!(enc.encode(b"ignored", &mut buf).unwrap());
+        assert!(enc.encode(b"", &mut buf).unwrap());
+        assert_eq!(
+            buf.as_ref(),
+            b"5\r\nalpha\r\n10\r\n0123456789ABCDEF\r\n0\r\n\r\n"
         );
     }
 

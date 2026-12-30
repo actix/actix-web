@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The `NamedFile` service implementation now preserves builder settings, rejects methods other than `GET` and `HEAD` with `405 Method Not Allowed` and `Allow: GET, HEAD`, and registers normalized exact routes.
-- The `Files` service now returns an empty `403` for permission errors and an empty `500` for other unexpected file access errors. Neither error triggers a fallback handler or directory listing.
+- The `Files` service now handles permission errors like missing paths. It calls the default handler or returns an empty `404` without redirecting or showing a directory listing.
+- The `Files` service now returns an empty `500` for other unexpected file access errors.
 - The `Files` service now calls the default handler for directories when it cannot serve an index or a listing.
 - The `NamedFile::open()` constructor and `Files` service now reject FIFOs and other non-regular files before opening them so requests do not block worker threads.
 - The `NamedFile::from_file()` and `NamedFile::open()` constructors now reject directories and other non-regular files instead of failing mid-response. The `Files::index_file()` method now treats a directory index path as unavailable instead of serving it or returning an internal server error.
