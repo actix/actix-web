@@ -235,6 +235,37 @@ impl FilesService {
         self.serve_named_file_with_encoding(req, named_file, header::ContentEncoding::Identity)
     }
 
+    /// Returns `Some` with a same-origin redirect that adds a trailing slash and keeps the query.
+    /// Returns `None` if redirects are disabled or the request path already ends in `/`.
+    fn slash_redirect_response(&self, req: &ServiceRequest) -> Option<HttpResponse> {
+        if !self.redirect_to_slash || req.path().ends_with('/') {
+            return None;
+        }
+
+        // Start with one slash so browsers keep the current host. Browsers
+        // also treat a leading backslash as a slash in HTTP URLs.
+        let path = req.path().trim_start_matches('/');
+        let (prefix, path) = match path.strip_prefix('\\') {
+            Some(rest) => ("/%5C", rest),
+            None => ("/", path),
+        };
+
+        let redirect_to = match req.uri().query() {
+            Some(query) => format!("{prefix}{path}/?{query}"),
+            None => format!("{prefix}{path}/"),
+        };
+
+        let response = if self.with_permanent_redirect {
+            HttpResponse::PermanentRedirect()
+        } else {
+            HttpResponse::TemporaryRedirect()
+        }
+        .insert_header((header::LOCATION, redirect_to))
+        .finish();
+
+        Some(response)
+    }
+
     fn show_index(&self, req: ServiceRequest, base: PathBuf, path: PathBuf) -> ServiceResponse {
         let dir = Directory::new(base, path);
 
@@ -342,32 +373,10 @@ impl Service<ServiceRequest> for FilesService {
                 }
 
                 if is_dir {
-                    if this.redirect_to_slash
-                        && !req.path().ends_with('/')
-                        && (this.index.is_some() || this.show_index)
-                    {
-                        // Start with one slash so browsers keep the current host. Browsers
-                        // also treat a leading backslash as a slash in HTTP URLs.
-                        let path = req.path().trim_start_matches('/');
-                        let (prefix, path) = match path.strip_prefix('\\') {
-                            Some(rest) => ("/%5C", rest),
-                            None => ("/", path),
-                        };
-
-                        let redirect_to = match req.uri().query() {
-                            Some(query) => format!("{prefix}{path}/?{query}"),
-                            None => format!("{prefix}{path}/"),
-                        };
-
-                        let response = if this.with_permanent_redirect {
-                            HttpResponse::PermanentRedirect()
-                        } else {
-                            HttpResponse::TemporaryRedirect()
+                    if this.index.is_some() || this.show_index {
+                        if let Some(response) = this.slash_redirect_response(&req) {
+                            return Ok(req.into_response(response));
                         }
-                        .insert_header((header::LOCATION, redirect_to))
-                        .finish();
-
-                        return Ok(req.into_response(response));
                     }
 
                     match &this.index {
