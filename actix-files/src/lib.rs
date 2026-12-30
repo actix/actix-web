@@ -2400,31 +2400,98 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
-    async fn permission_denied_bypasses_fallback_and_listing() {
-        let dir = temp_dir([file("secret.txt", "top secret").mode(0o000)]);
+    async fn permission_denied_matches_missing_paths() {
+        let dir = temp_dir([
+            file("secret.txt", "top secret").mode(0o000),
+            dir("locked").mode(0o000),
+        ]);
 
-        // Privileged processes may still be able to read the file.
-        if fs::File::open(dir.join("secret.txt")).is_ok() {
+        // Privileged processes may still be able to read these entries.
+        if fs::File::open(dir.join("secret.txt")).is_ok()
+            || fs::read_dir(dir.join("locked")).is_ok()
+        {
             return;
         }
 
-        let app = test::init_service(
-            App::new()
-                .service(
-                    Files::new("/", dir.path())
-                        .index_file("secret.txt")
-                        .show_files_listing(),
-                )
-                .default_service(web::to(|| async {
-                    HttpResponse::Ok().body("spa fallback")
-                })),
-        )
-        .await;
+        let files = Files::new("/", dir.path()).show_files_listing();
+        let standalone = files.clone().new_service(()).await.unwrap();
+        let app =
+            test::init_service(App::new().service(files).default_service(web::to(|| async {
+                HttpResponse::Ok().body("spa fallback")
+            })))
+            .await;
 
-        for uri in ["/secret.txt", "/"] {
-            let resp = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+        for uri in ["/missing", "/secret.txt", "/locked/", "/locked/child"] {
+            let resp =
+                test::call_service(&standalone, TestRequest::with_uri(uri).to_srv_request()).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
             assert!(test::read_body(resp).await.is_empty());
+
+            let resp = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            assert_eq!(test::read_body(resp).await, "spa fallback");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn unreadable_index_does_not_redirect_or_list() {
+        let dir = temp_dir([file("docs/index.html", "secret").mode(0o000)]);
+
+        if fs::File::open(dir.join("docs/index.html")).is_ok() {
+            return;
+        }
+
+        let svc = Files::new("/", dir.path())
+            .index_file("index.html")
+            .show_files_listing()
+            .redirect_to_slash_directory()
+            .new_service(())
+            .await
+            .unwrap();
+
+        for uri in ["/docs", "/docs/"] {
+            let resp = test::call_service(&svc, TestRequest::with_uri(uri).to_srv_request()).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert!(test::read_body(resp).await.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn unreadable_directory_does_not_redirect() {
+        let dir = temp_dir([dir("locked").mode(0o000)]);
+
+        if fs::read_dir(dir.join("locked")).is_ok() {
+            return;
+        }
+
+        let files = || Files::new("/", dir.path()).redirect_to_slash_directory();
+        for files in [
+            files().show_files_listing(),
+            files().index_file("index.html"),
+            files().index_file("index.html").show_files_listing(),
+        ] {
+            let standalone = files.clone().new_service(()).await.unwrap();
+            let app =
+                test::init_service(App::new().service(files).default_service(web::to(|| async {
+                    HttpResponse::Ok().body("spa fallback")
+                })))
+                .await;
+
+            for method in [Method::GET, Method::HEAD] {
+                let request = |uri| TestRequest::with_uri(uri).method(method.clone());
+
+                for uri in ["/missing", "/locked"] {
+                    let resp = test::call_service(&standalone, request(uri).to_srv_request()).await;
+                    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+                    assert!(test::read_body(resp).await.is_empty());
+
+                    let resp = test::call_service(&app, request(uri).to_request()).await;
+                    assert_eq!(resp.status(), StatusCode::OK, "{method} {uri}");
+                    assert_eq!(test::read_body(resp).await, "spa fallback");
+                }
+            }
         }
     }
 
