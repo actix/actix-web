@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `NamedFile` service implementation now preserves builder settings, rejects methods other than `GET` and `HEAD` with `405 Method Not Allowed` and `Allow: GET, HEAD`, and registers normalized exact routes.
 - The `Files` service now handles permission errors like missing paths. It calls the default handler or returns an empty `404` without redirecting or showing a directory listing.
 - The `Files` service now returns an empty `500` for other unexpected file access errors.
 - The `Files` service now calls the default handler for directories when it cannot serve an index or a listing.

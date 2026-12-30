@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -77,6 +77,7 @@ pub struct NamedFile {
     pub(crate) content_disposition: ContentDisposition,
     pub(crate) encoding: Option<ContentEncoding>,
     pub(crate) read_mode_threshold: u64,
+    opened_from_path: bool,
 }
 
 pub(crate) use std::fs::File;
@@ -189,6 +190,7 @@ impl NamedFile {
             status_code: StatusCode::OK,
             flags: Flags::default(),
             read_mode_threshold: 0,
+            opened_from_path: false,
         })
     }
 
@@ -210,7 +212,9 @@ impl NamedFile {
         guard_regular_file(&fs::metadata(&path)?)?;
 
         let file = File::open(&path)?;
-        Self::from_file(file, path)
+        let mut named_file = Self::from_file(file, path)?;
+        named_file.opened_from_path = true;
+        Ok(named_file)
     }
 
     /// Returns reference to the underlying file object.
@@ -722,8 +726,24 @@ impl ServiceFactory<ServiceRequest> for NamedFile {
     type Future = LocalBoxFuture<'static, Result<Self::Service, Self::InitError>>;
 
     fn new_service(&self, _: ()) -> Self::Future {
+        let fallback_file = if self.opened_from_path {
+            None
+        } else {
+            match self.file.try_clone() {
+                Ok(file) => Some(file),
+                Err(_) => return Box::pin(async { Err(()) }),
+            }
+        };
+
         let service = NamedFileService {
             path: self.path.clone(),
+            fallback_file,
+            flags: self.flags,
+            status_code: self.status_code,
+            content_type: self.content_type.clone(),
+            content_disposition: self.content_disposition.clone(),
+            encoding: self.encoding,
+            read_mode_threshold: self.read_mode_threshold,
         };
 
         Box::pin(async move { Ok(service) })
@@ -734,6 +754,13 @@ impl ServiceFactory<ServiceRequest> for NamedFile {
 #[derive(Debug)]
 pub struct NamedFileService {
     path: PathBuf,
+    fallback_file: Option<File>,
+    flags: Flags,
+    status_code: StatusCode,
+    content_type: Mime,
+    content_disposition: ContentDisposition,
+    encoding: Option<ContentEncoding>,
+    read_mode_threshold: u64,
 }
 
 impl Service<ServiceRequest> for NamedFileService {
@@ -744,25 +771,65 @@ impl Service<ServiceRequest> for NamedFileService {
     dev::always_ready!();
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
+        if !matches!(*req.method(), Method::GET | Method::HEAD) {
+            let mut res = HttpResponse::MethodNotAllowed();
+            res.insert_header(header::ContentType(mime::TEXT_PLAIN_UTF_8));
+            res.insert_header(header::Allow(vec![Method::GET, Method::HEAD]));
+            return Box::pin(async move {
+                Ok(req
+                    .into_response(res.body("Request did not meet this resource's requirements.")))
+            });
+        }
+
         let (req, _) = req.into_parts();
 
         let path = self.path.clone();
+        let fallback_file = self.fallback_file.as_ref().map(File::try_clone).transpose();
+        let flags = self.flags;
+        let status_code = self.status_code;
+        let content_type = self.content_type.clone();
+        let content_disposition = self.content_disposition.clone();
+        let encoding = self.encoding;
+        let read_mode_threshold = self.read_mode_threshold;
+
         Box::pin(async move {
-            let file = NamedFile::open(path)?;
+            let mut file = match fallback_file? {
+                Some(cloned) => NamedFile::from_file(cloned, path)?,
+                None => NamedFile::open(path)?,
+            };
+            file.flags = flags;
+            file.status_code = status_code;
+            file.content_type = content_type;
+            file.content_disposition = content_disposition;
+            file.encoding = encoding;
+            file.read_mode_threshold = read_mode_threshold;
+
             let res = file.into_response(&req);
             Ok(ServiceResponse::new(req, res))
         })
     }
 }
 
+fn route_pattern(path: &Path) -> String {
+    let mut segments = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Normal(segment) => segments.push(segment.to_string_lossy()),
+            Component::ParentDir => {
+                segments.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+
+    format!("/{}", segments.join("/"))
+}
+
 impl HttpServiceFactory for NamedFile {
     fn register(self, config: &mut AppService) {
-        config.register_service(
-            ResourceDef::root_prefix(self.path.to_string_lossy().as_ref()),
-            None,
-            self,
-            None,
-        )
+        let pattern = route_pattern(&self.path);
+        config.register_service(ResourceDef::new(pattern), None, self, None)
     }
 }
 

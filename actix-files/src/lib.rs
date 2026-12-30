@@ -76,6 +76,7 @@ mod tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
+        io::Write as _,
         ops::Add,
         panic::{RefUnwindSafe, UnwindSafe},
         path::PathBuf,
@@ -1953,6 +1954,82 @@ mod tests {
         let bytes = test::read_body(resp).await;
         let data = Bytes::from(fs::read("Cargo.toml").unwrap());
         assert_eq!(bytes, data);
+    }
+
+    #[allow(deprecated)]
+    #[tokio::test(flavor = "local")]
+    async fn test_named_file_service_preserves_state_methods_and_route() {
+        let file = NamedFile::open("./Cargo.toml")
+            .unwrap()
+            .set_content_type(mime::TEXT_PLAIN)
+            .disable_content_disposition()
+            .set_content_encoding(header::ContentEncoding::Identity)
+            .use_etag(false);
+
+        let custom_status = NamedFile::open("Cargo.toml")
+            .unwrap()
+            .set_status_code(StatusCode::CREATED);
+
+        let srv = test::init_service(
+            App::new()
+                .service(file)
+                .service(web::scope("/api").service(NamedFile::open("Cargo.toml").unwrap()))
+                .service(web::scope("/created").service(custom_status)),
+        )
+        .await;
+
+        // Leading `./` is normalized so `/Cargo.toml` matches directly with preserved builder state.
+        let req = TestRequest::get().uri("/Cargo.toml").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert!(!res.headers().contains_key(header::CONTENT_DISPOSITION));
+        assert!(!res.headers().contains_key(header::ETAG));
+        assert_eq!(
+            res.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "identity"
+        );
+
+        // Preserves custom status code on service.
+        let req = TestRequest::get().uri("/created/Cargo.toml").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        // Trailing extra segments do not match.
+        let req = TestRequest::get().uri("/Cargo.toml/extra").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Scoped registration mounts under `/api/Cargo.toml`.
+        let req = TestRequest::get().uri("/api/Cargo.toml").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Unsafe methods return 405 with Allow: GET, HEAD.
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
+            let req = TestRequest::default()
+                .method(method)
+                .uri("/Cargo.toml")
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(res.headers().get(header::ALLOW).unwrap(), "GET, HEAD");
+        }
+
+        // Custom handle from NamedFile::from_file works as a service.
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(b"virtual content").unwrap();
+        let custom = NamedFile::from_file(tmp.reopen().unwrap(), "virtual.txt")
+            .unwrap()
+            .set_content_type(mime::TEXT_PLAIN);
+        let srv = test::init_service(App::new().service(custom)).await;
+        let req = TestRequest::get().uri("/virtual.txt").to_request();
+        let res = test::call_service(&srv, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(test::read_body(res).await, "virtual content");
     }
 
     #[tokio::test(flavor = "local")]
