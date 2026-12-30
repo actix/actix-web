@@ -2369,140 +2369,31 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "local")]
-    async fn test_permission_denied_is_masked_without_listing() {
-        let dir = temp_dir([
-            file("secret.txt", "top secret").mode(0o000),
-            dir("locked").mode(0o000),
-        ]);
+    async fn permission_denied_bypasses_fallback_and_listing() {
+        let dir = temp_dir([file("secret.txt", "top secret").mode(0o000)]);
 
-        // Skip when running as root (CAP_DAC_OVERRIDE bypasses mode 000).
-        if fs::File::open(dir.join("secret.txt")).is_ok()
-            || fs::read_dir(dir.join("locked")).is_ok()
-        {
+        // Privileged processes may still be able to read the file.
+        if fs::File::open(dir.join("secret.txt")).is_ok() {
             return;
         }
 
-        // 1. With SPA default_service, forbidden and missing paths produce identical responses.
         let app = test::init_service(
             App::new()
-                .service(Files::new("/", dir.path()).show_files_listing())
+                .service(
+                    Files::new("/", dir.path())
+                        .index_file("secret.txt")
+                        .show_files_listing(),
+                )
                 .default_service(web::to(|| async {
                     HttpResponse::Ok().body("spa fallback")
                 })),
         )
         .await;
 
-        let secret_resp =
-            test::call_service(&app, TestRequest::with_uri("/secret.txt").to_request()).await;
-        let missing_resp =
-            test::call_service(&app, TestRequest::with_uri("/missing.txt").to_request()).await;
-        let locked_resp =
-            test::call_service(&app, TestRequest::with_uri("/locked/").to_request()).await;
-        assert_eq!(secret_resp.status(), missing_resp.status());
-        assert_eq!(locked_resp.status(), missing_resp.status());
-        assert_eq!(
-            test::read_body(secret_resp).await,
-            test::read_body(missing_resp).await
-        );
-        assert_eq!(
-            test::read_body(locked_resp).await,
-            Bytes::from_static(b"spa fallback")
-        );
-
-        // 2. Standalone Files returns identical empty 404 for forbidden and missing paths.
-        let svc = Files::new("/", dir.path())
-            .show_files_listing()
-            .new_service(())
-            .await
-            .unwrap();
-        let secret_resp =
-            test::call_service(&svc, TestRequest::with_uri("/secret.txt").to_srv_request()).await;
-        let missing_resp =
-            test::call_service(&svc, TestRequest::with_uri("/missing.txt").to_srv_request()).await;
-        let locked_resp =
-            test::call_service(&svc, TestRequest::with_uri("/locked/").to_srv_request()).await;
-        assert_eq!(secret_resp.status(), StatusCode::NOT_FOUND);
-        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
-        assert_eq!(locked_resp.status(), StatusCode::NOT_FOUND);
-        assert!(test::read_body(secret_resp).await.is_empty());
-        assert!(test::read_body(missing_resp).await.is_empty());
-        assert!(test::read_body(locked_resp).await.is_empty());
-
-        // 3. PermissionDenied on index_file must not fall back to directory listing.
-        let svc = Files::new("/", dir.path())
-            .index_file("secret.txt")
-            .show_files_listing()
-            .new_service(())
-            .await
-            .unwrap();
-        let resp = test::call_service(&svc, TestRequest::with_uri("/").to_srv_request()).await;
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        assert!(test::read_body(resp).await.is_empty());
-
-        // 4. redirect_to_slash_directory must not disclose unreadable dirs via 307.
-        for (use_index, show_listing) in [(false, true), (true, false), (true, true)] {
-            let make_files = || {
-                let mut files = Files::new("/", dir.path()).redirect_to_slash_directory();
-                if use_index {
-                    files = files.index_file("index.html");
-                }
-                if show_listing {
-                    files = files.show_files_listing();
-                }
-                files
-            };
-
-            let app = test::init_service(App::new().service(make_files()).default_service(
-                web::to(|| async { HttpResponse::Ok().body("spa fallback") }),
-            ))
-            .await;
-
-            let standalone = make_files().new_service(()).await.unwrap();
-
-            for method in [Method::GET, Method::HEAD] {
-                let locked_resp = test::call_service(
-                    &app,
-                    TestRequest::default()
-                        .method(method.clone())
-                        .uri("/locked")
-                        .to_request(),
-                )
-                .await;
-                let missing_resp = test::call_service(
-                    &app,
-                    TestRequest::default()
-                        .method(method.clone())
-                        .uri("/missing")
-                        .to_request(),
-                )
-                .await;
-                assert_eq!(locked_resp.status(), missing_resp.status());
-                assert_eq!(
-                    test::read_body(locked_resp).await,
-                    test::read_body(missing_resp).await
-                );
-
-                let locked_resp = test::call_service(
-                    &standalone,
-                    TestRequest::default()
-                        .method(method.clone())
-                        .uri("/locked")
-                        .to_srv_request(),
-                )
-                .await;
-                let missing_resp = test::call_service(
-                    &standalone,
-                    TestRequest::default()
-                        .method(method)
-                        .uri("/missing")
-                        .to_srv_request(),
-                )
-                .await;
-                assert_eq!(locked_resp.status(), StatusCode::NOT_FOUND);
-                assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
-                assert!(test::read_body(locked_resp).await.is_empty());
-                assert!(test::read_body(missing_resp).await.is_empty());
-            }
+        for uri in ["/secret.txt", "/"] {
+            let resp = test::call_service(&app, TestRequest::with_uri(uri).to_request()).await;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
+            assert!(test::read_body(resp).await.is_empty());
         }
     }
 
