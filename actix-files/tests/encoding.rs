@@ -317,6 +317,41 @@ async fn test_compression_not_acceptable_multidir_and_index() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn slash_redirect_precedes_not_acceptable_for_index() {
+    let dir = temp_dir([file("docs/index.html", "plain index")]);
+    let srv = test::init_service(
+        App::new().service(
+            Files::new("/", dir.path())
+                .index_file("index.html")
+                .try_compressed()
+                .redirect_to_slash_directory(),
+        ),
+    )
+    .await;
+
+    let request = |uri: &str| {
+        TestRequest::with_uri(uri)
+            .insert_header((header::ACCEPT_ENCODING, "identity;q=0"))
+            .to_request()
+    };
+
+    let res = test::call_service(&srv, request("/docs")).await;
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+
+    let location = res
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(location, "/docs/");
+
+    let res = test::call_service(&srv, request(location)).await;
+    assert_eq!(res.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(res.headers().get(header::VARY).unwrap(), "accept-encoding");
+}
+
+#[tokio::test(flavor = "local")]
 async fn compressed_non_success_responses_omit_content_encoding() {
     let br_len = std::fs::metadata("./tests/utf8.txt.br").unwrap().len();
     let expected_unsatisfiable = format!("bytes */{br_len}");
