@@ -1570,6 +1570,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn unselected_listing_does_not_block_other_roots() {
+        let docs = dir("docs");
+        // Permit index lookup but prevent listing this directory on Unix.
+        #[cfg(unix)]
+        let docs = docs.mode(0o111);
+
+        let empty = temp_dir([docs]);
+        let index = temp_dir([file("docs/index.html", "second index")]);
+        let listing = temp_dir([file("docs/listed.txt", "first listing")]);
+
+        for (roots, expected) in [
+            ([empty.path(), index.path()], "second index"),
+            ([listing.path(), empty.path()], "listed.txt"),
+        ] {
+            let svc = Files::new("/", roots)
+                .index_file("index.html")
+                .show_files_listing()
+                .redirect_to_slash_directory()
+                .new_service(())
+                .await
+                .unwrap();
+
+            let req = TestRequest::with_uri("/docs/").to_srv_request();
+            let resp = test::call_service(&svc, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = test::read_body(resp).await;
+            assert!(str::from_utf8(&body).unwrap().contains(expected));
+        }
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_static_files_multiple_directories_index_file_as_parent_falls_back() {
         let first_dir = temp_dir([file("nested/index.html", "file")]);
         let second_dir = temp_dir([file("nested/index.html/fallback.txt", "fallback")]);
