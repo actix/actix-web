@@ -18,6 +18,7 @@ impl From<http_range::HttpRangeParseError> for HttpRangeParseError {
     }
 }
 
+/// Error returned when parsing an HTTP `Range` header fails.
 #[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub struct ParseRangeErr(#[error(not(source))] HttpRangeParseError);

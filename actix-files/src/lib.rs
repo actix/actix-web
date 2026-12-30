@@ -47,7 +47,7 @@ pub use self::{
     hidden_files::HiddenFilesPolicy,
     named::NamedFile,
     path_buf::PathBufWrap,
-    range::HttpRange,
+    range::{HttpRange, ParseRangeErr},
     service::FilesService,
 };
 use self::{
