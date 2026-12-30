@@ -118,11 +118,8 @@ impl FilesService {
         Ok(())
     }
 
-    /// Opens a file after checking its path.
-    ///
-    /// `directory` is the canonical path of the configured serving root.
-    fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        let resolved = self.canonicalize_path(directory, path)?;
+    /// Validates a canonicalized path as a regular file before opening it.
+    fn check_regular_file(resolved: &Path) -> io::Result<()> {
         let md = resolved.metadata()?;
 
         // Check before opening because Windows returns PermissionDenied when opening a directory.
@@ -137,7 +134,16 @@ impl FilesService {
             ));
         }
 
-        NamedFile::open(path)
+        Ok(())
+    }
+
+    /// Opens a file after checking its path.
+    ///
+    /// `directory` is the canonical path of the configured serving root.
+    fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
+        let resolved = self.canonicalize_path(directory, path)?;
+        Self::check_regular_file(&resolved)?;
+        NamedFile::open_resolved(&resolved, path)
     }
 
     /// Resolves a path and applies the hidden-file policy to the resolved names.
@@ -312,9 +318,10 @@ impl Service<ServiceRequest> for FilesService {
                 // full file path
                 let path = directory.join(&path_on_disk);
 
-                let resolved = this.canonicalize_path(directory, &path);
-                let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
-                let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+                let resolved = this
+                    .canonicalize_path(directory, &path)
+                    .and_then(|resolved| resolved.metadata().map(|md| (resolved, md)));
+                let is_dir = resolved.as_ref().is_ok_and(|(_, md)| md.is_dir());
 
                 let mut identity_not_acceptable = false;
 
@@ -332,14 +339,17 @@ impl Service<ServiceRequest> for FilesService {
                     }
                 }
 
-                if let Err(err) = resolved {
-                    if is_path_miss(&err) {
-                        last_miss = Some(err);
-                        continue;
-                    }
+                let (resolved, md) = match resolved {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        if is_path_miss(&err) {
+                            last_miss = Some(err);
+                            continue;
+                        }
 
-                    return this.handle_err(err, req).await;
-                }
+                        return this.handle_err(err, req).await;
+                    }
+                };
 
                 if is_dir {
                     if this.redirect_to_slash
@@ -430,7 +440,7 @@ impl Service<ServiceRequest> for FilesService {
                         None => found_unrenderable_dir = true,
                     }
                 } else {
-                    if md.as_ref().is_some_and(|m| !m.is_file()) {
+                    if !md.is_file() {
                         last_miss = Some(io::Error::new(
                             io::ErrorKind::NotFound,
                             "Not a regular file",
@@ -438,7 +448,7 @@ impl Service<ServiceRequest> for FilesService {
                         continue;
                     }
 
-                    match NamedFile::open(&path) {
+                    match NamedFile::open_resolved(&resolved, &path) {
                         Ok(_) if identity_not_acceptable => found_not_acceptable = true,
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
                         Err(err) if is_path_miss(&err) => {
@@ -519,15 +529,20 @@ async fn find_compressed(
         return CompressedFile::Fallback;
     };
 
+    let Some(parent) = original_path.parent() else {
+        return CompressedFile::Fallback;
+    };
+
+    // Validate shared ancestor directory components once rather than once per candidate encoding.
+    if service.check_symlinks(directory, parent).is_err() {
+        return CompressedFile::Fallback;
+    }
+
     let mut supported = SUPPORTED_PRECOMPRESSION_ENCODINGS
         .iter()
         .copied()
         .map(Encoding::Known)
         .collect::<Vec<_>>();
-
-    // Only move the original content-type/disposition into the chosen compressed file once.
-    let mut content_type = Some(content_type);
-    let mut content_disposition = Some(content_disposition);
 
     loop {
         // Select next acceptable encoding (honouring q=0 rejections) from remaining supported set.
@@ -563,11 +578,39 @@ async fn find_compressed(
         filename.push(extension);
         compressed_path.set_file_name(filename);
 
-        match service.open_named_file(directory, &compressed_path) {
-            Ok(mut named_file) => {
-                named_file.content_type = content_type.take().unwrap();
-                named_file.content_disposition = content_disposition.take().unwrap();
-                return CompressedFile::Found(named_file, encoding);
+        let resolved = if service.follow_symlinks {
+            compressed_path.canonicalize().ok()
+        } else {
+            match compressed_path.symlink_metadata() {
+                Ok(md) if !md.is_symlink() && md.is_file() => compressed_path.canonicalize().ok(),
+                _ => None,
+            }
+        };
+
+        let open_res = match resolved {
+            Some(resolved)
+                if service
+                    .hidden_files
+                    .allows_resolved_path(directory, &resolved) =>
+            {
+                FilesService::check_regular_file(&resolved)
+                    .and_then(|()| crate::named::open_regular_file(&resolved))
+            }
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+        };
+
+        match open_res {
+            Ok((file, md)) => {
+                return CompressedFile::Found(
+                    NamedFile::from_file_parts(
+                        file,
+                        compressed_path,
+                        md,
+                        content_type,
+                        content_disposition,
+                    ),
+                    encoding,
+                );
             }
             // Ignore errors while searching disk for a suitable encoding.
             Err(_) => {

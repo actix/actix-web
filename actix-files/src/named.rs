@@ -136,6 +136,18 @@ fn guard_regular_file(md: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens an already-resolved regular file and returns the open handle and its metadata.
+///
+/// Callers must verify that `resolved` refers to a regular file before calling this so FIFOs
+/// and device nodes do not block in [`File::open()`]. The opened descriptor is still checked via
+/// [`File::metadata()`].
+pub(crate) fn open_regular_file(resolved: &Path) -> io::Result<(File, fs::Metadata)> {
+    let file = File::open(resolved)?;
+    let md = file.metadata()?;
+    guard_regular_file(&md)?;
+    Ok((file, md))
+}
+
 impl NamedFile {
     /// Creates an instance from a previously opened file.
     ///
@@ -175,21 +187,55 @@ impl NamedFile {
         // and Content-Disposition values
         let (content_type, content_disposition) = get_content_type_and_disposition(&path)?;
 
-        let modified = md.modified().ok();
-        let encoding = None;
+        Ok(Self::from_file_parts(
+            file,
+            path,
+            md,
+            content_type,
+            content_disposition,
+        ))
+    }
 
-        Ok(NamedFile {
+    pub(crate) fn from_file_parts(
+        file: File,
+        path: PathBuf,
+        md: fs::Metadata,
+        content_type: Mime,
+        content_disposition: ContentDisposition,
+    ) -> NamedFile {
+        let modified = md.modified().ok();
+
+        NamedFile {
             path,
             file,
             content_type,
             content_disposition,
             md,
             modified,
-            encoding,
+            encoding: None,
             status_code: StatusCode::OK,
             flags: Flags::default(),
             read_mode_threshold: 0,
-        })
+        }
+    }
+
+    /// Opens an already-resolved regular file using `display_path` as its name.
+    ///
+    /// Callers must check that `resolved` refers to a regular file before calling this so FIFOs
+    /// and device nodes do not block in `File::open()`. The opened descriptor is still checked via
+    /// `file.metadata()`.
+    pub(crate) fn open_resolved(resolved: &Path, display_path: &Path) -> io::Result<NamedFile> {
+        let (file, md) = open_regular_file(resolved)?;
+        let path = display_path.to_path_buf();
+        let (content_type, content_disposition) = get_content_type_and_disposition(&path)?;
+
+        Ok(Self::from_file_parts(
+            file,
+            path,
+            md,
+            content_type,
+            content_disposition,
+        ))
     }
 
     /// Attempts to open a file in read-only mode.

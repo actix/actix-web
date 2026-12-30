@@ -17,7 +17,11 @@
 
 Static file serving for Actix Web.
 
-Provides a non-blocking service for serving static files from disk.
+Provides a service for serving static files from disk.
+
+Path resolution, metadata checks, file opens, and directory listings run synchronously on the
+worker thread, while response body sizes at or above [`Files::read_mode_threshold()`] use the
+Tokio blocking thread-pool.
 
 ## Examples
 

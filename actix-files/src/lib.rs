@@ -1,6 +1,10 @@
 //! Static file serving for Actix Web.
 //!
-//! Provides a non-blocking service for serving static files from disk.
+//! Provides a service for serving static files from disk.
+//!
+//! Path resolution, metadata checks, file opens, and directory listings run synchronously on the
+//! worker thread, while response body sizes at or above [`Files::read_mode_threshold()`] use the
+//! Tokio blocking thread-pool.
 //!
 //! # Examples
 //! ```
@@ -1964,6 +1968,126 @@ mod tests {
             let app = test::init_service(App::new().service(files)).await;
             let req = TestRequest::with_uri("/link.txt").to_request();
             assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn symlink_preserves_requested_content_type_and_disposition() {
+        let root = temp_dir([
+            file("target.bin", "hello"),
+            symlink("alias.html", "target.bin"),
+            symlink("dir/index.html", "../target.bin"),
+        ]);
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .follow_symlinks(true)
+                    .index_file("index.html"),
+            ),
+        )
+        .await;
+
+        for (uri, expected_disposition) in [
+            ("/alias.html", "inline; filename=\"alias.html\""),
+            ("/dir/", "inline; filename=\"index.html\""),
+        ] {
+            let req = TestRequest::with_uri(uri).to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                res.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8",
+                "{uri}"
+            );
+            assert_eq!(
+                res.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+                expected_disposition,
+                "{uri}"
+            );
+            assert_eq!(test::read_body(res).await, "hello", "{uri}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "local")]
+    async fn try_compressed_respects_follow_symlinks_and_preserves_headers() {
+        let root = temp_dir([
+            file("doc.html", "plain"),
+            file("doc.html.gz", "gzipped-html"),
+            file("real.txt", "target-data"),
+            symlink("leaf.html.gz", "real.txt"),
+            symlink("leaf.html.br", "real.txt"),
+            symlink("partial.html.gz", "real.txt"),
+            file("partial.html.br", "br-fallback"),
+            file("real-dir/nested.html.gz", "nested-gz"),
+            symlink("nested-link", "real-dir"),
+        ]);
+
+        let srv = test::init_service(
+            App::new().service(
+                Files::new("/", root.path())
+                    .follow_symlinks(false)
+                    .try_compressed(),
+            ),
+        )
+        .await;
+
+        // Valid compressed sibling serves with original Content-Type and Content-Disposition.
+        for (uri, accept_encoding, expected_enc, expected_disp, expected_body) in [
+            (
+                "/doc.html",
+                "gzip",
+                "gzip",
+                "inline; filename=\"doc.html\"",
+                "gzipped-html",
+            ),
+            (
+                "/real-dir/nested.html",
+                "gzip",
+                "gzip",
+                "inline; filename=\"nested.html\"",
+                "nested-gz",
+            ),
+            (
+                "/partial.html",
+                "gzip, br",
+                "br",
+                "inline; filename=\"partial.html\"",
+                "br-fallback",
+            ),
+        ] {
+            let req = TestRequest::with_uri(uri)
+                .insert_header((header::ACCEPT_ENCODING, accept_encoding))
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                res.headers().get(header::CONTENT_ENCODING).unwrap(),
+                expected_enc,
+                "{uri}"
+            );
+            assert_eq!(
+                res.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8",
+                "{uri}"
+            );
+            assert_eq!(
+                res.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+                expected_disp,
+                "{uri}"
+            );
+            assert_eq!(test::read_body(res).await, expected_body, "{uri}");
+        }
+
+        // Symlinked compressed leaves and symlinked parent directories remain rejected.
+        for uri in ["/leaf.html", "/nested-link/nested.html"] {
+            let req = TestRequest::with_uri(uri)
+                .insert_header((header::ACCEPT_ENCODING, "br, gzip"))
+                .to_request();
+            let res = test::call_service(&srv, req).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
         }
     }
 
