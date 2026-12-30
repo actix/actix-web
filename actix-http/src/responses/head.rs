@@ -2,7 +2,9 @@
 
 use std::{cell::RefCell, ops};
 
-use crate::{header::HeaderMap, message::Flags, ConnectionType, StatusCode, Version};
+use crate::{
+    body::BodySize, header::HeaderMap, message::Flags, ConnectionType, StatusCode, Version,
+};
 
 thread_local! {
     static RESPONSE_POOL: BoxedResponsePool = BoxedResponsePool::create();
@@ -18,6 +20,15 @@ pub struct ResponseHead {
 }
 
 impl ResponseHead {
+    pub(crate) fn body_size(&self, size: BodySize) -> BodySize {
+        // A 205 has no content (RFC 9110 §15.3.6). An explicit zero length keeps HTTP/1
+        // connections reusable.
+        match self.status {
+            StatusCode::RESET_CONTENT => BodySize::ZERO,
+            _ => size,
+        }
+    }
+
     /// Create new instance of `ResponseHead` type
     #[inline]
     pub fn new(status: StatusCode) -> ResponseHead {

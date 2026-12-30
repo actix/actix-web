@@ -1,6 +1,6 @@
 //! A multi-value [`HeaderMap`] and its iterators.
 
-use std::{borrow::Cow, collections::hash_map, iter};
+use std::{borrow::Cow, collections::hash_map, iter, mem};
 
 use foldhash::{HashMap as FoldHashMap, HashMapExt as _};
 use http::header::{HeaderName, HeaderValue};
@@ -47,12 +47,15 @@ use super::AsHeaderName;
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct HeaderMap {
-    pub(crate) inner: FoldHashMap<HeaderName, Value>,
+    inner: FoldHashMap<HeaderName, Value>,
+
+    // Each key accounts for its first value. Only count additional values here.
+    len_excess: usize,
 }
 
 /// A bespoke non-empty list for HeaderMap values.
 #[derive(Debug, Clone)]
-pub(crate) struct Value {
+struct Value {
     inner: SmallVec<[HeaderValue; 2]>,
 }
 
@@ -111,6 +114,7 @@ impl HeaderMap {
     pub fn with_capacity(capacity: usize) -> Self {
         HeaderMap {
             inner: FoldHashMap::with_capacity(capacity),
+            len_excess: 0,
         }
     }
 
@@ -144,7 +148,7 @@ impl HeaderMap {
 
     /// Returns the number of values stored in the map.
     ///
-    /// See also: [`len_keys`](Self::len_keys).
+    /// See also [`len_keys()`](Self::len_keys).
     ///
     /// # Examples
     /// ```
@@ -160,12 +164,12 @@ impl HeaderMap {
     /// assert_eq!(map.len(), 3);
     /// ```
     pub fn len(&self) -> usize {
-        self.inner.values().map(|vals| vals.len()).sum()
+        self.inner.len() + self.len_excess
     }
 
     /// Returns the number of _keys_ stored in the map.
     ///
-    /// The number of values stored will be at least this number. See also: [`Self::len`].
+    /// The number of values is at least this number. See also [`len()`](Self::len).
     ///
     /// # Examples
     /// ```
@@ -196,7 +200,7 @@ impl HeaderMap {
     /// assert!(!map.is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
-        self.inner.len() == 0
+        self.inner.is_empty()
     }
 
     /// Clears the map, removing all name-value pairs.
@@ -216,6 +220,7 @@ impl HeaderMap {
     /// assert!(map.is_empty());
     /// ```
     pub fn clear(&mut self) {
+        self.len_excess = 0;
         self.inner.clear();
     }
 
@@ -378,9 +383,28 @@ impl HeaderMap {
     /// let removed = map.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
     /// assert!(!removed.is_empty());
     /// ```
+    #[inline(always)]
     pub fn insert(&mut self, name: HeaderName, val: HeaderValue) -> Removed {
-        let value = self.inner.insert(name, Value::one(val));
-        Removed::new(value)
+        match self.inner.entry(name) {
+            hash_map::Entry::Occupied(mut entry) => {
+                let values = entry.get_mut();
+
+                // Swap a single inline value without moving the whole SmallVec. If retain left
+                // one value on the heap, replace the list so its allocation can be released.
+                if !values.spilled() && values.len() == 1 {
+                    let previous = mem::replace(values.first_mut(), val);
+                    return Removed::single(Some(previous));
+                }
+
+                let previous = entry.insert(Value::one(val));
+                self.removed_values(Some(previous))
+            }
+
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(Value::one(val));
+                Removed::single(None)
+            }
+        }
     }
 
     /// Appends a name-value pair to the map.
@@ -407,6 +431,7 @@ impl HeaderMap {
         match self.inner.entry(key) {
             hash_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().append(value);
+                self.len_excess += 1;
             }
             hash_map::Entry::Vacant(entry) => {
                 entry.insert(Value::one(value));
@@ -457,7 +482,19 @@ impl HeaderMap {
             Err(_) => None,
         };
 
-        Removed::new(value)
+        self.removed_values(value)
+    }
+
+    fn removed_values(&mut self, value: Option<Value>) -> Removed {
+        let Some(values) = value else {
+            return Removed::single(None);
+        };
+
+        self.len_excess -= values.len() - 1;
+
+        Removed {
+            inner: RemovedInner::List(values.inner.into_iter()),
+        }
     }
 
     /// Returns the number of single-value headers the map can hold without needing to reallocate.
@@ -530,8 +567,16 @@ impl HeaderMap {
     /// assert!(pairs.contains(&(&header::SET_COOKIE, &HeaderValue::from_static("one=1"))));
     /// assert!(pairs.contains(&(&header::SET_COOKIE, &HeaderValue::from_static("two=2"))));
     /// ```
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter::new(self.inner.iter(), self.len())
+    }
+
+    /// Yields each header name once with all its values in insertion order.
+    pub(crate) fn iter_grouped(&self) -> impl Iterator<Item = (&HeaderName, &[HeaderValue])> {
+        self.inner
+            .iter()
+            .map(|(name, values)| (name, values.as_slice()))
     }
 
     /// An iterator over all contained header names.
@@ -585,11 +630,29 @@ impl HeaderMap {
     where
         F: FnMut(&HeaderName, &mut HeaderValue) -> bool,
     {
-        self.inner.retain(|name, vals| {
-            vals.inner.retain(|val| retain_fn(name, val));
+        struct RetainGuard<'a> {
+            values: &'a mut Value,
+            len_excess: &'a mut usize,
+        }
 
-            // invariant: make sure newly empty value lists are removed
-            !vals.is_empty()
+        impl Drop for RetainGuard<'_> {
+            fn drop(&mut self) {
+                // If the predicate panics, SmallVec may still contain rejected values.
+                // Count the values left after it finishes unwinding.
+                *self.len_excess += self.values.len().saturating_sub(1);
+            }
+        }
+
+        self.inner.retain(|name, values| {
+            self.len_excess -= values.len() - 1;
+
+            let guard = RetainGuard {
+                values,
+                len_excess: &mut self.len_excess,
+            };
+
+            guard.values.inner.retain(|val| retain_fn(name, val));
+            !guard.values.is_empty()
         })
     }
 
@@ -621,12 +684,14 @@ impl HeaderMap {
     /// ```
     pub fn drain(&mut self) -> Drain<'_> {
         let len = self.len();
+        self.len_excess = 0;
+
         Drain::new(self.inner.drain(), len)
     }
 }
 
-/// Note that this implementation will clone a [HeaderName] for each value. Consider using
-/// [`drain`](Self::drain) to control header name cloning.
+/// Clones the [`HeaderName`] for each additional value. Use [`HeaderMap::drain()`] to avoid cloning
+/// header names.
 impl IntoIterator for HeaderMap {
     type Item = (HeaderName, HeaderValue);
     type IntoIter = IntoIter;
@@ -644,7 +709,7 @@ impl<'a> IntoIterator for &'a HeaderMap {
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
-        Iter::new(self.inner.iter(), self.len())
+        self.iter()
     }
 }
 
@@ -685,13 +750,20 @@ impl From<&HeaderMap> for http::HeaderMap {
 /// and [`HeaderMap::remove`].
 #[derive(Debug)]
 pub struct Removed {
-    inner: Option<smallvec::IntoIter<[HeaderValue; 2]>>,
+    inner: RemovedInner,
+}
+
+#[derive(Debug)]
+enum RemovedInner {
+    One(Option<HeaderValue>),
+    List(smallvec::IntoIter<[HeaderValue; 2]>),
 }
 
 impl Removed {
-    fn new(value: Option<Value>) -> Self {
-        let inner = value.map(|value| value.inner.into_iter());
-        Self { inner }
+    fn single(value: Option<HeaderValue>) -> Self {
+        Self {
+            inner: RemovedInner::One(value),
+        }
     }
 
     /// Returns true if iterator contains no elements, without consuming it.
@@ -699,11 +771,7 @@ impl Removed {
     /// If called immediately after [`HeaderMap::insert`] or [`HeaderMap::remove`], it will indicate
     /// whether any items were actually replaced or removed, respectively.
     pub fn is_empty(&self) -> bool {
-        match self.inner {
-            // size hint lower bound of smallvec is the correct length
-            Some(ref iter) => iter.size_hint().0 == 0,
-            None => true,
-        }
+        self.len() == 0
     }
 }
 
@@ -712,15 +780,20 @@ impl Iterator for Removed {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.as_mut()?.next()
+        match &mut self.inner {
+            RemovedInner::One(value) => value.take(),
+            RemovedInner::List(values) => values.next(),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        match self.inner {
-            Some(ref iter) => iter.size_hint(),
-            None => (0, Some(0)),
-        }
+        let len = match &self.inner {
+            RemovedInner::One(value) => usize::from(value.is_some()),
+            RemovedInner::List(values) => values.len(),
+        };
+
+        (len, Some(len))
     }
 }
 
@@ -754,8 +827,7 @@ impl iter::FusedIterator for Keys<'_> {}
 #[derive(Debug)]
 pub struct Iter<'a> {
     inner: hash_map::Iter<'a, HeaderName, Value>,
-    multi_inner: Option<(&'a HeaderName, &'a SmallVec<[HeaderValue; 2]>)>,
-    multi_idx: usize,
+    pending: Option<(&'a HeaderName, &'a [HeaderValue])>,
     remaining: usize,
 }
 
@@ -763,8 +835,7 @@ impl<'a> Iter<'a> {
     fn new(iter: hash_map::Iter<'a, HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner: iter,
-            multi_idx: 0,
-            multi_inner: None,
+            pending: None,
             remaining,
         }
     }
@@ -773,28 +844,42 @@ impl<'a> Iter<'a> {
 impl<'a> Iterator for Iter<'a> {
     type Item = (&'a HeaderName, &'a HeaderValue);
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value lists first
-        if let Some((name, ref mut vals)) = self.multi_inner {
-            match vals.get(self.multi_idx) {
-                Some(val) => {
-                    self.multi_idx += 1;
-                    self.remaining -= 1;
-                    return Some((name, val));
-                }
-                None => {
-                    // no more items in value list; reset state
-                    self.multi_idx = 0;
-                    self.multi_inner = None;
-                }
+        let (name, values) = match self.pending {
+            Some(pending) => pending,
+            None => {
+                let (name, values) = self.inner.next()?;
+                (name, values.as_slice())
             }
+        };
+
+        let (value, rest) = values
+            .split_first()
+            .expect("Header value list should not be empty");
+        self.pending = (!rest.is_empty()).then_some((name, rest));
+        self.remaining -= 1;
+
+        Some((name, value))
+    }
+
+    #[inline]
+    fn fold<B, F>(self, mut acc: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        // Each unvisited name has at least one value. Equal lengths also rule out pending values.
+        if self.remaining == self.inner.len() {
+            return self
+                .inner
+                .fold(acc, |acc, (name, values)| f(acc, (name, values.first())));
         }
 
-        let (name, value) = self.inner.next()?;
+        for pair in self {
+            acc = f(acc, pair);
+        }
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((name, &value.inner));
-        self.next()
+        acc
     }
 
     #[inline]
@@ -813,8 +898,7 @@ impl iter::FusedIterator for Iter<'_> {}
 #[derive(Debug)]
 pub struct Drain<'a> {
     inner: hash_map::Drain<'a, HeaderName, Value>,
-    multi_inner: Option<(Option<HeaderName>, SmallVec<[HeaderValue; 2]>)>,
-    multi_idx: usize,
+    pending: Option<smallvec::IntoIter<[HeaderValue; 2]>>,
     remaining: usize,
 }
 
@@ -822,8 +906,7 @@ impl<'a> Drain<'a> {
     fn new(iter: hash_map::Drain<'a, HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner: iter,
-            multi_inner: None,
-            multi_idx: 0,
+            pending: None,
             remaining,
         }
     }
@@ -833,24 +916,31 @@ impl Iterator for Drain<'_> {
     type Item = (Option<HeaderName>, HeaderValue);
 
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value iterators first
-        if let Some((ref mut name, ref mut vals)) = self.multi_inner {
-            if !vals.is_empty() {
-                // OPTIMIZE: array removals
-                self.remaining -= 1;
-                return Some((name.take(), vals.remove(0)));
-            } else {
-                // no more items in value iterator; reset state
-                self.multi_inner = None;
-                self.multi_idx = 0;
+        if let Some(values) = &mut self.pending {
+            let value = values
+                .next()
+                .expect("Header value list should not be empty");
+
+            if values.len() == 0 {
+                self.pending = None;
             }
+
+            self.remaining -= 1;
+            return Some((None, value));
         }
 
-        let (name, value) = self.inner.next()?;
+        let (name, values) = self.inner.next()?;
+        let mut values = values.inner.into_iter();
+        let value = values
+            .next()
+            .expect("Header value list should not be empty");
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((Some(name), value.inner));
-        self.next()
+        if values.len() > 0 {
+            self.pending = Some(values);
+        }
+
+        self.remaining -= 1;
+        Some((Some(name), value))
     }
 
     #[inline]
@@ -865,11 +955,11 @@ impl iter::FusedIterator for Drain<'_> {}
 
 /// Iterator over owned name-value pairs.
 ///
-/// Implementation necessarily clones header names for each value.
+/// Clones the header name for each additional value.
 #[derive(Debug)]
 pub struct IntoIter {
     inner: hash_map::IntoIter<HeaderName, Value>,
-    multi_inner: Option<(HeaderName, smallvec::IntoIter<[HeaderValue; 2]>)>,
+    pending: Option<(HeaderName, smallvec::IntoIter<[HeaderValue; 2]>)>,
     remaining: usize,
 }
 
@@ -877,7 +967,7 @@ impl IntoIter {
     fn new(inner: hash_map::IntoIter<HeaderName, Value>, remaining: usize) -> Self {
         Self {
             inner,
-            multi_inner: None,
+            pending: None,
             remaining,
         }
     }
@@ -887,25 +977,33 @@ impl Iterator for IntoIter {
     type Item = (HeaderName, HeaderValue);
 
     fn next(&mut self) -> Option<Self::Item> {
-        // handle in-progress multi value iterators first
-        if let Some((ref name, ref mut vals)) = self.multi_inner {
-            match vals.next() {
-                Some(val) => {
-                    self.remaining -= 1;
-                    return Some((name.clone(), val));
-                }
-                None => {
-                    // no more items in value iterator; reset state
-                    self.multi_inner = None;
-                }
-            }
+        if let Some((name, values)) = &mut self.pending {
+            let value = values
+                .next()
+                .expect("Header value list should not be empty");
+
+            let name = if values.len() == 0 {
+                self.pending.take().unwrap().0
+            } else {
+                name.clone()
+            };
+
+            self.remaining -= 1;
+            return Some((name, value));
         }
 
-        let (name, value) = self.inner.next()?;
+        let (name, values) = self.inner.next()?;
+        let mut values = values.inner.into_iter();
+        let value = values
+            .next()
+            .expect("Header value list should not be empty");
 
-        // set up new inner iter and recurse into it
-        self.multi_inner = Some((name, value.inner.into_iter()));
-        self.next()
+        if values.len() > 0 {
+            self.pending = Some((name.clone(), values));
+        }
+
+        self.remaining -= 1;
+        Some((name, value))
     }
 
     #[inline]
@@ -952,6 +1050,66 @@ mod tests {
 
         map.insert(header::LOCATION, HeaderValue::from_static("/test"));
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn replace_single_value() {
+        let mut map = HeaderMap::new();
+        map.append(header::SET_COOKIE, HeaderValue::from_static("one"));
+        map.append(header::SET_COOKIE, HeaderValue::from_static("two"));
+        map.append(header::SET_COOKIE, HeaderValue::from_static("three"));
+
+        // Retaining one value can leave the list on the heap.
+        map.retain(|_, value| value.as_bytes() == b"two");
+        map.append(header::ACCEPT, HeaderValue::from_static("text/plain"));
+        map.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+
+        let mut removed = map.insert(header::SET_COOKIE, HeaderValue::from_static("four"));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed.next().unwrap(), "two");
+        assert!(removed.is_empty());
+        assert!(removed.next().is_none());
+        assert_eq!(map.get(header::SET_COOKIE).unwrap(), "four");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.iter().len(), 3);
+
+        // The first replacement stored the new value inline.
+        let mut removed = map.insert(header::SET_COOKIE, HeaderValue::from_static("five"));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed.next().unwrap(), "four");
+        assert!(removed.is_empty());
+        assert!(removed.next().is_none());
+        assert_eq!(map.get(header::SET_COOKIE).unwrap(), "five");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.iter().len(), 3);
+    }
+
+    #[test]
+    fn iter_fold_after_next() {
+        let mut distinct = HeaderMap::new();
+        distinct.append(header::HOST, HeaderValue::from_static("example.com"));
+        distinct.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        distinct.append(header::CONNECTION, HeaderValue::from_static("close"));
+
+        let mut repeated = HeaderMap::new();
+        repeated.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
+        repeated.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/plain"));
+
+        for map in [distinct, repeated] {
+            let expected = map.iter().collect::<Vec<_>>();
+            let mut iter = map.iter();
+            assert_eq!(iter.next(), Some(expected[0]));
+            assert_eq!(iter.len(), expected.len() - 1);
+
+            let rest = iter.fold(Vec::new(), |mut rest, pair| {
+                rest.push(pair);
+                rest
+            });
+
+            assert_eq!(rest, &expected[1..]);
+        }
     }
 
     #[test]
@@ -1079,7 +1237,6 @@ mod tests {
 
         assert_eq!(map.len(), 2);
         assert_eq!(map.len_keys(), 1);
-        assert_eq!(map.inner.len(), 1);
         assert_eq!(map.capacity(), 3);
 
         // remove everything
@@ -1087,7 +1244,6 @@ mod tests {
 
         assert_eq!(map.len(), 0);
         assert_eq!(map.len_keys(), 0);
-        assert_eq!(map.inner.len(), 0);
         assert_eq!(map.capacity(), 3);
     }
 
@@ -1189,37 +1345,164 @@ mod tests {
     }
 
     #[test]
+    fn len_after_replacing_and_removing_repeated_headers() {
+        let mut map = HeaderMap::new();
+
+        for value in ["a=1", "b=2", "c=3"] {
+            map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            map.append(header::COOKIE, HeaderValue::from_static(value));
+        }
+
+        assert_eq!(map.len(), 6);
+        assert_eq!(map.len_keys(), 2);
+
+        map.insert(header::COOKIE, HeaderValue::from_static("d=4"));
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.iter().len(), 4);
+
+        map.remove(header::SET_COOKIE);
+        assert_eq!(map.len(), 1);
+
+        map.append(header::COOKIE, HeaderValue::from_static("e=5"));
+        map.clear();
+        assert_eq!(map.len(), 0);
+    }
+
+    #[test]
+    fn len_after_retain_panics() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        // Exercise both inline and heap-backed value lists.
+        for count in [2, 3] {
+            let mut map = HeaderMap::new();
+
+            for value in ["a=1", "b=2", "c=3"].into_iter().take(count) {
+                map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            }
+
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                map.retain(|_, value| {
+                    assert_ne!(value.as_bytes(), b"b=2");
+                    false
+                });
+            }));
+
+            assert!(result.is_err());
+
+            // SmallVec versions differ on whether they finish removing rejected values on panic.
+            let remaining = map.get_all(header::SET_COOKIE).len();
+            assert!(remaining == count || remaining == count - 1);
+            assert_eq!(map.len(), remaining);
+            assert_eq!(map.iter().len(), remaining);
+            assert_eq!(map.iter().count(), remaining);
+            assert_eq!(map.remove(header::SET_COOKIE).count(), remaining);
+            assert_eq!(map.len(), 0);
+        }
+    }
+
+    #[test]
+    fn retain_panics_after_removing_a_key() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut map = HeaderMap::new();
+        for value in ["a=1", "b=2"] {
+            map.append(header::SET_COOKIE, HeaderValue::from_static(value));
+            map.append(header::COOKIE, HeaderValue::from_static(value));
+        }
+
+        // Reject both values of whichever key is visited first.
+        let mut visited = 0;
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            map.retain(|_, _| {
+                visited += 1;
+                assert_ne!(visited, 3);
+                false
+            });
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(visited, 3);
+        assert_eq!(map.len_keys(), 1);
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.drain().len(), 2);
+        assert_eq!(map.len(), 0);
+    }
+
+    #[test]
     fn iter_len_counts_values() {
         let mut map = HeaderMap::new();
         map.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        assert_eq!(map.iter().count(), 3);
-        assert_eq!(map.iter().len(), 3);
+        let mut iter = map.iter();
+        assert_eq!(iter.len(), 3);
+
+        for (remaining, expected) in [(2, "a=1"), (1, "b=2"), (0, "c=3")] {
+            let (name, value) = iter.next().unwrap();
+            assert_eq!(name, header::SET_COOKIE);
+            assert_eq!(value, expected);
+            assert_eq!(iter.len(), remaining);
+        }
+
+        assert!(iter.next().is_none());
+        assert!(iter.next().is_none());
+        assert_eq!(iter.len(), 0);
     }
 
     #[test]
-    fn into_iter_len_counts_values() {
+    fn owned_and_drained_values() {
         let mut map = HeaderMap::new();
         map.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        assert_eq!(map.clone().into_iter().count(), 3);
-        assert_eq!(map.into_iter().len(), 3);
+        let capacity = map.capacity();
+        let mut owned = map.clone().into_iter();
+        let mut drained = map.drain();
+
+        assert_eq!(owned.len(), 3);
+        assert_eq!(drained.len(), 3);
+
+        for (remaining, name, value) in [
+            (2, Some(header::SET_COOKIE), "a=1"),
+            (1, None, "b=2"),
+            (0, None, "c=3"),
+        ] {
+            let value = HeaderValue::from_static(value);
+            assert_eq!(owned.next(), Some((header::SET_COOKIE, value.clone())));
+            assert_eq!(drained.next(), Some((name, value)));
+            assert_eq!(owned.len(), remaining);
+            assert_eq!(drained.len(), remaining);
+        }
+
+        for _ in 0..2 {
+            assert!(owned.next().is_none());
+            assert!(drained.next().is_none());
+        }
+        drop(drained);
+
+        assert!(map.is_empty());
+        assert_eq!(map.capacity(), capacity);
     }
 
     #[test]
-    fn drain_len_counts_values() {
+    fn drop_partial_drain() {
         let mut map = HeaderMap::new();
         map.append(header::SET_COOKIE, HeaderValue::from_static("a=1"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("b=2"));
         map.append(header::SET_COOKIE, HeaderValue::from_static("c=3"));
 
-        let mut drained = map.clone();
-        assert_eq!(map.drain().count(), 3);
-        assert_eq!(drained.drain().len(), 3);
+        let capacity = map.capacity();
+        assert!(map.drain().next().is_some());
+
+        assert!(map.is_empty());
+        assert_eq!(map.len(), 0);
+        assert_eq!(map.capacity(), capacity);
+
+        map.append(header::HOST, HeaderValue::from_static("example.org"));
+        assert_eq!(map.get(header::HOST).unwrap(), "example.org");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `NamedFile::open()` constructor and `Files` service now reject FIFOs and other non-regular files before opening them so requests do not block worker threads.
+- The `NamedFile::from_file()` and `NamedFile::open()` constructors now reject directories and other non-regular files instead of failing mid-response. The `Files::index_file()` method now treats a directory index path as unavailable instead of serving it or returning an internal server error.
 - Default directory listings now keep entry links on the same origin when the request path starts with multiple slashes or a leading backslash.
 - Use strict RFC 9110 `Range` parsing via `http-range` 0.1.7, clamping overflowing byte positions and rejecting empty range-sets.
 - The `Files::try_compressed()` method now includes `Vary: accept-encoding` on uncompressed fallbacks and returns `406 Not Acceptable` when `Accept-Encoding` rejects `identity` and no acceptable compressed file exists.

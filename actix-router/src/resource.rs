@@ -1643,39 +1643,35 @@ mod tests {
     fn build_path_list() {
         let mut s = String::new();
         let resource = ResourceDef::new("/user/{item1}/test");
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["user1"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["user1"]));
         assert_eq!(s, "/user/user1/test");
 
         let mut s = String::new();
         let resource = ResourceDef::new("/user/{item1}/{item2}/test");
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["item", "item2"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["item", "item2"]));
         assert_eq!(s, "/user/item/item2/test");
 
         let mut s = String::new();
         let resource = ResourceDef::new("/user/{item1}/{item2}");
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["item", "item2"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["item", "item2"]));
         assert_eq!(s, "/user/item/item2");
 
         let mut s = String::new();
         let resource = ResourceDef::new("/user/{item1}/{item2}/");
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["item", "item2"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["item", "item2"]));
         assert_eq!(s, "/user/item/item2/");
 
         let mut s = String::new();
-        assert!(!resource.resource_path_from_iter(&mut s, &mut ["item"].iter()));
+        assert!(!resource.resource_path_from_iter(&mut s, ["item"]));
 
         let mut s = String::new();
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["item", "item2"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["item", "item2"]));
         assert_eq!(s, "/user/item/item2/");
-        assert!(!resource.resource_path_from_iter(&mut s, &mut ["item"].iter()));
+        assert!(!resource.resource_path_from_iter(&mut s, ["item"]));
 
         let mut s = String::new();
 
-        assert!(resource.resource_path_from_iter(
-            &mut s,
-            #[allow(clippy::useless_vec)]
-            &mut vec!["item", "item2"].iter()
-        ));
+        assert!(resource.resource_path_from_iter(&mut s, vec!["item", "item2"]));
         assert_eq!(s, "/user/item/item2/");
     }
 
@@ -1683,7 +1679,7 @@ mod tests {
     fn multi_pattern_build_path() {
         let resource = ResourceDef::new(["/user/{id}", "/profile/{id}"]);
         let mut s = String::new();
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["123"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["123"]));
         assert_eq!(s, "/user/123");
     }
 
@@ -1749,10 +1745,10 @@ mod tests {
         let resource = ResourceDef::new("/user/{item1}*");
 
         let mut s = String::new();
-        assert!(!resource.resource_path_from_iter(&mut s, &mut [""; 0].iter()));
+        assert!(!resource.resource_path_from_iter(&mut s, [""; 0]));
 
         let mut s = String::new();
-        assert!(resource.resource_path_from_iter(&mut s, &mut ["user1"].iter()));
+        assert!(resource.resource_path_from_iter(&mut s, ["user1"]));
         assert_eq!(s, "/user/user1");
 
         let mut s = String::new();

@@ -40,6 +40,7 @@ winapi-util = "0.1"
 [dev-dependencies]
 actix-test = "0.1"
 actix-web = "4"
+err-report = "0.1"
 filetime = "0.2"
 static_assertions = "1"
 tempfile = "3.2"

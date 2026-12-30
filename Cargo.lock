@@ -31,6 +31,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "derive_more",
+ "err-report",
  "filetime",
  "futures-core",
  "http-range",
@@ -52,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "actix-http"
-version = "3.25.0"
+version = "3.25.1"
 dependencies = [
  "actix-codec",
  "actix-http-test",
@@ -326,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "actix-web"
-version = "4.25.1"
+version = "4.25.2"
 dependencies = [
  "actix-codec",
  "actix-files",

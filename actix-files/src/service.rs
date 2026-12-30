@@ -122,7 +122,21 @@ impl FilesService {
     ///
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        self.canonicalize_path(directory, path)?;
+        let resolved = self.canonicalize_path(directory, path)?;
+        let md = resolved.metadata()?;
+
+        // Check before opening because Windows returns PermissionDenied when opening a directory.
+        if md.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+
+        if !md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Not a regular file",
+            ));
+        }
+
         NamedFile::open(path)
     }
 
@@ -287,7 +301,8 @@ impl Service<ServiceRequest> for FilesService {
                 let path = directory.join(&path_on_disk);
 
                 let resolved = this.canonicalize_path(directory, &path);
-                let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
+                let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
+                let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
 
                 let mut identity_not_acceptable = false;
 
@@ -379,6 +394,14 @@ impl Service<ServiceRequest> for FilesService {
                             match this.open_named_file(directory, &named_path) {
                                 Ok(_) if index_not_acceptable => found_not_acceptable = true,
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
+                                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
+                                    if this.show_index && first_index_listing.is_none() {
+                                        first_index_listing =
+                                            Some((directory.to_path_buf(), path.clone()));
+                                    } else if !this.show_index {
+                                        found_unrenderable_dir = true;
+                                    }
+                                }
                                 Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =
@@ -402,6 +425,14 @@ impl Service<ServiceRequest> for FilesService {
                         None => found_unrenderable_dir = true,
                     }
                 } else {
+                    if md.as_ref().is_some_and(|m| !m.is_file()) {
+                        last_miss = Some(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "Not a regular file",
+                        ));
+                        continue;
+                    }
+
                     match NamedFile::open(&path) {
                         Ok(_) if identity_not_acceptable => found_not_acceptable = true,
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
@@ -539,14 +570,17 @@ async fn find_compressed(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::{path::Path, process::Command};
 
     use actix_web::{
         http::{header, StatusCode},
         test, App,
     };
 
-    use crate::{Files, HiddenFilesPolicy};
+    use crate::{
+        fixtures::{dir, file, temp_dir},
+        Files, HiddenFilesPolicy,
+    };
 
     fn short_name(path: &Path) -> String {
         let output = Command::new("cmd")
@@ -581,17 +615,16 @@ mod tests {
     #[tokio::test(flavor = "local")]
     #[ignore = "requires an NTFS temporary directory with 8.3 name creation enabled"]
     async fn hidden_short_names() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join(".static");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("public.txt"), "public").unwrap();
-        fs::write(root.join(".env"), "secret").unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        fs::write(root.join(".git/config"), "secret").unwrap();
-        fs::write(root.join(".git/index.html"), "secret").unwrap();
-        fs::write(root.join(".git/only.gz"), "compressed secret").unwrap();
-        fs::create_dir(root.join(".git/empty")).unwrap();
-        fs::write(root.join(".config.gz"), "compressed secret").unwrap();
+        let temp = temp_dir([
+            file(".static/public.txt", "public"),
+            file(".static/.env", "secret"),
+            file(".static/.git/config", "secret"),
+            file(".static/.git/index.html", "secret"),
+            file(".static/.git/only.gz", "compressed secret"),
+            dir(".static/.git/empty"),
+            file(".static/.config.gz", "compressed secret"),
+        ]);
+        let root = temp.join(".static");
 
         let env = short_name(&root.join(".env"));
         let git = short_name(&root.join(".git"));

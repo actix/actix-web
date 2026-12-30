@@ -583,7 +583,7 @@ where
     ) -> Result<BodySize, DispatchError> {
         let this = self.project();
 
-        let size = body.size();
+        let size = res.head().body_size(body.size());
 
         this.codec
             .encode(Message::Item((res, size)), this.write_buf)
