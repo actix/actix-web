@@ -8,6 +8,12 @@ use crate::{
 };
 
 /// A timestamp with HTTP-style formatting and parsing.
+///
+/// # Supported range
+///
+/// Formatting and header conversion support dates from the Unix epoch (1970-01-01 00:00:00 UTC)
+/// up to, but not including, 10000-01-01 00:00:00 UTC. Values outside this range cause a panic
+/// when formatted with `Display` or converted with `try_into_value`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HttpDate(SystemTime);
 
@@ -25,6 +31,11 @@ impl FromStr for HttpDate {
 }
 
 impl fmt::Display for HttpDate {
+    /// Formats the date as an HTTP-date.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the date is before the Unix epoch or at or after 10000-01-01 UTC.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         httpdate::HttpDate::from(self.0).fmt(f)
     }
@@ -33,6 +44,11 @@ impl fmt::Display for HttpDate {
 impl TryIntoHeaderValue for HttpDate {
     type Error = InvalidHeaderValue;
 
+    /// Converts the date to a header value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the date is before the Unix epoch or at or after 10000-01-01 UTC.
     fn try_into_value(self) -> Result<HeaderValue, Self::Error> {
         let mut buf = BytesMut::with_capacity(DATE_VALUE_LENGTH);
         let mut wrt = MutWriter(&mut buf);
@@ -66,5 +82,47 @@ mod tests {
         assert_parsed_date!("Mon Nov  7 08:48:37 1994", nov_07);
 
         assert!("this-is-no-date".parse::<HttpDate>().is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn formatting_pre_epoch_date_panics() {
+        let before_epoch = HttpDate(SystemTime::UNIX_EPOCH - Duration::from_secs(1));
+        let _ = before_epoch.to_string();
+    }
+
+    /// Seconds from the Unix epoch to 10000-01-01 00:00:00 UTC.
+    const END_OF_RANGE_SECS: u64 = 253_402_300_800;
+
+    #[test]
+    fn try_into_value_converts_a_valid_date() {
+        let nov_07 = HttpDate(SystemTime::UNIX_EPOCH + Duration::from_secs(784198117));
+
+        let value = nov_07.try_into_value().unwrap();
+
+        assert_eq!(value, "Mon, 07 Nov 1994 08:48:37 GMT");
+    }
+
+    #[test]
+    fn try_into_value_converts_the_last_valid_second() {
+        let last = HttpDate(SystemTime::UNIX_EPOCH + Duration::from_secs(END_OF_RANGE_SECS - 1));
+
+        assert!(last.try_into_value().is_ok());
+    }
+
+    #[test]
+    #[should_panic]
+    fn try_into_value_panics_before_epoch() {
+        let before_epoch = HttpDate(SystemTime::UNIX_EPOCH - Duration::from_secs(1));
+
+        let _ = before_epoch.try_into_value();
+    }
+
+    #[test]
+    #[should_panic]
+    fn try_into_value_panics_at_end_of_range() {
+        let at_end = HttpDate(SystemTime::UNIX_EPOCH + Duration::from_secs(END_OF_RANGE_SECS));
+
+        let _ = at_end.try_into_value();
     }
 }
