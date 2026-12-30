@@ -105,6 +105,7 @@ pub enum GuardDetail {
 #[derive(Debug)]
 pub struct GuardContext<'a> {
     pub(crate) req: &'a ServiceRequest,
+    pub(crate) record_methods: bool,
 }
 
 impl<'a> GuardContext<'a> {
@@ -424,6 +425,10 @@ impl Guard for MethodGuard {
         // Only a method mismatch contributes to the fallback response's Allow header.
         if ctx.head().method == self.0 {
             return true;
+        }
+
+        if !ctx.record_methods {
+            return false;
         }
 
         let mut extensions = ctx.req_data_mut();

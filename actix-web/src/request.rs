@@ -17,7 +17,7 @@ use cookie::{Cookie, ParseError as CookieParseError};
 use smallvec::SmallVec;
 
 use crate::{
-    app_service::AppInitServiceState,
+    app_service::{AppInitServiceState, FallbackRouters, ServiceRouter},
     config::AppConfig,
     dev::{Extensions, Payload},
     error::UrlGenerationError,
@@ -51,6 +51,7 @@ pub(crate) struct HttpRequestInner {
     pub(crate) app_data: SmallVec<[Rc<Extensions>; 4]>,
     pub(crate) conn_data: Option<Rc<Extensions>>,
     pub(crate) extensions: Rc<RefCell<Extensions>>,
+    pub(crate) fallback_routers: RefCell<FallbackRouters>,
     app_state: Rc<AppInitServiceState>,
 }
 
@@ -77,6 +78,7 @@ impl HttpRequest {
                 app_data: data,
                 conn_data,
                 extensions,
+                fallback_routers: RefCell::new(SmallVec::new()),
             }),
         }
     }
@@ -233,6 +235,19 @@ impl HttpRequest {
     #[inline]
     pub(crate) fn resource_path(&self) -> &[u16] {
         &self.inner.resource_path
+    }
+
+    #[inline]
+    pub(crate) fn push_fallback_router(&self, router: Rc<ServiceRouter>, path_offset: usize) {
+        self.inner
+            .fallback_routers
+            .borrow_mut()
+            .push((router, path_offset));
+    }
+
+    #[inline]
+    pub(crate) fn take_fallback_routers(&self) -> FallbackRouters {
+        std::mem::take(&mut *self.inner.fallback_routers.borrow_mut())
     }
 
     #[inline]
@@ -720,6 +735,7 @@ impl Drop for HttpRequest {
                 // We can't use the same trick as req data because the conn_data is held by the
                 // dispatcher, too.
                 inner.conn_data = None;
+                inner.fallback_routers.get_mut().clear();
 
                 // a re-borrow of pool is necessary here.
                 let req = Rc::clone(&self.inner);

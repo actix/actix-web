@@ -1,7 +1,7 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
 use actix_http::Request;
-use actix_router::{Path, ResourceDef, Router, Url};
+use actix_router::{Path, ResourceDef, ResourceId, Router, Url};
 use actix_service::{boxed, fn_service, Service, ServiceFactory};
 use futures_core::future::LocalBoxFuture;
 use futures_util::future::join_all;
@@ -47,6 +47,7 @@ where
 }
 
 pub(crate) async fn default_handler(req: ServiceRequest) -> Result<ServiceResponse, Error> {
+    collect_fallback_methods(&req);
     let allowed = req.extensions().get::<RegisteredMethods>().cloned();
 
     let response = match allowed {
@@ -252,6 +253,7 @@ where
                 inner.head = head;
                 inner.conn_data = conn_data;
                 inner.extensions = extensions;
+                inner.fallback_routers.get_mut().clear();
                 req
             }
 
@@ -329,14 +331,68 @@ impl ServiceFactory<ServiceRequest> for AppRoutingFactory {
                 })
                 .finish();
 
-            Ok(AppRouting { router, default })
+            Ok(AppRouting {
+                router: Rc::new(router),
+                default,
+            })
         })
+    }
+}
+
+pub(crate) type ServiceRouter = Router<BoxedHttpService, Vec<Box<dyn Guard>>>;
+pub(crate) type FallbackRouters = smallvec::SmallVec<[(Rc<ServiceRouter>, usize); 2]>;
+
+pub(crate) fn recognize_service<'r>(
+    router: &'r Rc<ServiceRouter>,
+    req: &mut ServiceRequest,
+) -> Option<(&'r BoxedHttpService, ResourceId)> {
+    let path_offset = req
+        .match_info()
+        .as_str()
+        .len()
+        .saturating_sub(req.match_info().unprocessed().len());
+
+    let mut saw_guard_rejection = false;
+    let res = router.recognize_fn(req, |req, guards| {
+        let guard_ctx = req.guard_ctx_no_record();
+        if guards.iter().all(|guard| guard.check(&guard_ctx)) {
+            true
+        } else {
+            saw_guard_rejection = true;
+            false
+        }
+    });
+
+    if saw_guard_rejection {
+        req.push_fallback_router(Rc::clone(router), path_offset);
+    }
+
+    res
+}
+
+pub(crate) fn collect_fallback_methods(req: &ServiceRequest) {
+    let fallbacks = req.take_fallback_routers();
+    if fallbacks.is_empty() {
+        return;
+    }
+
+    let full_path = req.match_info().as_str();
+    let guard_ctx = req.guard_ctx();
+
+    for (router, path_offset) in fallbacks {
+        let Some(path) = full_path.get(path_offset..) else {
+            continue;
+        };
+
+        for (_, _, guards) in router.matching_routes(path) {
+            let _ = guards.iter().all(|guard| guard.check(&guard_ctx));
+        }
     }
 }
 
 /// The Actix Web router default entry point.
 pub struct AppRouting {
-    router: Router<BoxedHttpService, Vec<Box<dyn Guard>>>,
+    router: Rc<ServiceRouter>,
     default: BoxedHttpService,
 }
 
@@ -348,10 +404,7 @@ impl Service<ServiceRequest> for AppRouting {
     actix_service::always_ready!();
 
     fn call(&self, mut req: ServiceRequest) -> Self::Future {
-        let res = self.router.recognize_fn(&mut req, |req, guards| {
-            let guard_ctx = req.guard_ctx();
-            guards.iter().all(|guard| guard.check(&guard_ctx))
-        });
+        let res = recognize_service(&self.router, &mut req);
 
         if let Some((srv, info)) = res {
             req.push_resource_id(info.0);
@@ -403,7 +456,9 @@ mod tests {
     use actix_service::Service;
 
     use crate::{
-        test::{init_service, TestRequest},
+        guard,
+        http::{header, StatusCode},
+        test::{call_service, init_service, TestRequest},
         web, App, HttpResponse,
     };
 
@@ -536,5 +591,37 @@ mod tests {
 
             assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn resource_fallback_ignores_unrelated_route_methods() {
+        let app = init_service(
+            App::new()
+                .route("/unrelated", web::delete().to(HttpResponse::Ok))
+                .route("/items", web::post().to(HttpResponse::Ok))
+                .service(
+                    web::resource("/items").route(
+                        web::get()
+                            .guard(guard::Header("x-ver", "1"))
+                            .to(HttpResponse::Ok),
+                    ),
+                )
+                .service(
+                    web::resource("/only-guarded").route(
+                        web::get()
+                            .guard(guard::Header("x-ver", "1"))
+                            .to(HttpResponse::Ok),
+                    ),
+                ),
+        )
+        .await;
+
+        let res = call_service(&app, TestRequest::get().uri("/items").to_request()).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(res.headers().get(header::ALLOW).unwrap(), "POST");
+
+        let res = call_service(&app, TestRequest::get().uri("/only-guarded").to_request()).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(!res.headers().contains_key(header::ALLOW));
     }
 }

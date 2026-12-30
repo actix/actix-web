@@ -42,9 +42,9 @@ impl<T, U> Router<T, U> {
     /// Finds the value in the router that matches a given [routing resource](Resource) and passes
     /// an additional predicate check using context data.
     ///
-    /// Similar to [`recognize`](Self::recognize). However, before accepting the route as matched,
-    /// the `check` closure is executed, passing the resource and each route's context data. If the
-    /// closure returns true then the match result is stored into `resource` and a reference to
+    /// The `check` closure is executed first for each candidate route, passing the resource and
+    /// the route's context data. If the closure returns true and the resource path matches the
+    /// route definition, dynamic match segments are stored into `resource` and a reference to
     /// the matched _value_ is returned.
     pub fn recognize_fn<R, F>(&self, resource: &mut R, mut check: F) -> Option<(&T, ResourceId)>
     where
@@ -52,7 +52,11 @@ impl<T, U> Router<T, U> {
         F: FnMut(&R, &U) -> bool,
     {
         for (rdef, val, ctx) in self.routes.iter() {
-            if rdef.capture_match_info_fn(resource, |res| check(res, ctx)) {
+            if !check(resource, ctx) {
+                continue;
+            }
+
+            if rdef.capture_match_info(resource) {
                 return Some((val, ResourceId(rdef.id())));
             }
         }
@@ -72,12 +76,27 @@ impl<T, U> Router<T, U> {
         F: FnMut(&R, &U) -> bool,
     {
         for (rdef, val, ctx) in self.routes.iter_mut() {
-            if rdef.capture_match_info_fn(resource, |res| check(res, ctx)) {
+            if !check(resource, ctx) {
+                continue;
+            }
+
+            if rdef.capture_match_info(resource) {
                 return Some((val, ResourceId(rdef.id())));
             }
         }
 
         None
+    }
+
+    /// Iterates over routes whose [`ResourceDef`] matches `path`, in registration order.
+    pub fn matching_routes<'a, 'p>(
+        &'a self,
+        path: &'p str,
+    ) -> impl Iterator<Item = (&'a ResourceDef, &'a T, &'a U)> + use<'a, 'p, T, U> {
+        self.routes
+            .iter()
+            .filter(move |(rdef, _, _)| rdef.is_match(path))
+            .map(|(rdef, val, ctx)| (rdef, val, ctx))
     }
 }
 
@@ -320,6 +339,40 @@ mod tests {
     }
 
     #[test]
+    fn recognize_fn_routes_by_context_guard() {
+        // Simulates Method / Virtual Host dispatch on identical paths
+        let mut builder = Router::<&'static str, &'static str>::build();
+        *builder.path("/users/{id}", "get_handler").2 = "GET";
+        *builder.path("/users/{id}", "post_handler").2 = "POST";
+        let router = builder.finish();
+
+        let mut path = Path::new("/users/42");
+        let (val, _) = router
+            .recognize_fn(&mut path, |_, method| *method == "POST")
+            .unwrap();
+
+        assert_eq!(*val, "post_handler");
+        assert_eq!(path.get("id").unwrap(), "42");
+    }
+
+    #[test]
+    fn recognize_fn_rejects_malformed_request_path() {
+        let mut builder = Router::<&'static str, &'static str>::build();
+        *builder.path("/users/{id:[0-9]+}", "get_user").2 = "GET";
+        let router = builder.finish();
+
+        let mut malformed_path = Path::new("/users/not-a-number");
+        assert!(router
+            .recognize_fn(&mut malformed_path, |_, method| *method == "GET")
+            .is_none());
+
+        let mut malformed_path2 = Path::new("/users/42/extra/garbage");
+        assert!(router
+            .recognize_fn(&mut malformed_path2, |_, method| *method == "GET")
+            .is_none());
+    }
+
+    #[test]
     fn recognize_mut_fn_returns_mutable_values() {
         let mut builder = Router::<u8, bool>::build();
         let (resource, _, context) = builder.prefix("/prefix", 2);
@@ -338,5 +391,21 @@ mod tests {
         let mut path = Path::new("/prefix/child");
         let (value, _) = router.recognize(&mut path).unwrap();
         assert_eq!(*value, 9);
+    }
+
+    #[test]
+    fn matching_routes_yields_only_path_matches_in_order() {
+        let mut builder = Router::<&'static str, &'static str>::build();
+        *builder.path("/items", "get_items").2 = "GET";
+        *builder.path("/other", "post_other").2 = "POST";
+        *builder.prefix("/items", "prefix_items").2 = "DELETE";
+        let router = builder.finish();
+
+        let matches: Vec<_> = router
+            .matching_routes("/items")
+            .map(|(_, val, ctx)| (*val, *ctx))
+            .collect();
+        assert_eq!(matches, [("get_items", "GET"), ("prefix_items", "DELETE")]);
+        assert_eq!(router.matching_routes("/missing").count(), 0);
     }
 }

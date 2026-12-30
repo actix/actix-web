@@ -19,6 +19,7 @@ use actix_service::{
 use cookie::{Cookie, ParseError as CookieParseError};
 
 use crate::{
+    app_service::{FallbackRouters, ServiceRouter},
     config::{AppConfig, AppService},
     dev::ensure_leading_slash,
     guard::{Guard, GuardContext},
@@ -450,10 +451,32 @@ impl ServiceRequest {
         self.req.resource_path()
     }
 
+    #[inline]
+    pub(crate) fn push_fallback_router(&self, router: Rc<ServiceRouter>, path_offset: usize) {
+        self.req.push_fallback_router(router, path_offset);
+    }
+
+    #[inline]
+    pub(crate) fn take_fallback_routers(&self) -> FallbackRouters {
+        self.req.take_fallback_routers()
+    }
+
     /// Creates a context object for use with a routing [guard](crate::guard).
     #[inline]
     pub fn guard_ctx(&self) -> GuardContext<'_> {
-        GuardContext { req: self }
+        GuardContext {
+            req: self,
+            record_methods: true,
+        }
+    }
+
+    /// Creates a guard context that skips recording rejected HTTP methods into request extensions.
+    #[inline]
+    pub(crate) fn guard_ctx_no_record(&self) -> GuardContext<'_> {
+        GuardContext {
+            req: self,
+            record_methods: false,
+        }
     }
 }
 

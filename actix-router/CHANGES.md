@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Optimize `Router::recognize_fn` and `Router::recognize_mut_fn` by evaluating guard predicates before dynamic path matching.
+- Decouple `ResourceDef::capture_match_info` from `capture_match_info_fn` to eliminate dummy closure overhead.
+- Auto-detect slash-bounded dynamic routes to bypass regex DFA execution via fast-path segment slicing.
+- Add `Router::matching_routes()` method.
+
 ## 0.5.10
 
 - The router no longer decodes path parameters twice when a bare `%` precedes encoded hex digits.

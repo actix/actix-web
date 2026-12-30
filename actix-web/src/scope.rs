@@ -521,13 +521,16 @@ impl ServiceFactory<ServiceRequest> for ScopeFactory {
                 })
                 .finish();
 
-            Ok(ScopeService { router, default })
+            Ok(ScopeService {
+                router: Rc::new(router),
+                default,
+            })
         })
     }
 }
 
 pub struct ScopeService {
-    router: Router<BoxedHttpService, Vec<Box<dyn Guard>>>,
+    router: Rc<crate::app_service::ServiceRouter>,
     default: BoxedHttpService,
 }
 
@@ -539,10 +542,7 @@ impl Service<ServiceRequest> for ScopeService {
     actix_service::always_ready!();
 
     fn call(&self, mut req: ServiceRequest) -> Self::Future {
-        let res = self.router.recognize_fn(&mut req, |req, guards| {
-            let guard_ctx = req.guard_ctx();
-            guards.iter().all(|guard| guard.check(&guard_ctx))
-        });
+        let res = crate::app_service::recognize_service(&self.router, &mut req);
 
         if let Some((srv, info)) = res {
             req.push_resource_id(info.0);
@@ -794,8 +794,13 @@ mod tests {
     async fn test_scope_guard_preserves_allowed_methods_from_matching_paths() {
         let srv = init_service(
             App::new()
+                .route("/unrelated", web::delete().to(HttpResponse::Ok))
                 .route("/app/items", web::post().to(HttpResponse::Ok))
-                .service(web::scope("/app").guard(guard::Get())),
+                .service(
+                    web::scope("/app")
+                        .guard(guard::Get())
+                        .route("/other", web::put().to(HttpResponse::Ok)),
+                ),
         )
         .await;
 
@@ -803,6 +808,11 @@ mod tests {
         let resp = call_service(&srv, req).await;
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(resp.headers().get(header::ALLOW).unwrap(), "POST");
+
+        let req = TestRequest::get().uri("/app/missing").to_request();
+        let resp = call_service(&srv, req).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert!(!resp.headers().contains_key(header::ALLOW));
     }
 
     #[tokio::test(flavor = "local")]

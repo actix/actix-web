@@ -72,6 +72,7 @@ impl Resource {
             default: boxed::factory(fn_service(|req: ServiceRequest| async {
                 use crate::HttpMessage as _;
 
+                crate::app_service::collect_fallback_methods(&req);
                 let allowed = req.extensions().get::<guard::RegisteredMethods>().cloned();
 
                 if let Some(methods) = allowed {
