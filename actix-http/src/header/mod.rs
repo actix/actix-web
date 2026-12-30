@@ -55,8 +55,8 @@ pub use self::{
     },
     utils::{
         display_comma_delimited, display_parameter_value, fmt_comma_delimited,
-        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token,
-        parse_parameter_value,
+        from_comma_delimited, from_one_raw_str, http_percent_encode, is_token, list_elements,
+        parse_parameter_value, split_value,
     },
 };
 

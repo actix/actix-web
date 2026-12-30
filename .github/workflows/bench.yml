@@ -69,13 +69,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: nightly
           cache: true
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.10
         with:
           tool: cargo-codspeed
 
@@ -111,13 +111,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: nightly
           cache: false
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.10
         with:
           tool: cargo-codspeed
 
@@ -131,7 +131,7 @@ jobs:
         run: tar --zstd -xf benchmarks.tar.zst
 
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@v5.8.1
+        uses: CodSpeedHQ/action@v5.8.3
         env:
           DIVAN_MIN_TIME: "1"
           DIVAN_MAX_TIME: "1"

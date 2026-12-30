@@ -2,12 +2,24 @@
 
 ## Unreleased
 
-- Stop `ChunkedReadFile` from panicking when polled again after a read error.
-- Apply `Files::path_filter()` to default directory listings. [#3207]
-- Apply `Files::path_filter()` to index files before serving them for directory requests.
-- Use an ASCII fallback for the `Content-Disposition` filename of a `NamedFile`. Replace non-ASCII characters and ASCII controls except horizontal tabs with `_` and preserve the original name in `filename*`. This prevents HTTP 500 responses for filenames with invalid control characters. Requires the next `actix-web` release for `ContentDisposition::inline()`.
+- The `Files` service now returns an empty `403` for permission errors and an empty `500` for other unexpected file access errors. Neither error triggers a fallback handler or directory listing.
+- The `Files` service now calls the default handler for directories when it cannot serve an index or a listing.
+- The `NamedFile::open()` constructor and `Files` service now reject FIFOs and other non-regular files before opening them so requests do not block worker threads.
+- The `NamedFile::from_file()` and `NamedFile::open()` constructors now reject directories and other non-regular files instead of failing mid-response. The `Files::index_file()` method now treats a directory index path as unavailable instead of serving it or returning an internal server error.
+- Default directory listings now keep entry links on the same origin when the request path starts with multiple slashes or a leading backslash.
+- Use strict RFC 9110 `Range` parsing via `http-range` 0.1.7, clamping overflowing byte positions and rejecting empty range-sets.
+- The `Files::try_compressed()` method now includes `Vary: accept-encoding` on uncompressed fallbacks and returns `406 Not Acceptable` when `Accept-Encoding` rejects `identity` and no acceptable compressed file exists.
+- Omit `Content-Type`, `Content-Disposition`, `Content-Encoding`, and `Accept-Ranges` from `304`, `400`, `412`, and `416` responses when serving a `NamedFile`, while retaining validators on `412`/`416` and `ETag` (or `Last-Modified` without `ETag`) on `304`.
 
-[#3207]: https://github.com/actix/actix-web/issues/3207
+## 0.7.11
+
+- The `Files::redirect_to_slash_directory()` method now keeps redirects on the same origin even with multiple leading slashes.
+- The `Files::path_filter()` method now filters index files served for directory requests.
+- The `Files::path_filter()` method now filters default directory listings.
+- The `NamedFile` responder now avoids HTTP 500 errors for filenames with control characters. In `Content-Disposition`, `filename` replaces non-ASCII and control characters except horizontal tabs with `_`, and `filename*` preserves the original.
+- The `ChunkedReadFile` stream no longer panics when polled after a read error.
+- Directory listing links now preserve percent-encoded paths.
+- Directory listing titles and headings now show decoded paths.
 
 ## 0.7.10
 

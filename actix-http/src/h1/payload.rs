@@ -242,9 +242,10 @@ impl Inner {
 
     fn close_sender(&mut self) {
         if !self.sender_closed {
-            self.sender_closed = true;
-            self.set_error(PayloadError::Incomplete(None));
+            self.err = Some(PayloadError::Incomplete(None));
         }
+
+        self.feed_eof();
     }
 
     #[inline]
@@ -307,7 +308,7 @@ mod tests {
         task::{spawn_local, JoinHandle},
         time::timeout,
     };
-    use tokio_test::assert_pending;
+    use tokio_test::{assert_pending, assert_ready};
 
     use super::*;
 
@@ -404,6 +405,35 @@ mod tests {
         rx.await.unwrap();
         drop(sender);
         timeout(WAKE_TIMEOUT, handle).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn sender_drop_ends_payload_after_incomplete_error() {
+        let (sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        drop(sender);
+
+        assert!(matches!(
+            payload.poll_next_unpin(&mut cx),
+            Poll::Ready(Some(Err(PayloadError::Incomplete(None))))
+        ));
+        assert!(assert_ready!(payload.poll_next_unpin(&mut cx)).is_none());
+    }
+
+    #[test]
+    fn sender_drop_ends_payload_after_explicit_error() {
+        let (mut sender, mut payload) = Payload::create(false);
+        let mut cx = noop_context();
+
+        sender.set_error(PayloadError::Overflow);
+        drop(sender);
+
+        assert!(matches!(
+            payload.poll_next_unpin(&mut cx),
+            Poll::Ready(Some(Err(PayloadError::Overflow)))
+        ));
+        assert!(assert_ready!(payload.poll_next_unpin(&mut cx)).is_none());
     }
 
     #[tokio::test(flavor = "local")]

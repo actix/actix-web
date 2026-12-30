@@ -1,6 +1,5 @@
 use std::{
-    fs::Metadata,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -71,7 +70,7 @@ pub struct NamedFile {
     file: File,
     path: PathBuf,
     modified: Option<SystemTime>,
-    pub(crate) md: Metadata,
+    pub(crate) md: fs::Metadata,
     pub(crate) flags: Flags,
     pub(crate) status_code: StatusCode,
     pub(crate) content_type: Mime,
@@ -117,13 +116,41 @@ pub(crate) fn get_content_type_and_disposition(
     Ok((ct, cd))
 }
 
+/// Checks that the metadata describes a regular file.
+///
+/// # Errors
+///
+/// Returns `IsADirectory` for directories and `InvalidInput` for other non-regular files.
+fn guard_regular_file(md: &fs::Metadata) -> io::Result<()> {
+    if md.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+
+    if !md.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NamedFile only supports regular files",
+        ));
+    }
+
+    Ok(())
+}
+
 impl NamedFile {
     /// Creates an instance from a previously opened file.
     ///
     /// The given `path` need not exist and is only used to determine the `ContentType` and
     /// `ContentDisposition` headers.
     ///
+    /// # Errors
+    ///
+    /// - Propagates errors from [`File::metadata()`].
+    /// - Returns [`io::ErrorKind::IsADirectory`] if `file` is a directory.
+    /// - Returns [`io::ErrorKind::InvalidInput`] for other non-regular files, such as named pipes
+    ///   and devices, or if `path` has no filename.
+    ///
     /// # Examples
+    ///
     /// ```ignore
     /// use std::{
     ///     io::{self, Write as _},
@@ -139,13 +166,14 @@ impl NamedFile {
     /// Ok(())
     /// ```
     pub fn from_file<P: AsRef<Path>>(file: File, path: P) -> io::Result<NamedFile> {
+        let md = file.metadata()?;
+        guard_regular_file(&md)?;
+
         let path = path.as_ref().to_path_buf();
 
         // Get the name of the file and use it to construct default Content-Type
         // and Content-Disposition values
         let (content_type, content_disposition) = get_content_type_and_disposition(&path)?;
-
-        let md = file.metadata()?;
 
         let modified = md.modified().ok();
         let encoding = None;
@@ -166,12 +194,21 @@ impl NamedFile {
 
     /// Attempts to open a file in read-only mode.
     ///
+    /// # Errors
+    ///
+    /// - Returns [`io::ErrorKind::IsADirectory`] if `path` points to a directory.
+    /// - Returns [`io::ErrorKind::InvalidInput`] if `path` points to any other non-regular file.
+    /// - Propagates errors from [`fs::metadata()`], [`File::open()`], and [`Self::from_file()`].
+    ///
     /// # Examples
     /// ```
     /// use actix_files::NamedFile;
     /// let file = NamedFile::open("foo.txt");
     /// ```
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<NamedFile> {
+        // Read metadata before opening so FIFOs and device nodes do not block in open().
+        guard_regular_file(&fs::metadata(&path)?)?;
+
         let file = File::open(&path)?;
         Self::from_file(file, path)
     }
@@ -211,7 +248,7 @@ impl NamedFile {
 
     /// Returns the filesystem metadata associated with this file.
     #[inline]
-    pub fn metadata(&self) -> &Metadata {
+    pub fn metadata(&self) -> &fs::Metadata {
         &self.md
     }
 
@@ -483,38 +520,23 @@ impl NamedFile {
 
         let mut res = HttpResponse::build(self.status_code);
 
-        let ct = if self.flags.contains(Flags::PREFER_UTF8) {
-            equiv_utf8_text(self.content_type.clone())
-        } else {
-            self.content_type
-        };
-
-        res.insert_header((header::CONTENT_TYPE, ct.to_string()));
-
-        if self.flags.contains(Flags::CONTENT_DISPOSITION) {
-            res.insert_header((
-                header::CONTENT_DISPOSITION,
-                self.content_disposition.to_string(),
-            ));
-        }
-
-        if let Some(current_encoding) = self.encoding {
-            res.insert_header((header::CONTENT_ENCODING, current_encoding.as_str()));
-        }
-
-        if let Some(lm) = last_modified {
-            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
-        }
-
-        if let Some(etag) = &etag {
-            res.insert_header((header::ETAG, etag.to_string()));
-        }
-
-        res.insert_header((header::ACCEPT_RANGES, "bytes"));
-
         if precondition_failed || (not_modified && !is_get_or_head) {
+            if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            }
+
             return res.status(StatusCode::PRECONDITION_FAILED).finish();
         } else if not_modified {
+            if let Some(etag) = &etag {
+                res.insert_header((header::ETAG, etag.to_string()));
+            } else if let Some(lm) = last_modified {
+                res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+            }
+
             return res
                 .status(StatusCode::NOT_MODIFIED)
                 .body(body::None::new())
@@ -543,26 +565,70 @@ impl NamedFile {
             })
         {
             if let Ok(ranges_header) = ranges.to_str() {
-                if let Some(range) = HttpRange::parse(ranges_header, length)
-                    .ok()
-                    .and_then(|ranges| ranges.first().copied())
-                {
-                    ranged_req = true;
-                    length = range.length;
-                    offset = range.start;
+                match HttpRange::parse(ranges_header, length) {
+                    Ok(ranges) => {
+                        if let Some(range) = ranges.first().copied() {
+                            ranged_req = true;
+                            length = range.length;
+                            offset = range.start;
 
-                    res.insert_header((
-                        header::CONTENT_RANGE,
-                        format!("bytes {}-{}/{}", offset, offset + length - 1, self.md.len()),
-                    ));
-                } else {
-                    res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
-                    return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
-                };
+                            res.insert_header((
+                                header::CONTENT_RANGE,
+                                format!(
+                                    "bytes {}-{}/{}",
+                                    offset,
+                                    offset + length - 1,
+                                    self.md.len()
+                                ),
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(lm) = last_modified {
+                            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+                        }
+
+                        if let Some(etag) = &etag {
+                            res.insert_header((header::ETAG, etag.to_string()));
+                        }
+
+                        res.insert_header((header::CONTENT_RANGE, format!("bytes */{}", length)));
+                        return res.status(StatusCode::RANGE_NOT_SATISFIABLE).finish();
+                    }
+                }
             } else {
                 return res.status(StatusCode::BAD_REQUEST).finish();
             };
         };
+
+        let ct = if self.flags.contains(Flags::PREFER_UTF8) {
+            equiv_utf8_text(self.content_type.clone())
+        } else {
+            self.content_type
+        };
+
+        res.insert_header((header::CONTENT_TYPE, ct.to_string()));
+
+        if self.flags.contains(Flags::CONTENT_DISPOSITION) {
+            res.insert_header((
+                header::CONTENT_DISPOSITION,
+                self.content_disposition.to_string(),
+            ));
+        }
+
+        if let Some(current_encoding) = self.encoding {
+            res.insert_header((header::CONTENT_ENCODING, current_encoding.as_str()));
+        }
+
+        if let Some(lm) = last_modified {
+            res.insert_header((header::LAST_MODIFIED, lm.to_string()));
+        }
+
+        if let Some(etag) = &etag {
+            res.insert_header((header::ETAG, etag.to_string()));
+        }
+
+        res.insert_header((header::ACCEPT_RANGES, "bytes"));
 
         let reader = chunked::new_chunked_read(length, offset, self.file, self.read_mode_threshold);
 
@@ -702,7 +768,42 @@ impl HttpServiceFactory for NamedFile {
 
 #[cfg(test)]
 mod tests {
+    use actix_web::test::TestRequest;
+
     use super::*;
+    #[cfg(unix)]
+    use crate::fixtures::{dir, fifo};
+    use crate::fixtures::{file, temp_dir};
+
+    #[cfg(unix)]
+    #[test]
+    fn named_file_rejects_directory() {
+        let dir = temp_dir([dir("src")]);
+        let src = dir.join("src");
+
+        let err = NamedFile::open(".").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let err = NamedFile::open(&src).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let dir = File::open(".").unwrap();
+        let err = NamedFile::from_file(dir, "dir").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+
+        let dir = File::open(src).unwrap();
+        let err = NamedFile::from_file(dir, "src").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_file_rejects_fifo_without_blocking() {
+        let dir = temp_dir([fifo("my_pipe")]);
+
+        let err = NamedFile::open(dir.join("my_pipe")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
 
     #[test]
     fn etag_handles_minimum_unix_timestamp() {
@@ -712,10 +813,11 @@ mod tests {
             return;
         };
 
-        let mut file = NamedFile::from_file(tempfile::tempfile().unwrap(), "file.txt").unwrap();
+        let dir = temp_dir([file("file.txt", "")]);
+        let mut file = NamedFile::open(dir.join("file.txt")).unwrap();
         file.modified = Some(mtime);
 
-        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+        let res = file.into_response(&TestRequest::default().to_http_request());
         let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap();
         assert!(etag.ends_with(":8000000000000000:0\""));
     }
@@ -746,7 +848,7 @@ mod tests {
         )
         .unwrap();
 
-        let res = file.into_response(&actix_web::test::TestRequest::default().to_http_request());
+        let res = file.into_response(&TestRequest::default().to_http_request());
 
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(
@@ -763,17 +865,12 @@ mod tests {
     )]
     #[tokio::test(flavor = "local")]
     async fn if_none_match_does_not_match_a_different_file_with_same_size_and_mtime() {
-        use std::fs;
-
-        use actix_web::{body::to_bytes, test::TestRequest};
+        use actix_web::body::to_bytes;
         use filetime::{set_file_mtime, FileTime};
 
-        let dir = tempfile::tempdir().unwrap();
-        let first_path = dir.path().join("first.txt");
-        let second_path = dir.path().join("second.txt");
-
-        fs::write(&first_path, b"first").unwrap();
-        fs::write(&second_path, b"other").unwrap();
+        let dir = temp_dir([file("first.txt", "first"), file("second.txt", "other")]);
+        let first_path = dir.join("first.txt");
+        let second_path = dir.join("second.txt");
 
         let mtime = FileTime::from_unix_time(1_600_000_000, 0);
 

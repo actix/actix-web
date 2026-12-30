@@ -5,13 +5,13 @@ use actix_http::{
     header::{HeaderValue, HOST},
     RequestHead, Response,
 };
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use divan::{AllocProfiler, Bencher};
 
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_decode_request_head(b: Bencher<'_, '_>) {
     let mut codec = Codec::default();
 
@@ -19,7 +19,7 @@ fn actix_http_h1_decode_request_head(b: Bencher<'_, '_>) {
         .bench_local_refs(|src| codec.decode(src).unwrap().unwrap());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_encode_request_head(b: Bencher<'_, '_>) {
     let mut codec = ClientCodec::default();
     let mut dst = BytesMut::with_capacity(256);
@@ -37,7 +37,7 @@ fn actix_http_h1_encode_request_head(b: Bencher<'_, '_>) {
     });
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 16)]
 fn actix_http_h1_decode_response_head(b: Bencher<'_, '_>) {
     let mut codec = ClientCodec::default();
 
@@ -45,7 +45,7 @@ fn actix_http_h1_decode_response_head(b: Bencher<'_, '_>) {
         .bench_local_refs(|src| codec.decode(src).unwrap().unwrap());
 }
 
-#[divan::bench]
+#[divan::bench(sample_size = 128)]
 fn actix_http_h1_encode_response_head(b: Bencher<'_, '_>) {
     let mut codec = Codec::default();
     let mut dst = BytesMut::with_capacity(256);
@@ -56,6 +56,47 @@ fn actix_http_h1_encode_response_head(b: Bencher<'_, '_>) {
             codec.encode(msg, &mut dst).unwrap();
             divan::black_box(dst.as_ref());
         });
+}
+
+const CHUNK: Bytes = Bytes::from_static(&[b'x'; 64]);
+
+fn chunked_response_codec() -> Codec {
+    let mut codec = Codec::default();
+
+    // Start one chunked response outside the timed loop. Each iteration continues the same body.
+    let head = Message::Item((Response::ok().drop_body(), BodySize::Stream));
+    codec.encode(head, &mut BytesMut::new()).unwrap();
+
+    codec
+}
+
+#[divan::bench(sample_size = 4)]
+fn actix_http_h1_encode_chunked_response_reused(b: Bencher<'_, '_>) {
+    let mut codec = chunked_response_codec();
+    let mut dst = BytesMut::with_capacity(8192);
+
+    // All 64 chunks fit in the buffer, including their framing.
+    b.bench_local(|| {
+        dst.clear();
+
+        for _ in 0..64 {
+            codec.encode(Message::Chunk(Some(CHUNK)), &mut dst).unwrap();
+        }
+
+        divan::black_box(dst.as_ref());
+    });
+}
+
+#[divan::bench(sample_size = 16)]
+fn actix_http_h1_encode_chunked_response_fresh(b: Bencher<'_, '_>) {
+    let mut codec = chunked_response_codec();
+
+    // Include buffer allocation and growth for a single chunk.
+    b.bench_local(|| {
+        let mut dst = BytesMut::new();
+        codec.encode(Message::Chunk(Some(CHUNK)), &mut dst).unwrap();
+        divan::black_box(dst.as_ref());
+    });
 }
 
 #[actix_rt::main]

@@ -159,11 +159,13 @@ impl ResponseBuilder {
         V: TryIntoHeaderValue,
     {
         if let Some(parts) = self.inner() {
-            parts.set_connection_type(ConnectionType::Upgrade);
-        }
-
-        if let Ok(value) = value.try_into_value() {
-            self.insert_header((header::UPGRADE, value));
+            match value.try_into_value() {
+                Ok(value) => {
+                    parts.set_connection_type(ConnectionType::Upgrade);
+                    parts.headers.insert(header::UPGRADE, value);
+                }
+                Err(err) => self.set_error(err.into()),
+            }
         }
 
         self
@@ -303,6 +305,10 @@ impl<'a> From<&'a ResponseHead> for ResponseBuilder {
         msg.version = head.version;
         msg.reason = head.reason;
 
+        if let Some(ty) = head.conn_type() {
+            msg.set_connection_type(ty);
+        }
+
         for (k, v) in head.headers.iter() {
             msg.headers.append(k.clone(), v.clone());
         }
@@ -385,6 +391,16 @@ mod tests {
     }
 
     #[test]
+    fn test_upgrade_invalid_header_value() {
+        let resp = Response::build(StatusCode::SWITCHING_PROTOCOLS)
+            .upgrade("web\nsocket")
+            .finish();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!resp.upgrade());
+    }
+
+    #[test]
     fn test_force_close() {
         let resp = Response::build(StatusCode::OK).force_close().finish();
         assert!(!resp.keep_alive());
@@ -401,6 +417,26 @@ mod tests {
             .content_type(mime::TEXT_JAVASCRIPT)
             .body(Bytes::new());
         assert_eq!(resp.headers().get(CONTENT_TYPE).unwrap(), "text/javascript");
+    }
+
+    #[test]
+    fn from_head_preserves_connection_type() {
+        for ty in [
+            None,
+            Some(ConnectionType::Close),
+            Some(ConnectionType::KeepAlive),
+            Some(ConnectionType::Upgrade),
+        ] {
+            let mut head = ResponseHead::new(StatusCode::OK);
+            if let Some(ty) = ty {
+                head.set_connection_type(ty);
+            }
+
+            let res = ResponseBuilder::from(&head).finish();
+
+            assert_eq!(res.head().connection_type(), head.connection_type());
+            assert_eq!(res.head().conn_type(), ty);
+        }
     }
 
     #[test]

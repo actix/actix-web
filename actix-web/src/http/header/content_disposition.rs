@@ -21,21 +21,11 @@ use regex_lite::Regex;
 use super::{ExtendedValue, Header, TryIntoHeaderValue, Writer};
 use crate::http::header;
 
-/// Split at the index of the first `needle` if it exists or at the end.
-fn split_once(haystack: &str, needle: char) -> (&str, &str) {
-    haystack.find(needle).map_or_else(
-        || (haystack, ""),
-        |sc| {
-            let (first, last) = haystack.split_at(sc);
-            (first, last.split_at(1).1)
-        },
-    )
-}
-
 /// Split at the index of the first `needle` if it exists or at the end, trim the right of the
 /// first part and the left of the last part.
 fn split_once_and_trim(haystack: &str, needle: char) -> (&str, &str) {
-    let (first, last) = split_once(haystack, needle);
+    let (first, last) = haystack.split_once(needle).unwrap_or((haystack, ""));
+
     (first.trim_end(), last.trim_start())
 }
 
@@ -406,6 +396,11 @@ impl ContentDisposition {
         };
 
         while !left.is_empty() {
+            if let Some(rest) = left.strip_prefix(';') {
+                left = rest.trim_start();
+                continue;
+            }
+
             let (param_name, new_left) = split_once_and_trim(left, '=');
             if param_name.is_empty() || param_name == "*" || new_left.is_empty() {
                 return Err(crate::error::ParseError::Header);
@@ -447,7 +442,9 @@ impl ContentDisposition {
                         }
                     }
                     left = &left[end.ok_or(crate::error::ParseError::Header)? + 1..];
-                    left = split_once(left, ';').1.trim_start();
+                    left = left
+                        .split_once(';')
+                        .map_or("", |(_, rest)| rest.trim_start());
                     // In fact, it should not be Err if the above code is correct.
                     String::from_utf8(quoted_string)
                         .map_err(|_| crate::error::ParseError::Header)?
@@ -960,6 +957,20 @@ mod tests {
             ))],
         };
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_from_raw_empty_parameters() {
+        for (raw, filename) in [
+            ("attachment;; filename=\"x.pdf\"", "x.pdf"),
+            ("attachment; ; filename=\"x.pdf\"", "x.pdf"),
+            ("form-data; name=a;; filename=b", "b"),
+            ("attachment; ;;\tfilename=\"a;;b\";;", "a;;b"),
+        ] {
+            let parsed = ContentDisposition::from_raw(&HeaderValue::from_static(raw)).unwrap();
+
+            assert_eq!(parsed.get_filename(), Some(filename), "{raw}");
+        }
     }
 
     #[test]

@@ -105,14 +105,31 @@ impl HttpRequest {
         &self.head().uri
     }
 
-    /// Returns request's original full URL.
+    /// Reconstructs the full request URL on a best-effort basis.
     ///
-    /// Reconstructed URL is best-effort, using [`connection_info`](HttpRequest::connection_info())
-    /// to get forwarded scheme & host.
+    /// Uses [`connection_info()`](Self::connection_info) to determine the scheme and host.
+    ///
+    /// # Security
+    ///
+    /// Treat the reconstructed URL as untrusted input. Clients can supply the scheme and host in
+    /// request headers or the request URI. Even if the host is allowed, a malformed scheme can
+    /// change the parsed host or path. Invalid input can also cause this method to panic.
+    ///
+    /// Check [`ConnectionInfo::scheme()`] and [`ConnectionInfo::host()`] against allowed values
+    /// before calling this method. Checking the scheme and host of the returned URL cannot tell
+    /// you whether its path matches the request path.
+    ///
+    /// If you use a reverse proxy, configure it to validate the `Host` header and remove or replace
+    /// any client-supplied `Forwarded`, `X-Forwarded-Proto`, and `X-Forwarded-Host` headers.
+    /// `Forwarded` takes precedence over the `X-Forwarded-*` headers.
+    ///
+    /// Use [`path()`](Self::path) to read the request path. Use a configured base URL to build
+    /// absolute links such as password reset links.
     ///
     /// # Panics
     ///
-    /// Panics when the reconstructed URL cannot be parsed, such as when the host is malformed.
+    /// Panics if the host contains `/`, `?`, `#`, or `@`, or if the reconstructed URL cannot be
+    /// parsed.
     ///
     /// # Examples
     ///
@@ -131,6 +148,12 @@ impl HttpRequest {
         let info = self.connection_info();
         let scheme = info.scheme();
         let host = info.host();
+
+        assert!(
+            !host.contains(['/', '?', '#', '@']),
+            "Request host contains a URL delimiter"
+        );
+
         let path_and_query = self
             .uri()
             .path_and_query()
@@ -836,7 +859,11 @@ impl HttpRequestPool {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc};
+    use std::{
+        collections::HashMap,
+        panic::{self, AssertUnwindSafe},
+        sync::Arc,
+    };
 
     use bytes::Bytes;
 
@@ -1496,6 +1523,23 @@ mod tests {
             .to_http_request();
 
         assert!(format!("{:?}", req).contains(location_header));
+    }
+
+    #[test]
+    fn full_url_rejects_host_delimiters() {
+        for (name, value) in [
+            ("host", "example.com#"),
+            ("host", "example.com?"),
+            ("x-forwarded-host", "example.com/x"),
+            ("forwarded", "host=\"u@example.com\""),
+        ] {
+            let req = TestRequest::with_uri("/api?id=4")
+                .insert_header((name, value))
+                .to_http_request();
+
+            let result = panic::catch_unwind(AssertUnwindSafe(|| req.full_url()));
+            assert!(result.is_err(), "accepted {name}: {value}");
+        }
     }
 
     #[test]

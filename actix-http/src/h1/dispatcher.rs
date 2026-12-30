@@ -383,8 +383,23 @@ where
         self.state.has_no_active_request() && self.write_buf.len() >= self.h1_write_buffer_size
     }
 
+    /// Returns true if an upgrade ends the HTTP pipeline.
+    ///
+    /// If so, callers should leave buffered bytes and further reads to the upgrade service while
+    /// earlier responses finish.
+    fn upgrade_pending(&self) -> bool {
+        matches!(self.messages.back(), Some(DispatcherMessage::Upgrade(_)))
+    }
+
+    /// Returns true if the HTTP decoder can consume bytes from the read buffer.
+    ///
+    /// Stop decoding after an error or a queued upgrade. In the latter case, all remaining bytes
+    /// belong to the upgrade service, even if an earlier request is still being processed.
+    ///
+    /// If a request payload is active, respect its backpressure. A dropped payload can still be
+    /// decoded and discarded.
     fn can_decode(&self, cx: &mut Context<'_>) -> bool {
-        if self.error.is_some() {
+        if self.error.is_some() || self.upgrade_pending() {
             false
         } else if let Some(ref info) = self.payload {
             matches!(
@@ -568,7 +583,7 @@ where
     ) -> Result<BodySize, DispatchError> {
         let this = self.project();
 
-        let size = body.size();
+        let size = res.head().body_size(body.size());
 
         this.codec
             .encode(Message::Item((res, size)), this.write_buf)
@@ -1594,7 +1609,7 @@ where
                         // Let poll_response make room in the queue first. Since we skip the
                         // socket read, arrange another poll ourselves to retry it.
                         cx.waker().wake_by_ref();
-                    } else if inner.as_mut().read_available(cx)? {
+                    } else if !inner.upgrade_pending() && inner.as_mut().read_available(cx)? {
                         inner
                             .as_mut()
                             .project()

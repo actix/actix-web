@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fmt, io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -121,7 +122,21 @@ impl FilesService {
     ///
     /// `directory` is the canonical path of the configured serving root.
     fn open_named_file(&self, directory: &Path, path: &Path) -> io::Result<NamedFile> {
-        self.canonicalize_path(directory, path)?;
+        let resolved = self.canonicalize_path(directory, path)?;
+        let md = resolved.metadata()?;
+
+        // Check before opening because Windows returns PermissionDenied when opening a directory.
+        if md.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+
+        if !md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Not a regular file",
+            ));
+        }
+
         NamedFile::open(path)
     }
 
@@ -152,11 +167,20 @@ impl FilesService {
     ) -> Result<ServiceResponse, Error> {
         log::debug!("error handling {}: {}", req.path(), err);
 
-        if let Some(ref default) = self.default {
-            default.call(req).await
-        } else {
-            Ok(req.error_response(err))
+        if is_path_miss(&err) {
+            if let Some(ref default) = self.default {
+                return default.call(req).await;
+            }
+
+            return Ok(req.into_response(HttpResponse::NotFound().finish()));
         }
+
+        let response = match err.kind() {
+            io::ErrorKind::PermissionDenied => HttpResponse::Forbidden().finish(),
+            _ => HttpResponse::InternalServerError().finish(),
+        };
+
+        Ok(req.into_response(response))
     }
 
     fn serve_named_file_with_encoding(
@@ -169,6 +193,7 @@ impl FilesService {
             let new_disposition = mime_override(&named_file.content_type.type_());
             named_file.content_disposition.disposition = new_disposition;
         }
+
         named_file.flags = self.file_flags;
 
         let (req, _) = req.into_parts();
@@ -184,17 +209,25 @@ impl FilesService {
             // Only variants in SUPPORTED_PRECOMPRESSION_ENCODINGS can occur here
             _ => unreachable!(),
         };
+
         if let Some(header_value) = header_value {
-            res.headers_mut().insert(
-                header::CONTENT_ENCODING,
-                header::HeaderValue::from_static(header_value),
-            );
-            // Response representation varies by Accept-Encoding when serving pre-compressed assets.
+            if res.status().is_success() {
+                res.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    header::HeaderValue::from_static(header_value),
+                );
+            }
+        }
+
+        if self.try_compressed {
+            // Response representation varies by Accept-Encoding whenever pre-compressed files are
+            // considered, including uncompressed fallbacks and requests without Accept-Encoding.
             res.headers_mut().append(
                 header::VARY,
                 header::HeaderValue::from_static("accept-encoding"),
             );
         }
+
         ServiceResponse::new(req, res)
     }
 
@@ -215,7 +248,10 @@ impl FilesService {
 fn is_path_miss(err: &io::Error) -> bool {
     matches!(
         err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+        io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::InvalidFilename
+            | io::ErrorKind::InvalidInput
     )
 }
 
@@ -270,21 +306,29 @@ impl Service<ServiceRequest> for FilesService {
             let mut last_miss = None;
             let mut first_index_listing = None;
             let mut found_unrenderable_dir = false;
+            let mut found_not_acceptable = false;
 
             for directory in &this.directories {
                 // full file path
                 let path = directory.join(&path_on_disk);
 
                 let resolved = this.canonicalize_path(directory, &path);
-                let is_dir = resolved.as_ref().is_ok_and(|path| path.is_dir());
+                let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
+                let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+
+                let mut identity_not_acceptable = false;
 
                 // Try serving pre-compressed file even if the uncompressed file doesn't exist yet.
                 // Still handle directories (index/listing) through the normal branch below.
                 if this.try_compressed && !is_dir {
-                    if let Some((named_file, encoding)) =
-                        find_compressed(&req, &path, &this, directory).await
-                    {
-                        return Ok(this.serve_named_file_with_encoding(req, named_file, encoding));
+                    match find_compressed(&req, &path, &this, directory).await {
+                        CompressedFile::Found(named_file, encoding) => {
+                            return Ok(
+                                this.serve_named_file_with_encoding(req, named_file, encoding)
+                            );
+                        }
+                        CompressedFile::Fallback => {}
+                        CompressedFile::NotAcceptable => identity_not_acceptable = true,
                     }
                 }
 
@@ -302,9 +346,17 @@ impl Service<ServiceRequest> for FilesService {
                         && !req.path().ends_with('/')
                         && (this.index.is_some() || this.show_index)
                     {
+                        // Start with one slash so browsers keep the current host. Browsers
+                        // also treat a leading backslash as a slash in HTTP URLs.
+                        let path = req.path().trim_start_matches('/');
+                        let (prefix, path) = match path.strip_prefix('\\') {
+                            Some(rest) => ("/%5C", rest),
+                            None => ("/", path),
+                        };
+
                         let redirect_to = match req.uri().query() {
-                            Some(query) => format!("{}/?{query}", req.path()),
-                            None => format!("{}/", req.path()),
+                            Some(query) => format!("{prefix}{path}/?{query}"),
+                            None => format!("{prefix}{path}/"),
                         };
 
                         let response = if this.with_permanent_redirect {
@@ -336,31 +388,38 @@ impl Service<ServiceRequest> for FilesService {
                                 continue;
                             }
 
+                            let mut index_not_acceptable = false;
+
                             if this.try_compressed {
-                                if let Some((named_file, encoding)) =
-                                    find_compressed(&req, &named_path, &this, directory).await
-                                {
-                                    return Ok(this.serve_named_file_with_encoding(
-                                        req, named_file, encoding,
-                                    ));
+                                match find_compressed(&req, &named_path, &this, directory).await {
+                                    CompressedFile::Found(named_file, encoding) => {
+                                        return Ok(this.serve_named_file_with_encoding(
+                                            req, named_file, encoding,
+                                        ));
+                                    }
+                                    CompressedFile::Fallback => {}
+                                    CompressedFile::NotAcceptable => index_not_acceptable = true,
                                 }
                             }
+
                             // fallback to the uncompressed version
                             match this.open_named_file(directory, &named_path) {
+                                Ok(_) if index_not_acceptable => found_not_acceptable = true,
                                 Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
+                                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
+                                    if this.show_index && first_index_listing.is_none() {
+                                        first_index_listing =
+                                            Some((directory.to_path_buf(), path.clone()));
+                                    } else if !this.show_index {
+                                        found_unrenderable_dir = true;
+                                    }
+                                }
                                 Err(err) if is_path_miss(&err) => {
                                     if this.show_index && first_index_listing.is_none() {
                                         first_index_listing =
                                             Some((directory.to_path_buf(), path.clone()));
                                     }
                                     last_miss = Some(err);
-                                }
-                                Err(_) if this.show_index => {
-                                    if first_index_listing.is_none() {
-                                        first_index_listing =
-                                            Some((directory.to_path_buf(), path.clone()));
-                                    }
-                                    break;
                                 }
                                 Err(err) => return this.handle_err(err, req).await,
                             }
@@ -371,7 +430,16 @@ impl Service<ServiceRequest> for FilesService {
                         None => found_unrenderable_dir = true,
                     }
                 } else {
+                    if md.as_ref().is_some_and(|m| !m.is_file()) {
+                        last_miss = Some(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "Not a regular file",
+                        ));
+                        continue;
+                    }
+
                     match NamedFile::open(&path) {
+                        Ok(_) if identity_not_acceptable => found_not_acceptable = true,
                         Ok(named_file) => return Ok(this.serve_named_file(req, named_file)),
                         Err(err) if is_path_miss(&err) => {
                             last_miss = Some(err);
@@ -381,21 +449,33 @@ impl Service<ServiceRequest> for FilesService {
                 }
             }
 
+            if found_not_acceptable {
+                return Ok(req.into_response(
+                    HttpResponse::NotAcceptable()
+                        .insert_header((header::VARY, "accept-encoding"))
+                        .finish(),
+                ));
+            }
+
             if let Some((base, path)) = first_index_listing {
                 return Ok(this.show_index(req, base, path));
             }
 
             if found_unrenderable_dir {
-                return Ok(ServiceResponse::from_err(
-                    FilesError::IsDirectory,
-                    req.into_parts().0,
-                ));
+                return if let Some(ref default) = this.default {
+                    default.call(req).await
+                } else {
+                    Ok(ServiceResponse::from_err(
+                        FilesError::IsDirectory,
+                        req.into_parts().0,
+                    ))
+                };
             }
 
-            // Only NotFound maps to a 404 when there is no default handler.
             let err = last_miss
                 .filter(|err| err.kind() == io::ErrorKind::NotFound)
                 .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
+
             this.handle_err(err, req).await
         })
     }
@@ -409,15 +489,21 @@ const SUPPORTED_PRECOMPRESSION_ENCODINGS: &[header::ContentEncoding] = &[
     header::ContentEncoding::Identity,
 ];
 
+#[allow(clippy::large_enum_variant)]
+enum CompressedFile {
+    Found(NamedFile, header::ContentEncoding),
+    Fallback,
+    NotAcceptable,
+}
+
 /// Searches disk for an acceptable alternate encoding of the content at the given path, as
-/// preferred by the request's `Accept-Encoding` header. Returns the corresponding `NamedFile` with
-/// the most appropriate supported encoding, if any exist.
+/// preferred by the request's `Accept-Encoding` header.
 async fn find_compressed(
     req: &ServiceRequest,
     original_path: &Path,
     service: &FilesService,
     directory: &Path,
-) -> Option<(NamedFile, header::ContentEncoding)> {
+) -> CompressedFile {
     use actix_web::HttpMessage;
     use header::{AcceptEncoding, ContentEncoding, Encoding};
 
@@ -426,10 +512,12 @@ async fn find_compressed(
     let (content_type, content_disposition) =
         match crate::named::get_content_type_and_disposition(original_path) {
             Ok(values) => values,
-            Err(_) => return None,
+            Err(_) => return CompressedFile::Fallback,
         };
 
-    let accept_encoding = req.get_header::<AcceptEncoding>()?;
+    let Some(accept_encoding) = req.get_header::<AcceptEncoding>() else {
+        return CompressedFile::Fallback;
+    };
 
     let mut supported = SUPPORTED_PRECOMPRESSION_ENCODINGS
         .iter()
@@ -443,17 +531,19 @@ async fn find_compressed(
 
     loop {
         // Select next acceptable encoding (honouring q=0 rejections) from remaining supported set.
-        let chosen = accept_encoding.negotiate(supported.iter())?;
+        let Some(chosen) = accept_encoding.negotiate(supported.iter()) else {
+            return CompressedFile::NotAcceptable;
+        };
 
         let encoding = match chosen {
             Encoding::Known(enc) => enc,
             // No supported encoding should ever be unknown here.
-            Encoding::Unknown(_) => return None,
+            Encoding::Unknown(_) => return CompressedFile::Fallback,
         };
 
         // Identity indicates there is no acceptable pre-compressed representation.
         if encoding == ContentEncoding::Identity {
-            return None;
+            return CompressedFile::Fallback;
         }
 
         let extension = match encoding {
@@ -466,7 +556,10 @@ async fn find_compressed(
         };
 
         let mut compressed_path = original_path.to_owned();
-        let mut filename = compressed_path.file_name()?.to_owned();
+        let Some(mut filename) = compressed_path.file_name().map(OsStr::to_owned) else {
+            return CompressedFile::Fallback;
+        };
+
         filename.push(extension);
         compressed_path.set_file_name(filename);
 
@@ -474,7 +567,7 @@ async fn find_compressed(
             Ok(mut named_file) => {
                 named_file.content_type = content_type.take().unwrap();
                 named_file.content_disposition = content_disposition.take().unwrap();
-                return Some((named_file, encoding));
+                return CompressedFile::Found(named_file, encoding);
             }
             // Ignore errors while searching disk for a suitable encoding.
             Err(_) => {
@@ -486,14 +579,17 @@ async fn find_compressed(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::{path::Path, process::Command};
 
     use actix_web::{
         http::{header, StatusCode},
         test, App,
     };
 
-    use crate::{Files, HiddenFilesPolicy};
+    use crate::{
+        fixtures::{dir, file, temp_dir},
+        Files, HiddenFilesPolicy,
+    };
 
     fn short_name(path: &Path) -> String {
         let output = Command::new("cmd")
@@ -528,17 +624,16 @@ mod tests {
     #[tokio::test(flavor = "local")]
     #[ignore = "requires an NTFS temporary directory with 8.3 name creation enabled"]
     async fn hidden_short_names() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join(".static");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("public.txt"), "public").unwrap();
-        fs::write(root.join(".env"), "secret").unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        fs::write(root.join(".git/config"), "secret").unwrap();
-        fs::write(root.join(".git/index.html"), "secret").unwrap();
-        fs::write(root.join(".git/only.gz"), "compressed secret").unwrap();
-        fs::create_dir(root.join(".git/empty")).unwrap();
-        fs::write(root.join(".config.gz"), "compressed secret").unwrap();
+        let temp = temp_dir([
+            file(".static/public.txt", "public"),
+            file(".static/.env", "secret"),
+            file(".static/.git/config", "secret"),
+            file(".static/.git/index.html", "secret"),
+            file(".static/.git/only.gz", "compressed secret"),
+            dir(".static/.git/empty"),
+            file(".static/.config.gz", "compressed secret"),
+        ]);
+        let root = temp.join(".static");
 
         let env = short_name(&root.join(".env"));
         let git = short_name(&root.join(".git"));

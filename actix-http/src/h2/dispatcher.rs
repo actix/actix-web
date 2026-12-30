@@ -247,7 +247,7 @@ where
     let (res, body) = res.replace_body(());
 
     // prepare response.
-    let mut size = body.size();
+    let mut size = res.head().body_size(body.size());
     let res = prepare_response(config, res.head(), &mut size);
     let eof_or_head = size.is_eof() || head_req;
 

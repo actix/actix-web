@@ -1,3 +1,10 @@
+#[path = "../src/fixtures.rs"]
+#[cfg_attr(
+    unix,
+    expect(dead_code, reason = "These tests do not use FIFO fixtures")
+)]
+mod fixtures;
+
 use actix_files::NamedFile;
 use actix_web::{
     body::{to_bytes, BodySize, MessageBody},
@@ -5,10 +12,11 @@ use actix_web::{
     test::TestRequest,
 };
 
+use self::fixtures::{file, temp_dir};
+
 async fn assert_range_ignored(method: Method, range: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("file.txt");
-    std::fs::write(&path, b"0123456789").unwrap();
+    let dir = temp_dir([file("file.txt", "0123456789")]);
+    let path = dir.join("file.txt");
 
     let req = TestRequest::default()
         .method(method)
