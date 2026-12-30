@@ -1,6 +1,6 @@
 use std::{
     ffi::OsStr,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -11,7 +11,7 @@ use actix_web::{
     error::Error,
     guard::Guard,
     http::{header, Method},
-    HttpResponse,
+    web, HttpResponse,
 };
 use futures_core::future::LocalBoxFuture;
 
@@ -160,6 +160,9 @@ impl FilesService {
         Ok(resolved)
     }
 
+    /// Calls the default handler for missing paths and permission errors, or returns an empty 404
+    /// if no handler is configured. Other I/O errors produce an empty 500. Only errors from the
+    /// default handler propagate.
     async fn handle_err(
         &self,
         err: io::Error,
@@ -167,7 +170,9 @@ impl FilesService {
     ) -> Result<ServiceResponse, Error> {
         log::debug!("error handling {}: {}", req.path(), err);
 
-        if is_path_miss(&err) {
+        // Mask permission errors like missing paths so callers cannot probe for forbidden files
+        // (RFC 9110 §15.5.4).
+        if is_path_miss(&err) || err.kind() == io::ErrorKind::PermissionDenied {
             if let Some(ref default) = self.default {
                 return default.call(req).await;
             }
@@ -175,12 +180,8 @@ impl FilesService {
             return Ok(req.into_response(HttpResponse::NotFound().finish()));
         }
 
-        let response = match err.kind() {
-            io::ErrorKind::PermissionDenied => HttpResponse::Forbidden().finish(),
-            _ => HttpResponse::InternalServerError().finish(),
-        };
-
-        Ok(req.into_response(response))
+        // Preserve genuine server/I/O failures as 500 without leaking raw OS error messages.
+        Ok(req.into_response(HttpResponse::InternalServerError().finish()))
     }
 
     /// Serves the selected representation with the configured file flags and encoding headers.
@@ -324,12 +325,17 @@ impl FilesService {
         Some(response)
     }
 
-    /// Renders a directory listing and converts any renderer error into an HTTP response.
-    fn show_index(&self, req: ServiceRequest, dir: Directory) -> ServiceResponse {
-        let (req, _) = req.into_parts();
-
-        (self.renderer)(&dir, &req, self.path_filter.as_deref())
-            .unwrap_or_else(|err| ServiceResponse::from_err(err, req))
+    /// Renders a directory listing. Routes renderer errors through [`Self::handle_err()`] so only
+    /// an error from the default handler propagates.
+    async fn show_index(
+        &self,
+        req: ServiceRequest,
+        dir: Directory,
+    ) -> Result<ServiceResponse, Error> {
+        match (self.renderer)(&dir, req.request(), self.path_filter.as_deref()) {
+            Ok(res) => Ok(res),
+            Err(err) => self.handle_err(err, req).await,
+        }
     }
 
     /// Searches the configured roots in order for a validated relative path. When an index is
@@ -353,13 +359,16 @@ impl FilesService {
             let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
 
             let result = if is_dir {
-                if self.index.is_some() || self.show_index {
+                let index = self.find_index(&req, directory, &path);
+
+                // Both outcomes require an accessible index, even when its encoding is rejected.
+                if matches!(index, Ok(FileLookup::Found(..) | FileLookup::NotAcceptable)) {
                     if let Some(response) = self.slash_redirect_response(&req) {
                         return Ok(req.into_response(response));
                     }
                 }
 
-                self.find_index(&req, directory, &path)
+                index
             } else {
                 // A compressed file can exist without the original.
                 self.open_file(&req, directory, &path, || {
@@ -397,10 +406,18 @@ impl FilesService {
             }
 
             if is_dir && self.show_index && first_index_listing.is_none() {
+                if let Some(response) = self.slash_redirect_response(&req) {
+                    if let Err(err) = check_listing_access(path).await {
+                        return self.handle_err(err, req).await;
+                    }
+
+                    return Ok(req.into_response(response));
+                }
+
                 let dir = Directory::new(directory.to_path_buf(), path);
 
                 if self.index.is_none() {
-                    return Ok(self.show_index(req, dir));
+                    return self.show_index(req, dir).await;
                 }
 
                 // A later root can still supply an index.
@@ -417,7 +434,7 @@ impl FilesService {
         }
 
         if let Some(dir) = first_index_listing {
-            return Ok(self.show_index(req, dir));
+            return self.show_index(req, dir).await;
         }
 
         if found_unrenderable_dir {
@@ -437,6 +454,15 @@ impl FilesService {
 
         self.handle_err(err, req).await
     }
+}
+
+/// Opens the directory without reading its entries before redirecting to a listing.
+///
+/// Propagates [`fs::read_dir()`] errors. A failed blocking task returns [`io::ErrorKind::Other`].
+async fn check_listing_access(path: PathBuf) -> io::Result<()> {
+    web::block(move || fs::read_dir(path).map(drop))
+        .await
+        .map_err(io::Error::other)?
 }
 
 fn is_path_miss(err: &io::Error) -> bool {

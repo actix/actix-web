@@ -286,7 +286,8 @@ impl Files {
 
     /// Redirects to a slash-ended path when browsing a directory.
     ///
-    /// By default never redirect.
+    /// Redirects are disabled by default. When enabled, the service redirects only after it opens
+    /// the index file or verifies that it can read the directory for a listing.
     ///
     /// When multiple root directories are configured, a matching directory in an earlier root can
     /// trigger a redirect before later roots are checked for a file at the same path.
@@ -486,7 +487,10 @@ impl Files {
         self
     }
 
-    /// Sets default handler which is used when no matched file could be found.
+    /// Sets the default handler for missing paths and filesystem permission errors.
+    ///
+    /// If the service cannot access an index file because of its permissions, it calls this
+    /// handler even when directory listings are enabled.
     ///
     /// # Examples
     /// Setting a fallback static file handler:
