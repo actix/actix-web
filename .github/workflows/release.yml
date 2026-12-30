@@ -30,7 +30,7 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
 
       - name: release-plz
-        uses: release-plz/action@v0.5.149
+        uses: release-plz/action@v0.5.150
         id: release-plz
         with:
           command: release
