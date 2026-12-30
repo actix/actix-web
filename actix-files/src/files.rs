@@ -224,9 +224,11 @@ impl Files {
     /// If a non-empty path cannot be canonicalized at startup, `Files` logs an error and keeps
     /// the original path. This allows the directory to be created after startup.
     ///
-    /// `Files` utilizes the existing Tokio thread-pool for blocking filesystem operations.
-    /// The number of running threads is adjusted over time as needed, up to a maximum of 512 times
-    /// the number of server [workers](actix_web::HttpServer::workers), by default.
+    /// Path resolution, metadata checks, opening files, and reading directories run synchronously
+    /// on the worker thread. Response body sizes at or above [`Files::read_mode_threshold()`]
+    /// use the existing Tokio blocking thread-pool. The number of running threads is adjusted over
+    /// time as needed, up to a maximum of 512 times the number of server
+    /// [workers](actix_web::HttpServer::workers), by default.
     ///
     /// # Panics
     /// Panics if `serve_from` is an empty path or contains an empty path.
