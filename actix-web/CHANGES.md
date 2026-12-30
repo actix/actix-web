@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `Compress` middleware now marks a strong `ETag` as weak when it compresses a response. Weak tags never match in `If-Match` or `If-Range`.
+- The `Compress` middleware now sends the same `ETag` and `Vary` headers on 304 responses as on the matching compressed 200 responses.
+
 ## 4.25.2
 
 - The `ContentRange` header now recognizes the `bytes` range unit case-insensitively.

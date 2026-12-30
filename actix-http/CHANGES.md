@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `encoding::Encoder` struct now marks a strong `ETag` as weak when it compresses a response, and updates `ETag` and `Vary` on the matching 304 responses.
+
 ## 3.25.1
 
 - Responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.

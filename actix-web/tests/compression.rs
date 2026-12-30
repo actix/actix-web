@@ -1,5 +1,6 @@
 use std::{io, time::Duration};
 
+use actix_files::NamedFile;
 use actix_http::ContentEncoding;
 use actix_web::{
     http::{header, StatusCode},
@@ -355,6 +356,51 @@ async fn gzip_stream_delivers_content_while_body_is_pending() {
 
     let content = content.expect("Gzip retained content while the response body was pending");
     assert_eq!(content, INITIAL_CONTENT);
+}
+
+#[tokio::test(flavor = "local")]
+async fn compressed_file_conditional_requests() {
+    let srv = actix_test::start(|| {
+        App::new().wrap(Compress::default()).route(
+            "/",
+            web::get().to(|| async { NamedFile::open("tests/fixtures/lorem.txt") }),
+        )
+    });
+
+    let get = || {
+        srv.get("/")
+            .no_decompress()
+            .insert_header((header::ACCEPT_ENCODING, "gzip"))
+    };
+
+    let res = get().send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    let etag = res.headers().get(header::ETAG).unwrap().clone();
+    let vary = res.headers().get(header::VARY).unwrap().clone();
+
+    // revalidating the compressed response works and returns the same headers
+    let res = get()
+        .insert_header((header::IF_NONE_MATCH, etag.clone()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(res.headers().get(header::ETAG), Some(&etag));
+    assert_eq!(res.headers().get(header::VARY), Some(&vary));
+
+    // ranges are served from the uncompressed file so they can't complete the compressed response
+    let mut res = get()
+        .insert_header((header::RANGE, "bytes=100-"))
+        .insert_header((header::IF_RANGE, etag))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.body().await.unwrap();
+    assert_eq!(utils::gzip::decode(bytes), LOREM);
+
+    srv.stop().await;
 }
 
 // TODO: fix test
