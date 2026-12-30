@@ -5,7 +5,7 @@
 )]
 mod fixtures;
 
-use actix_files::NamedFile;
+use actix_files::{HttpRange, NamedFile, ParseRangeErr, UriSegmentError};
 use actix_web::{
     body::{to_bytes, BodySize, MessageBody},
     http::{header, Method, StatusCode},
@@ -50,4 +50,16 @@ async fn post_ignores_valid_range() {
 #[tokio::test(flavor = "local")]
 async fn post_ignores_unsatisfiable_range() {
     assert_range_ignored(Method::POST, "bytes=100-200").await;
+}
+
+#[test]
+fn uri_segment_error_implements_std_error() {
+    fn assert_std_error<T: std::error::Error>() {}
+    assert_std_error::<UriSegmentError>();
+}
+
+#[test]
+fn parse_range_err_is_nameable() {
+    let res: Result<Vec<HttpRange>, ParseRangeErr> = HttpRange::parse("bytes=1-0", 10);
+    assert!(res.is_err());
 }
