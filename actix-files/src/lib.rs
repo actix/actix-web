@@ -76,6 +76,7 @@ mod tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
+        io::Write as _,
         ops::Add,
         panic::{RefUnwindSafe, UnwindSafe},
         path::PathBuf,
@@ -2020,7 +2021,7 @@ mod tests {
 
         // Custom handle from NamedFile::from_file works as a service.
         let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut tmp, b"virtual content").unwrap();
+        tmp.write_all(b"virtual content").unwrap();
         let custom = NamedFile::from_file(tmp.reopen().unwrap(), "virtual.txt")
             .unwrap()
             .set_content_type(mime::TEXT_PLAIN);
