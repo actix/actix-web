@@ -324,13 +324,118 @@ impl FilesService {
         Some(response)
     }
 
-    fn show_index(&self, req: ServiceRequest, base: PathBuf, path: PathBuf) -> ServiceResponse {
-        let dir = Directory::new(base, path);
-
+    /// Renders a directory listing and converts any renderer error into an HTTP response.
+    fn show_index(&self, req: ServiceRequest, dir: Directory) -> ServiceResponse {
         let (req, _) = req.into_parts();
 
         (self.renderer)(&dir, &req, self.path_filter.as_deref())
             .unwrap_or_else(|err| ServiceResponse::from_err(err, req))
+    }
+
+    /// Searches the configured roots in order for a validated relative path. When an index is
+    /// configured, a later index takes precedence over the first available listing.
+    ///
+    /// File access errors become HTTP responses. Only errors from the default handler propagate.
+    async fn serve_path(
+        &self,
+        req: ServiceRequest,
+        relative: &Path,
+    ) -> Result<ServiceResponse, Error> {
+        let mut last_miss = None;
+        let mut first_index_listing = None;
+        let mut found_unrenderable_dir = false;
+        let mut found_not_acceptable = false;
+
+        for directory in &self.directories {
+            let path = directory.join(relative);
+            let resolved = self.canonicalize_path(directory, &path);
+            let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
+            let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+
+            let result = if is_dir {
+                if self.index.is_some() || self.show_index {
+                    if let Some(response) = self.slash_redirect_response(&req) {
+                        return Ok(req.into_response(response));
+                    }
+                }
+
+                self.find_index(&req, directory, &path)
+            } else {
+                // A compressed file can exist without the original.
+                self.open_file(&req, directory, &path, || {
+                    resolved?;
+
+                    if md.is_some_and(|m| !m.is_file()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "Not a regular file",
+                        ));
+                    }
+
+                    NamedFile::open(&path)
+                })
+            };
+
+            match result {
+                Ok(FileLookup::Found(file, encoding)) => {
+                    return Ok(self.serve_named_file(req, file, encoding));
+                }
+                Ok(FileLookup::NotAcceptable) => {
+                    found_not_acceptable = true;
+                    continue;
+                }
+                Ok(FileLookup::Fallback) => {
+                    if self.index.is_none() {
+                        found_unrenderable_dir = true;
+                    }
+                }
+                Err(err) if is_dir && err.kind() == io::ErrorKind::IsADirectory => {
+                    found_unrenderable_dir = true;
+                }
+                Err(err) if is_path_miss(&err) => last_miss = Some(err),
+                Err(err) => return self.handle_err(err, req).await,
+            }
+
+            if is_dir && self.show_index && first_index_listing.is_none() {
+                let dir = Directory::new(directory.to_path_buf(), path);
+
+                if self.index.is_none() {
+                    return Ok(self.show_index(req, dir));
+                }
+
+                // A later root can still supply an index.
+                first_index_listing = Some(dir);
+            }
+        }
+
+        if found_not_acceptable {
+            return Ok(req.into_response(
+                HttpResponse::NotAcceptable()
+                    .insert_header((header::VARY, "accept-encoding"))
+                    .finish(),
+            ));
+        }
+
+        if let Some(dir) = first_index_listing {
+            return Ok(self.show_index(req, dir));
+        }
+
+        if found_unrenderable_dir {
+            return if let Some(ref default) = self.default {
+                default.call(req).await
+            } else {
+                Ok(ServiceResponse::from_err(
+                    FilesError::IsDirectory,
+                    req.into_parts().0,
+                ))
+            };
+        }
+
+        let err = last_miss
+            .filter(|err| err.kind() == io::ErrorKind::NotFound)
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
+
+        self.handle_err(err, req).await
     }
 }
 
@@ -392,101 +497,7 @@ impl Service<ServiceRequest> for FilesService {
                 }
             }
 
-            let mut last_miss = None;
-            let mut first_index_listing = None;
-            let mut found_unrenderable_dir = false;
-            let mut found_not_acceptable = false;
-
-            for directory in &this.directories {
-                // full file path
-                let path = directory.join(&path_on_disk);
-
-                let resolved = this.canonicalize_path(directory, &path);
-                let md = resolved.as_ref().ok().and_then(|p| p.metadata().ok());
-                let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
-
-                let result = if is_dir {
-                    if this.index.is_some() || this.show_index {
-                        if let Some(response) = this.slash_redirect_response(&req) {
-                            return Ok(req.into_response(response));
-                        }
-                    }
-
-                    this.find_index(&req, directory, &path)
-                } else {
-                    // A compressed file can exist without the original.
-                    this.open_file(&req, directory, &path, || {
-                        resolved?;
-
-                        if md.is_some_and(|m| !m.is_file()) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::NotFound,
-                                "Not a regular file",
-                            ));
-                        }
-
-                        NamedFile::open(&path)
-                    })
-                };
-
-                match result {
-                    Ok(FileLookup::Found(file, encoding)) => {
-                        return Ok(this.serve_named_file(req, file, encoding));
-                    }
-                    Ok(FileLookup::NotAcceptable) => {
-                        found_not_acceptable = true;
-                        continue;
-                    }
-                    Ok(FileLookup::Fallback) => {
-                        if this.index.is_none() {
-                            found_unrenderable_dir = true;
-                        }
-                    }
-                    Err(err) if is_dir && err.kind() == io::ErrorKind::IsADirectory => {
-                        found_unrenderable_dir = true;
-                    }
-                    Err(err) if is_path_miss(&err) => last_miss = Some(err),
-                    Err(err) => return this.handle_err(err, req).await,
-                }
-
-                if is_dir && this.show_index && first_index_listing.is_none() {
-                    if this.index.is_none() {
-                        return Ok(this.show_index(req, directory.to_path_buf(), path));
-                    }
-
-                    // A later root can still supply an index.
-                    first_index_listing = Some((directory.to_path_buf(), path));
-                }
-            }
-
-            if found_not_acceptable {
-                return Ok(req.into_response(
-                    HttpResponse::NotAcceptable()
-                        .insert_header((header::VARY, "accept-encoding"))
-                        .finish(),
-                ));
-            }
-
-            if let Some((base, path)) = first_index_listing {
-                return Ok(this.show_index(req, base, path));
-            }
-
-            if found_unrenderable_dir {
-                return if let Some(ref default) = this.default {
-                    default.call(req).await
-                } else {
-                    Ok(ServiceResponse::from_err(
-                        FilesError::IsDirectory,
-                        req.into_parts().0,
-                    ))
-                };
-            }
-
-            let err = last_miss
-                .filter(|err| err.kind() == io::ErrorKind::NotFound)
-                .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"));
-
-            this.handle_err(err, req).await
+            this.serve_path(req, path_on_disk.as_ref()).await
         })
     }
 }
