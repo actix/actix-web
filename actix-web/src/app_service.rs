@@ -596,6 +596,58 @@ mod tests {
         assert_eq!(ptrs[1].incoming, Some(888u32));
     }
 
+    #[tokio::test(flavor = "local")]
+    async fn forgotten_mut_extensions_borrow_skips_pool_and_does_not_panic_next_request() {
+        use crate::{test::call_service, HttpMessage as _};
+
+        let app = init_service(App::new().service(web::resource("/").to(HttpResponse::Ok))).await;
+
+        let first = call_service(&app, TestRequest::get().to_request()).await;
+        first.request().extensions_mut().insert(123u32);
+        std::mem::forget(first.request().extensions_mut());
+        drop(first);
+
+        let second = call_service(&app, TestRequest::get().to_request()).await;
+        assert!(second.request().extensions().get::<u32>().is_none());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn forgotten_shared_extensions_borrow_skips_pool_and_does_not_panic_next_writer() {
+        use crate::{test::call_service, HttpMessage as _};
+
+        let app = init_service(App::new().service(web::resource("/").to(HttpResponse::Ok))).await;
+
+        let first = call_service(&app, TestRequest::get().to_request()).await;
+        std::mem::forget(first.request().extensions());
+        drop(first);
+
+        let second = call_service(&app, TestRequest::get().to_request()).await;
+        second.request().extensions_mut().insert(123u32);
+        assert_eq!(second.request().extensions().get::<u32>(), Some(&123));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn pooled_request_drops_extensions_entries_on_response_drop() {
+        use crate::{test::call_service, HttpMessage as _, HttpRequest};
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let dropped_handler = Arc::clone(&dropped);
+
+        let app = init_service(App::new().service(web::resource("/").to(
+            move |req: HttpRequest| {
+                req.extensions_mut()
+                    .insert(DropData(Arc::clone(&dropped_handler)));
+                HttpResponse::Ok().finish()
+            },
+        )))
+        .await;
+
+        let res1 = call_service(&app, TestRequest::get().to_request()).await;
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop(res1);
+        assert!(dropped.load(Ordering::Relaxed));
+    }
+
     #[cfg(feature = "macros")]
     mod macro_routing {
         use crate::{

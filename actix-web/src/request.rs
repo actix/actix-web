@@ -707,11 +707,16 @@ impl Drop for HttpRequest {
         // This relies on no weak references to inner existing anywhere within the codebase.
         if let Some(inner) = Rc::get_mut(&mut self.inner) {
             if inner.app_state.pool().is_available() {
+                // Skip pooling if a leaked Ref/RefMut left extensions' borrow flag non-zero;
+                // get_mut().clear() would clear entries while keeping the poisoned flag.
+                let Ok(mut extensions) = inner.extensions.try_borrow_mut() else {
+                    return;
+                };
+                extensions.clear();
+                drop(extensions);
+
                 // clear additional app_data and keep the root one for reuse.
                 inner.app_data.truncate(1);
-
-                // Inner is borrowed mut here; get req data mutably to avoid runtime borrow check.
-                inner.extensions.get_mut().clear();
 
                 // We can't use the same trick as req data because the conn_data is held by the
                 // dispatcher, too.

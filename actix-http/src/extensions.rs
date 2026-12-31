@@ -182,14 +182,21 @@ impl Extensions {
     /// Extends self with the items from another `Extensions`.
     #[inline]
     pub fn extend(&mut self, other: Extensions) {
-        if !other.map.is_empty() {
-            self.extend_non_empty(other);
+        if other.map.is_empty() {
+            return;
         }
+
+        self.extend_non_empty(other);
     }
 
     #[cold]
     #[inline(never)]
     fn extend_non_empty(&mut self, other: Extensions) {
+        if self.map.is_empty() {
+            *self = other;
+            return;
+        }
+
         self.map.extend(other.map);
     }
 }
@@ -346,5 +353,21 @@ mod tests {
 
         assert_eq!(extensions.get(), Some(&20u8));
         assert_eq!(extensions.get_mut(), Some(&mut 20u8));
+    }
+
+    #[test]
+    fn test_extend_empty_fast_paths() {
+        let mut empty_dst = Extensions::new();
+        let mut non_empty_src = Extensions::new();
+        non_empty_src.insert(42u32);
+        non_empty_src.insert("moved");
+
+        empty_dst.extend(non_empty_src);
+        assert_eq!(empty_dst.get::<u32>(), Some(&42));
+        assert_eq!(empty_dst.get::<&str>(), Some(&"moved"));
+
+        empty_dst.extend(Extensions::new());
+        assert_eq!(empty_dst.get::<u32>(), Some(&42));
+        assert_eq!(empty_dst.get::<&str>(), Some(&"moved"));
     }
 }
