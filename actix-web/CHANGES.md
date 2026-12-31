@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `HttpRequest` pool now reuses request `Extensions` storage in place instead of allocating a new `Rc<RefCell<Extensions>>` on every request.
+
 ## 4.25.2
 
 - The `ContentRange` header now recognizes the `bytes` range unit case-insensitively.

@@ -196,11 +196,13 @@ impl<P> Request<P> {
     /// registered, leaving an empty one in its place.
     ///
     /// [on-connect]: crate::HttpServiceBuilder::on_connect_ext
+    #[inline]
     pub fn take_conn_data(&mut self) -> Option<Rc<Extensions>> {
         self.conn_data.take()
     }
 
     /// Returns the request-local data/extensions container, leaving an empty one in its place.
+    #[inline]
     pub fn take_req_data(&mut self) -> Extensions {
         mem::take(self.extensions.get_mut())
     }

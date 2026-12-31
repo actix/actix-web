@@ -50,7 +50,7 @@ pub(crate) struct HttpRequestInner {
     pub(crate) resource_path_matched: bool,
     pub(crate) app_data: SmallVec<[Rc<Extensions>; 4]>,
     pub(crate) conn_data: Option<Rc<Extensions>>,
-    pub(crate) extensions: Rc<RefCell<Extensions>>,
+    pub(crate) extensions: RefCell<Extensions>,
     app_state: Rc<AppInitServiceState>,
 }
 
@@ -62,7 +62,7 @@ impl HttpRequest {
         app_state: Rc<AppInitServiceState>,
         app_data: Rc<Extensions>,
         conn_data: Option<Rc<Extensions>>,
-        extensions: Rc<RefCell<Extensions>>,
+        extensions: RefCell<Extensions>,
     ) -> HttpRequest {
         let mut data = SmallVec::<[Rc<Extensions>; 4]>::new();
         data.push(app_data);
@@ -707,15 +707,16 @@ impl Drop for HttpRequest {
         // This relies on no weak references to inner existing anywhere within the codebase.
         if let Some(inner) = Rc::get_mut(&mut self.inner) {
             if inner.app_state.pool().is_available() {
+                // Skip pooling if a leaked Ref/RefMut left extensions' borrow flag non-zero;
+                // get_mut().clear() would clear entries while keeping the poisoned flag.
+                let Ok(mut extensions) = inner.extensions.try_borrow_mut() else {
+                    return;
+                };
+                extensions.clear();
+                drop(extensions);
+
                 // clear additional app_data and keep the root one for reuse.
                 inner.app_data.truncate(1);
-
-                // Inner is borrowed mut here and; get req data mutably to reduce borrow check. Also
-                // we know the req_data Rc will not have any clones at this point to unwrap is okay.
-                Rc::get_mut(&mut inner.extensions)
-                    .unwrap()
-                    .get_mut()
-                    .clear();
 
                 // We can't use the same trick as req data because the conn_data is held by the
                 // dispatcher, too.
