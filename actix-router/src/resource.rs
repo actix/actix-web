@@ -718,12 +718,18 @@ impl ResourceDef {
         F: FnMut(&str) -> Option<I>,
         I: AsRef<str>,
     {
+        let original_len = path.len();
+
         for segment in &self.segments {
             match segment {
                 PatternSegment::Const(val) => path.push_str(val),
                 PatternSegment::Var(name) => match vars(name) {
                     Some(val) => path.push_str(val.as_ref()),
-                    _ => return false,
+                    _ => {
+                        // do not leave a partially built path behind
+                        path.truncate(original_len);
+                        return false;
+                    }
                 },
             }
         }
@@ -1663,11 +1669,14 @@ mod tests {
 
         let mut s = String::new();
         assert!(!resource.resource_path_from_iter(&mut s, ["item"]));
+        // a failed build must not leave a partial path behind
+        assert_eq!(s, "");
 
         let mut s = String::new();
         assert!(resource.resource_path_from_iter(&mut s, ["item", "item2"]));
         assert_eq!(s, "/user/item/item2/");
         assert!(!resource.resource_path_from_iter(&mut s, ["item"]));
+        assert_eq!(s, "/user/item/item2/");
 
         let mut s = String::new();
 
@@ -1730,8 +1739,9 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("item1", "item");
 
-        let mut s = String::new();
+        let mut s = String::from("/prefix");
         assert!(!resource.resource_path_from_map(&mut s, &map));
+        assert_eq!(s, "/prefix");
 
         map.insert("item2", "item2");
 
