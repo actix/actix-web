@@ -844,10 +844,13 @@ impl HttpRequestPool {
         self.enabled.get() && self.inner.borrow().len() < self.cap
     }
 
-    /// Push a request to pool.
+    /// Return a request to the pool if it is still enabled and has space.
     #[inline]
     pub(crate) fn push(&self, req: Rc<HttpRequestInner>) {
-        self.inner.borrow_mut().push(req);
+        // Dropping request data can return another request to the pool or drop the app service.
+        if self.is_available() {
+            self.inner.borrow_mut().push(req);
+        }
     }
 
     /// Prevents future requests from being returned to the pool and clears existing entries.
@@ -1168,6 +1171,44 @@ mod tests {
         drop(srv);
 
         assert_eq!(resp.headers().get("pool_cap").unwrap(), "128");
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn pool_respects_capacity_when_an_extension_drops_another_request() {
+        let srv = init_service(App::new()).await;
+        let outer = call_service(&srv, TestRequest::get().to_request()).await;
+        let (inner, _) = call_service(&srv, TestRequest::get().to_request())
+            .await
+            .into_parts();
+        let state = Rc::clone(&outer.request().inner.app_state);
+        let pool = state.pool();
+
+        outer.request().extensions_mut().insert(inner);
+
+        // Leave one slot for the request held in the extension.
+        let mut responses = Vec::new();
+        for _ in 1..pool.cap {
+            responses.push(call_service(&srv, TestRequest::get().to_request()).await);
+        }
+        drop(responses);
+        assert_eq!(pool.inner.borrow().len(), pool.cap - 1);
+
+        drop(outer);
+        assert_eq!(pool.inner.borrow().len(), pool.cap);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn pool_releases_app_data_when_an_extension_drops_the_service() {
+        let data = Rc::new(());
+        let weak = Rc::downgrade(&data);
+        let srv = init_service(App::new().app_data(data)).await;
+        let resp = call_service(&srv, TestRequest::get().to_request()).await;
+
+        // Clearing the extensions drops the service and disables the pool.
+        resp.request().extensions_mut().insert(srv);
+        drop(resp);
+
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test(flavor = "local")]
