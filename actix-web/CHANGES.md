@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `HttpRequest` pool no longer exceeds its capacity or retains app data after shutdown when request extensions drop another request or the app service.
+
 ## 4.25.2
 
 - The `ContentRange` header now recognizes the `bytes` range unit case-insensitively.
