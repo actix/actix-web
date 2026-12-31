@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `ResourceDef::resource_path_from_iter()` and `ResourceDef::resource_path_from_map()` methods no longer leave a partially built path in the output string when a value is missing.
+
 ## 0.5.10
 
 - The router no longer decodes path parameters twice when a bare `%` precedes encoded hex digits.
