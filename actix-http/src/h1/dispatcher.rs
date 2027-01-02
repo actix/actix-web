@@ -1306,20 +1306,20 @@ where
     ) -> Result<(), DispatchError> {
         let this = self.as_mut().project();
 
-        // Defer timing out a partial pipelined head until no response is in flight or queued.
-        if !this.state.has_no_active_request()
-            || !this.messages.is_empty()
-            || this.write_body.is_some()
-            || this
-                .flags
-                .intersects(Flags::LINGER | Flags::SHUTDOWN | Flags::WRITE_DISCONNECT)
-            || (this.flags.contains(Flags::FINISHED)
-                && (!this.codec.keep_alive() || this.flags.contains(Flags::DRAINING)))
-        {
-            return Ok(());
-        }
-
         if let TimerState::Active { timer } = this.head_timer {
+            // Defer timing out a partial pipelined head until no response is in flight or queued.
+            if !this.state.has_no_active_request()
+                || !this.messages.is_empty()
+                || this.write_body.is_some()
+                || this
+                    .flags
+                    .intersects(Flags::LINGER | Flags::SHUTDOWN | Flags::WRITE_DISCONNECT)
+                || (this.flags.contains(Flags::FINISHED)
+                    && (!this.codec.keep_alive() || this.flags.contains(Flags::DRAINING)))
+            {
+                return Ok(());
+            }
+
             if timer.as_mut().poll(cx).is_ready() {
                 // Return 408 when a request head takes too long.
 
@@ -1776,8 +1776,8 @@ where
                         }
 
                         // Re-check a partial head deadline that may have elapsed while active.
-                        if !inner_p.read_buf.is_empty()
-                            && matches!(inner_p.head_timer, TimerState::Active { .. })
+                        if matches!(inner_p.head_timer, TimerState::Active { .. })
+                            && !inner_p.read_buf.is_empty()
                         {
                             inner.as_mut().poll_head_timer(cx)?;
                             inner_p = inner.as_mut().project();
