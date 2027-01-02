@@ -593,6 +593,81 @@ async fn http1_keepalive_pipelined_then_partial_timeout() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn http1_partial_pipelined_head_timeout_does_not_interrupt_in_flight_response() {
+    for (path, expected_body) in [
+        ("/delayed", "HELLO_FROM_REQ_1"),
+        ("/stream", "CHUNK1-\r\n7\r\n-CHUNK2\r\n0\r\n\r\n"),
+    ] {
+        let mut srv = test_server(|| {
+            HttpService::build()
+                .keep_alive(Duration::from_secs(5))
+                .client_request_timeout(Duration::from_millis(150))
+                .h1(|req: Request| async move {
+                    match req.uri().path() {
+                        "/delayed" => {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            Ok::<_, Infallible>(
+                                Response::ok()
+                                    .set_body("HELLO_FROM_REQ_1")
+                                    .map_into_boxed_body(),
+                            )
+                        }
+                        "/stream" => {
+                            let body = futures_util::stream::unfold(0u8, |step| async move {
+                                match step {
+                                    0 => Some((
+                                        Ok::<_, Infallible>(Bytes::from_static(b"CHUNK1-")),
+                                        1,
+                                    )),
+                                    1 => {
+                                        tokio::time::sleep(Duration::from_millis(400)).await;
+                                        Some((
+                                            Ok::<_, Infallible>(Bytes::from_static(b"-CHUNK2")),
+                                            2,
+                                        ))
+                                    }
+                                    _ => None,
+                                }
+                            });
+                            Ok::<_, Infallible>(
+                                Response::ok()
+                                    .set_body(body::BodyStream::new(body))
+                                    .map_into_boxed_body(),
+                            )
+                        }
+                        _ => Ok(Response::not_found().drop_body().map_into_boxed_body()),
+                    }
+                })
+                .tcp()
+        })
+        .await;
+
+        let mut stream = TcpStream::connect(srv.addr()).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /second ");
+        stream.write_all(req.as_bytes()).await.unwrap();
+
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut raw))
+            .await
+            .expect("Timed out waiting for response and 408")
+            .unwrap();
+        let response = String::from_utf8_lossy(&raw);
+        let timeout_idx = response
+            .find("HTTP/1.1 408 Request Timeout")
+            .unwrap_or_else(|| panic!("Expected trailing 408 for {path}; got: {response:?}"));
+        let body_idx = response
+            .find(expected_body)
+            .unwrap_or_else(|| panic!("Expected full response for {path}; got: {response:?}"));
+        assert!(
+            body_idx < timeout_idx,
+            "408 interrupted in-flight response for {path}; got: {response:?}"
+        );
+
+        srv.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "local")]
 async fn http1_request_head_timeout_is_not_renewed_by_incoming_bytes() {
     let mut srv = test_server(|| {
         HttpService::build()
