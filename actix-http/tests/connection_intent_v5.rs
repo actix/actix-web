@@ -438,9 +438,10 @@ async fn dual_real_upgrade_switches_to_websocket() {
 
 #[tokio::test(flavor = "local")]
 async fn dual_real_ordinary_advertisement_closes_without_switching() {
+    use std::time::Duration;
+
     use actix_http::{Error, HttpService};
     use actix_http_test::test_server;
-    use std::time::Duration;
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
         net::TcpStream,
@@ -484,9 +485,10 @@ async fn dual_real_ordinary_advertisement_closes_without_switching() {
 
 #[tokio::test(flavor = "local")]
 async fn dual_real_unsupported_websocket_version_returns_426_and_closes() {
+    use std::time::Duration;
+
     use actix_http::HttpService;
     use actix_http_test::test_server;
-    use std::time::Duration;
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
         net::TcpStream,
