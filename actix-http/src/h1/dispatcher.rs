@@ -402,10 +402,11 @@ where
         if self.error.is_some() || self.upgrade_pending() {
             false
         } else if let Some(ref info) = self.payload {
-            matches!(
-                info.need_read(cx),
-                PayloadStatus::Read | PayloadStatus::Dropped
-            )
+            self.flags.contains(Flags::READ_DISCONNECT)
+                || matches!(
+                    info.need_read(cx),
+                    PayloadStatus::Read | PayloadStatus::Dropped
+                )
         } else {
             true
         }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `h1::Payload` stream now delivers buffered request body bytes before reporting `PayloadError::Incomplete` when the client half-closes the connection.
+
 ## 3.25.1
 
 - Responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.
