@@ -615,12 +615,16 @@ async fn http1_partial_pipelined_head_timeout_does_not_interrupt_in_flight_respo
                         "/stream" => {
                             let body = futures_util::stream::unfold(0u8, |step| async move {
                                 match step {
-                                    0 => {
-                                        Some((Ok::<_, Infallible>(Bytes::from_static(b"CHUNK1-")), 1))
-                                    }
+                                    0 => Some((
+                                        Ok::<_, Infallible>(Bytes::from_static(b"CHUNK1-")),
+                                        1,
+                                    )),
                                     1 => {
                                         tokio::time::sleep(Duration::from_millis(400)).await;
-                                        Some((Ok::<_, Infallible>(Bytes::from_static(b"-CHUNK2")), 2))
+                                        Some((
+                                            Ok::<_, Infallible>(Bytes::from_static(b"-CHUNK2")),
+                                            2,
+                                        ))
                                     }
                                     _ => None,
                                 }
