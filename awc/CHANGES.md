@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `WebsocketsRequest::connect()` method now accepts a valid switching-protocols response with both close and upgrade connection options.
+
 ## 3.12.0
 
 - The HTTP/1.1 client now reads response bodies until EOF when neither `Content-Length` nor chunked `Transfer-Encoding` is present.

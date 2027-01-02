@@ -1045,6 +1045,80 @@ async fn expect_eager() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn closing_upgrade_without_stream_stops_reading_later_http_requests() {
+    let mut buf = TestBuffer::new(
+        "GET /first HTTP/1.1\r\nHost: localhost\r\nConnection: close, upgrade\r\n\r\n",
+    );
+    let mut h1 = pin!(Dispatcher::new(
+        buf.clone(),
+        HttpFlow::new(YieldService, ExpectHandler, None::<UpgradeHandler>),
+        ServiceConfig::default(),
+        None,
+        OnConnectData::default(),
+    ));
+
+    lazy(|cx| {
+        assert_pending!(h1.as_mut().poll(cx));
+
+        // A later request arrives while the closing response is still pending.
+        let next = "GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        buf.extend_read_buf(next);
+        assert_ready_ok!(h1.as_mut().poll(cx));
+        assert_eq!(&*buf.read_buf_slice(), next.as_bytes());
+        let output = buf.write_buf_slice();
+        let output = str::from_utf8(&output).unwrap();
+        assert!(output.starts_with("HTTP/1.1 200 OK\r\n"), "{output}");
+        assert!(output.contains("connection: close\r\n"), "{output}");
+        assert_eq!(output.matches("HTTP/1.1 ").count(), 1, "{output}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn closing_upgrade_hands_buffered_bytes_to_upgrade_service() {
+    struct TestUpgrade;
+
+    impl<T> Service<(Request, Framed<T, Codec>)> for TestUpgrade {
+        type Response = ();
+        type Error = Error;
+        type Future = Ready<Result<Self::Response, Self::Error>>;
+
+        actix_service::always_ready!();
+
+        fn call(&self, (req, framed): (Request, Framed<T, Codec>)) -> Self::Future {
+            assert_eq!(req.head().connection_type(), ConnectionType::Close);
+            assert!(req.upgrade());
+            assert!(framed.codec_ref().upgrade());
+            assert!(!framed.codec_ref().keep_alive());
+            assert_eq!(
+                &framed.into_parts().read_buf[..],
+                b"buffered protocol bytes"
+            );
+            ready(Ok(()))
+        }
+    }
+
+    lazy(|cx| {
+        let buf = TestSeqBuffer::new(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close, upgrade\r\n\
+             Upgrade: websocket\r\n\r\nbuffered protocol bytes",
+        );
+        let services = HttpFlow::new(ok_service(), ExpectHandler, Some(TestUpgrade));
+        let h1 = Dispatcher::new(
+            buf,
+            services,
+            ServiceConfig::default(),
+            None,
+            OnConnectData::default(),
+        );
+        let mut h1 = pin!(h1);
+        assert_ready_ok!(h1.as_mut().poll(cx));
+        assert!(matches!(&h1.inner, DispatcherState::Upgrade { .. }));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
 async fn upgrade_handling() {
     struct TestUpgrade;
 
@@ -1142,6 +1216,105 @@ async fn pipelined_upgrade_preserves_buffered_bytes() {
 
         assert_ready_ok!(h1.as_mut().poll(cx));
         assert!(matches!(&h1.inner, DispatcherState::Upgrade { .. }));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn pipelined_closing_upgrade_preserves_earlier_response_and_buffered_bytes() {
+    let mut buf = TestBuffer::new(
+        "GET /a HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        \r\n\
+        GET /ws HTTP/1.1\r\n\
+        Host: localhost\r\n\
+        Connection: close, Upgrade\r\n\
+        Upgrade: websocket\r\n\
+        \r\n\
+        FRAME",
+    );
+
+    let upgrade = fn_service(|(req, framed): (Request, Framed<TestBuffer, Codec>)| {
+        assert!(req.upgrade());
+        assert_eq!(req.head().connection_type(), ConnectionType::Close);
+        assert!(framed.codec_ref().upgrade());
+        assert!(!framed.codec_ref().keep_alive());
+        let parts = framed.into_parts();
+        assert_eq!(&parts.read_buf[..], b"FRAME");
+        assert_eq!(&*parts.io.read_buf_slice(), b"NEXT");
+        let prior = [parts.io.write_buf_slice().as_ref(), &parts.write_buf].concat();
+        let prior = str::from_utf8(&prior).unwrap();
+        assert!(prior.starts_with("HTTP/1.1 200 OK\r\n"), "{prior}");
+        assert!(!prior.contains("connection: close"), "{prior}");
+        assert!(!prior.contains("connection: upgrade"), "{prior}");
+
+        ready(Ok::<_, Error>(()))
+    });
+
+    let mut h1 = pin!(Dispatcher::new(
+        buf.clone(),
+        HttpFlow::new(YieldService, ExpectHandler, Some(upgrade)),
+        ServiceConfig::default(),
+        None,
+        OnConnectData::default(),
+    ));
+
+    lazy(|cx| {
+        assert_pending!(h1.as_mut().poll(cx));
+
+        // The upgrade is queued while the first response is pending.
+        buf.extend_read_buf("NEXT");
+
+        assert_ready_ok!(h1.as_mut().poll(cx));
+        assert!(matches!(&h1.inner, DispatcherState::Upgrade { .. }));
+    })
+    .await;
+}
+
+#[cfg(feature = "ws")]
+#[tokio::test(flavor = "local")]
+async fn queued_closing_upgrade_in_regular_service_preserves_response_order() {
+    let buf = TestBuffer::new(
+        "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close, upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    );
+
+    let service = fn_service(|req: Request| async move {
+        if req.path() == "/a" {
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            Ok::<_, Error>(Response::ok())
+        } else {
+            Ok(crate::ws::handshake(req.head())
+                .unwrap()
+                .finish()
+                .map_into_boxed_body())
+        }
+    });
+    let mut h1 = pin!(Dispatcher::new(
+        buf.clone(),
+        HttpFlow::new(service, ExpectHandler, None::<UpgradeHandler>),
+        ServiceConfig::default(),
+        None,
+        OnConnectData::default(),
+    ));
+
+    lazy(|cx| {
+        assert_pending!(h1.as_mut().poll(cx));
+        assert_pending!(h1.as_mut().poll(cx));
+        let output = buf.write_buf_slice();
+        let output = str::from_utf8(&output).unwrap();
+        let switch = output.find("HTTP/1.1 101 Switching Protocols\r\n").unwrap();
+        let prior = &output[..switch];
+        assert!(prior.starts_with("HTTP/1.1 200 OK\r\n"), "{prior}");
+        assert!(!prior.contains("connection: close"), "{prior}");
+        assert!(!prior.contains("connection: upgrade"), "{prior}");
+        assert!(
+            output[switch..].contains("connection: upgrade\r\n"),
+            "{output}"
+        );
     })
     .await;
 }

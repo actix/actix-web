@@ -12,6 +12,7 @@ use super::chunked::{ChunkedLimits, ChunkedState};
 use crate::{
     error::ParseError,
     header::{list_elements, HeaderMap},
+    message::Flags,
     ConnectionType, Request, ResponseHead,
 };
 
@@ -70,7 +71,7 @@ impl PayloadLength {
 pub(crate) trait MessageType: Sized {
     const IS_REQUEST: bool;
 
-    fn set_connection_type(&mut self, conn_type: Option<ConnectionType>);
+    fn set_connection_flags(&mut self, flags: Flags);
 
     fn set_expect(&mut self);
 
@@ -84,7 +85,7 @@ pub(crate) trait MessageType: Sized {
         raw_headers: &[HeaderIndex],
         version: Version,
     ) -> Result<PayloadLength, ParseError> {
-        let mut ka = None;
+        let mut connection = Flags::empty();
         let mut has_upgrade_websocket = false;
         let mut expect = false;
         let mut chunked = false;
@@ -167,23 +168,8 @@ pub(crate) trait MessageType: Sized {
                         }
                     }
 
-                    // connection keep-alive state
                     header::CONNECTION => {
-                        if let Ok(conn) = value.to_str() {
-                            for option in conn.split(',').map(str::trim) {
-                                if option.eq_ignore_ascii_case("close") {
-                                    ka = Some(ConnectionType::Close);
-                                    break;
-                                } else if option.eq_ignore_ascii_case("upgrade")
-                                    && ka != Some(ConnectionType::Close)
-                                {
-                                    ka = Some(ConnectionType::Upgrade);
-                                } else if option.eq_ignore_ascii_case("keep-alive") && ka.is_none()
-                                {
-                                    ka = Some(ConnectionType::KeepAlive);
-                                }
-                            }
-                        }
+                        connection.insert(Flags::from_connection_header(&value));
                     }
 
                     // Responses use the status code to signal a protocol switch.
@@ -208,7 +194,7 @@ pub(crate) trait MessageType: Sized {
             }
         }
 
-        self.set_connection_type(ka);
+        self.set_connection_flags(connection);
 
         if expect {
             self.set_expect()
@@ -221,7 +207,7 @@ pub(crate) trait MessageType: Sized {
                 PayloadDecoder::chunked(),
             )))
         } else if has_upgrade_websocket
-            && ka == Some(ConnectionType::Upgrade)
+            && connection.contains(Flags::UPGRADE)
             && content_length.unwrap_or(0) == 0
         {
             Ok(PayloadLength::UpgradeWebSocket)
@@ -239,10 +225,8 @@ pub(crate) trait MessageType: Sized {
 impl MessageType for Request {
     const IS_REQUEST: bool = true;
 
-    fn set_connection_type(&mut self, conn_type: Option<ConnectionType>) {
-        if let Some(ctype) = conn_type {
-            self.head_mut().set_connection_type(ctype);
-        }
+    fn set_connection_flags(&mut self, flags: Flags) {
+        self.head_mut().set_connection_flags(flags);
     }
 
     fn set_expect(&mut self) {
@@ -403,10 +387,8 @@ impl MessageType for Request {
 impl MessageType for ResponseHead {
     const IS_REQUEST: bool = false;
 
-    fn set_connection_type(&mut self, conn_type: Option<ConnectionType>) {
-        if let Some(ctype) = conn_type {
-            ResponseHead::set_connection_type(self, ctype);
-        }
+    fn set_connection_flags(&mut self, flags: Flags) {
+        ResponseHead::set_connection_flags(self, flags);
     }
 
     fn set_expect(&mut self) {}
@@ -1106,25 +1088,25 @@ mod tests {
 
     #[test]
     fn test_conn_multi_value() {
-        for (connection, expected) in [
-            ("keep-alive, Upgrade", ConnectionType::Upgrade),
-            ("keep-alive\r\nconnection: Upgrade", ConnectionType::Upgrade),
-            ("close, upgrade", ConnectionType::Close),
-            ("upgrade, close", ConnectionType::Close),
-            ("close\r\nconnection: upgrade", ConnectionType::Close),
-            ("upgrade\r\nconnection: close", ConnectionType::Close),
-            ("not-upgrade", ConnectionType::KeepAlive),
+        for (connection, expected, upgrade) in [
+            ("keep-alive, Upgrade", ConnectionType::Upgrade, true),
+            (
+                "keep-alive\r\nconnection: Upgrade",
+                ConnectionType::Upgrade,
+                true,
+            ),
+            ("close, upgrade", ConnectionType::Close, true),
+            ("upgrade, close", ConnectionType::Close, true),
+            ("close\r\nconnection: upgrade", ConnectionType::Close, true),
+            ("upgrade\r\nconnection: close", ConnectionType::Close, true),
+            ("not-upgrade", ConnectionType::KeepAlive, false),
         ] {
             let raw = format!(
                 "GET /test HTTP/1.1\r\nHost: localhost\r\nconnection: {connection}\r\n\r\n"
             );
             let req = parse_ready!(&mut BytesMut::from(raw.as_str()));
             assert_eq!(req.head().connection_type(), expected, "{connection:?}");
-            assert_eq!(
-                req.upgrade(),
-                expected == ConnectionType::Upgrade,
-                "{connection:?}"
-            );
+            assert_eq!(req.upgrade(), upgrade, "{connection:?}");
             assert_eq!(req.head().upgrade(), req.upgrade(), "{connection:?}");
         }
     }

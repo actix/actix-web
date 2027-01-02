@@ -68,29 +68,23 @@ impl ResponseHead {
     /// Sets the connection type of the response, replacing any previous setting.
     #[inline]
     pub fn set_connection_type(&mut self, ctype: ConnectionType) {
-        self.flags
-            .remove(Flags::CLOSE | Flags::KEEP_ALIVE | Flags::UPGRADE);
+        self.set_connection_flags(Flags::from_connection_type(ctype));
+    }
 
-        match ctype {
-            ConnectionType::Close => self.flags.insert(Flags::CLOSE),
-            ConnectionType::KeepAlive => self.flags.insert(Flags::KEEP_ALIVE),
-            ConnectionType::Upgrade => self.flags.insert(Flags::UPGRADE),
-        }
+    pub(crate) fn set_connection_flags(&mut self, flags: Flags) {
+        self.flags.remove(Flags::CONNECTION);
+        self.flags.insert(flags & Flags::CONNECTION);
     }
 
     #[inline]
     pub fn connection_type(&self) -> ConnectionType {
-        if self.flags.contains(Flags::CLOSE) {
-            ConnectionType::Close
-        } else if self.flags.contains(Flags::KEEP_ALIVE) {
-            ConnectionType::KeepAlive
-        } else if self.flags.contains(Flags::UPGRADE) {
-            ConnectionType::Upgrade
-        } else if self.version < Version::HTTP_11 {
-            ConnectionType::Close
-        } else {
-            ConnectionType::KeepAlive
-        }
+        self.conn_type().unwrap_or_else(|| {
+            if self.version < Version::HTTP_11 {
+                ConnectionType::Close
+            } else {
+                ConnectionType::KeepAlive
+            }
+        })
     }
 
     /// Check if keep-alive is enabled
@@ -103,6 +97,11 @@ impl ResponseHead {
     #[inline]
     pub fn upgrade(&self) -> bool {
         self.connection_type() == ConnectionType::Upgrade
+            || (self.status == StatusCode::SWITCHING_PROTOCOLS && self.upgrade_intent())
+    }
+
+    pub(crate) fn upgrade_intent(&self) -> bool {
+        self.flags.contains(Flags::UPGRADE)
     }
 
     /// Get custom reason for the response
@@ -117,15 +116,7 @@ impl ResponseHead {
 
     #[inline]
     pub(crate) fn conn_type(&self) -> Option<ConnectionType> {
-        if self.flags.contains(Flags::CLOSE) {
-            Some(ConnectionType::Close)
-        } else if self.flags.contains(Flags::KEEP_ALIVE) {
-            Some(ConnectionType::KeepAlive)
-        } else if self.flags.contains(Flags::UPGRADE) {
-            Some(ConnectionType::Upgrade)
-        } else {
-            None
-        }
+        self.flags.connection_type()
     }
 
     /// Get response body chunking state
