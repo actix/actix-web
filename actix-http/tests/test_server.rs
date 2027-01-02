@@ -23,6 +23,7 @@ use rand::RngExt as _;
 use regex::Regex;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::Notify,
     time::interval,
 };
 use tokio_util::future::FutureExt as _;
@@ -224,6 +225,112 @@ async fn chunked_payload() {
     };
 
     assert_eq!(returned_size, total_size);
+
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn h1_payload_backpressure_half_close() {
+    const TOTAL_LEN: usize = 100_000;
+    const FIRST_PART: usize = 40_000;
+
+    let ready = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+
+    let mut srv = test_server({
+        let ready = Arc::clone(&ready);
+        let proceed = Arc::clone(&proceed);
+
+        move || {
+            let ready = Arc::clone(&ready);
+            let proceed = Arc::clone(&proceed);
+
+            HttpService::build()
+                .h1(fn_service(move |mut req: Request| {
+                    let ready = Arc::clone(&ready);
+                    let proceed = Arc::clone(&proceed);
+
+                    async move {
+                        // Return Pending on the first poll so the dispatcher finishes decoding the
+                        // first body part that arrived with the request head before notifying the
+                        // client to send the rest.
+                        let mut first_poll = true;
+                        std::future::poll_fn(move |cx| {
+                            if first_poll {
+                                first_poll = false;
+                                cx.waker().wake_by_ref();
+                                std::task::Poll::Pending
+                            } else {
+                                std::task::Poll::Ready(())
+                            }
+                        })
+                        .await;
+
+                        ready.notify_one();
+                        proceed.notified().await;
+                        sleep(Duration::from_millis(100)).await;
+
+                        let mut len = 0;
+                        let mut payload = req.take_payload();
+                        while let Some(chunk) = payload.next().await {
+                            match chunk {
+                                Ok(chunk) => len += chunk.len(),
+                                Err(err) => {
+                                    return Ok(Response::internal_server_error()
+                                        .set_body(format!("payload error: {err}")));
+                                }
+                            }
+                        }
+                        Ok::<_, Error>(Response::ok().set_body(format!("len={len}")))
+                    }
+                }))
+                .tcp()
+        }
+    })
+    .await;
+
+    let mut conn = TcpStream::connect(srv.addr()).await.unwrap();
+    let head =
+        format!("POST /test HTTP/1.1\r\nHost: localhost\r\nContent-Length: {TOTAL_LEN}\r\n\r\n");
+    let body = vec![b'a'; TOTAL_LEN];
+
+    let mut first = head.into_bytes();
+    first.extend_from_slice(&body[..FIRST_PART]);
+    conn.write_all(&first).await.unwrap();
+    conn.flush().await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .expect("server did not start handling request");
+
+    // Let the server decode the whole first part (more than the 32 KiB payload backpressure
+    // threshold) before the rest of the body and the write shutdown arrive.
+    sleep(Duration::from_millis(100)).await;
+
+    conn.write_all(&body[FIRST_PART..]).await.unwrap();
+    conn.shutdown().await.unwrap();
+    proceed.notify_one();
+
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), conn.read_to_end(&mut response))
+        .await
+        .expect("timed out waiting for response")
+        .unwrap();
+    let response = String::from_utf8(response).unwrap();
+
+    assert_eq!(
+        response.matches("HTTP/1.1 ").count(),
+        1,
+        "expected a single response, got: {response:?}"
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK\r\n"),
+        "expected 200 response, got: {response:?}"
+    );
+    assert!(
+        response.contains("len=100000"),
+        "expected full body length, got: {response:?}"
+    );
 
     srv.stop().await;
 }
