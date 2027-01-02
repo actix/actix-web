@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `h1::Dispatcher` struct no longer interrupts an active HTTP/1.1 request or response with a `408 Request Timeout` when a pipelined request head times out.
+
 ## 3.25.1
 
 - Responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.
