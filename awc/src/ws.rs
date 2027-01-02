@@ -389,10 +389,7 @@ impl WebsocketsRequest {
         for conn in head.headers.get_all(header::CONNECTION) {
             if let Ok(value) = conn.to_str() {
                 for option in value.split(',').map(str::trim) {
-                    if option.eq_ignore_ascii_case("close") {
-                        log::trace!("Invalid connection header: {:?}", conn);
-                        return Err(WsClientError::InvalidConnectionHeader(conn.clone()));
-                    } else if option.eq_ignore_ascii_case("upgrade") {
+                    if option.eq_ignore_ascii_case("upgrade") {
                         upgrade = true;
                     }
                 }

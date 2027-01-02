@@ -9,7 +9,9 @@ use super::{
     decoder::{self, PayloadDecoder, PayloadItem, PayloadType},
     encoder, Message, MessageType,
 };
-use crate::{body::BodySize, error::ParseError, ConnectionType, Request, Response, ServiceConfig};
+use crate::{
+    body::BodySize, error::ParseError, ConnectionType, Request, Response, ServiceConfig, StatusCode,
+};
 
 bitflags! {
     #[derive(Debug, Clone, Copy)]
@@ -17,6 +19,8 @@ bitflags! {
         const HEAD               = 0b0000_0001;
         const KEEP_ALIVE_ENABLED = 0b0000_0010;
         const STREAM             = 0b0000_0100;
+        const UPGRADE_INTENT     = 0b0000_1000;
+        const CLOSE_UPGRADE      = 0b0001_0000;
     }
 }
 
@@ -27,10 +31,19 @@ pub struct Codec {
     payload: Option<PayloadDecoder>,
     version: Version,
     conn_type: ConnectionType,
+    closing_upgrade_context: Option<ResponseContext>,
 
     // encoder part
     flags: Flags,
     pub(in crate::h1) encoder: encoder::MessageEncoder<Response<()>>,
+}
+
+/// Incoming head state also used by the encoder while an HTTP response is being written.
+#[derive(Clone, Copy)]
+pub(super) struct ResponseContext {
+    version: Version,
+    conn_type: ConnectionType,
+    flags: Flags,
 }
 
 impl Default for Codec {
@@ -65,20 +78,54 @@ impl Codec {
             payload: None,
             version: Version::HTTP_11,
             conn_type: ConnectionType::Close,
+            closing_upgrade_context: None,
             encoder: encoder::MessageEncoder::default(),
         }
     }
 
-    /// Check if request is upgrade.
+    /// Whether a request has upgrade intent or its protocol switch has been accepted.
     #[inline]
     pub fn upgrade(&self) -> bool {
-        self.conn_type == ConnectionType::Upgrade
+        self.flags.contains(Flags::UPGRADE_INTENT) || self.conn_type == ConnectionType::Upgrade
+    }
+
+    pub(super) fn has_close_upgrade_intent(&self) -> bool {
+        self.flags
+            .contains(Flags::CLOSE_UPGRADE | Flags::UPGRADE_INTENT)
     }
 
     /// Check if last response is keep-alive.
     #[inline]
     pub fn keep_alive(&self) -> bool {
         self.conn_type == ConnectionType::KeepAlive
+    }
+
+    pub(super) fn http_input_closed(&self) -> bool {
+        self.payload.is_none() && self.closing_upgrade_context.is_some()
+    }
+
+    pub(super) fn response_context(&self) -> ResponseContext {
+        ResponseContext {
+            version: self.version,
+            conn_type: self.conn_type,
+            flags: self.flags,
+        }
+    }
+
+    pub(super) fn restore_response_context(&mut self, context: ResponseContext) {
+        self.version = context.version;
+        self.conn_type = context.conn_type;
+        self.flags = context.flags;
+    }
+
+    /// A queued closing upgrade belongs to the later request, not earlier HTTP responses.
+    pub(super) fn restore_closing_upgrade_context(&mut self, req: &Request) {
+        let head = req.head();
+        if head.connection_type() == ConnectionType::Close && head.upgrade_intent() {
+            if let Some(context) = self.closing_upgrade_context {
+                self.restore_response_context(context);
+            }
+        }
     }
 
     /// Check if keep-alive enabled on server level.
@@ -119,11 +166,22 @@ impl Decoder for Codec {
                 }
                 None => None,
             })
+        } else if self.http_input_closed() {
+            // A closing upgrade request ends this connection's HTTP request sequence.
+            // A rejected request must not consume another HTTP message; an accepted upgrade
+            // moves the connection and any remaining bytes to the new protocol.
+            Ok(None)
         } else if let Some((req, payload)) = self.decoder.decode(src)? {
             let head = req.head();
             self.flags.set(Flags::HEAD, head.method == Method::HEAD);
             self.version = head.version;
             self.conn_type = head.connection_type();
+            let upgrade = head.upgrade_intent();
+            self.flags.set(Flags::UPGRADE_INTENT, upgrade);
+            self.flags.set(
+                Flags::CLOSE_UPGRADE,
+                upgrade && self.conn_type == ConnectionType::Close,
+            );
 
             if self.conn_type == ConnectionType::KeepAlive
                 && !self.flags.contains(Flags::KEEP_ALIVE_ENABLED)
@@ -139,6 +197,10 @@ impl Decoder for Codec {
                     self.flags.insert(Flags::STREAM);
                 }
             }
+            if self.has_close_upgrade_intent() {
+                self.closing_upgrade_context = Some(self.response_context());
+            }
+
             Ok(Some(Message::Item(req)))
         } else {
             Ok(None)
@@ -159,16 +221,19 @@ impl Encoder<Message<(Response<()>, BodySize)>> for Codec {
                 // set response version
                 res.head_mut().version = self.version;
 
-                // connection status
-                self.conn_type = if let Some(ct) = res.head().conn_type() {
-                    if ct == ConnectionType::KeepAlive {
-                        self.conn_type
-                    } else {
-                        ct
+                // A close + upgrade request can be accepted by a protocol switch. All ordinary
+                // responses retain close; a final refusal is HTTP, not a raw upgrade stream.
+                if self.has_close_upgrade_intent()
+                    && res.status() != StatusCode::SWITCHING_PROTOCOLS
+                {
+                    if !res.status().is_informational() {
+                        self.flags.remove(Flags::UPGRADE_INTENT | Flags::STREAM);
                     }
-                } else {
-                    self.conn_type
-                };
+                } else if let Some(ct) = res.head().conn_type() {
+                    if ct != ConnectionType::KeepAlive {
+                        self.conn_type = ct;
+                    }
+                }
 
                 // encode message
                 let length = res.head().body_size(length);

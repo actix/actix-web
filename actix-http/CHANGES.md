@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `RequestHead::upgrade()` and `Request::upgrade()` methods now detect upgrade intent even when the connection also requests close.
+- HTTP/1 closing upgrade requests now close after a normal final response or hand the connection to the accepted protocol without further HTTP reuse.
+
 ## 3.25.1
 
 - Responses with status `205 Reset Content` now omit the body and send `Content-Length: 0`.

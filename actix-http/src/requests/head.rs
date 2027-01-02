@@ -86,49 +86,36 @@ impl RequestHead {
     /// Sets the connection type of the request, replacing any previous setting.
     #[inline]
     pub fn set_connection_type(&mut self, ctype: ConnectionType) {
-        self.flags
-            .remove(Flags::CLOSE | Flags::KEEP_ALIVE | Flags::UPGRADE);
-
-        match ctype {
-            ConnectionType::Close => self.flags.insert(Flags::CLOSE),
-            ConnectionType::KeepAlive => self.flags.insert(Flags::KEEP_ALIVE),
-            ConnectionType::Upgrade => self.flags.insert(Flags::UPGRADE),
-        }
+        self.set_connection_flags(Flags::from_connection_type(ctype));
     }
 
+    pub(crate) fn set_connection_flags(&mut self, flags: Flags) {
+        self.flags.remove(Flags::CONNECTION);
+        self.flags.insert(flags & Flags::CONNECTION);
+    }
+
+    /// Connection type. Close remains dominant in this legacy view of the options.
     #[inline]
-    /// Connection type
     pub fn connection_type(&self) -> ConnectionType {
-        if self.flags.contains(Flags::CLOSE) {
-            ConnectionType::Close
-        } else if self.flags.contains(Flags::KEEP_ALIVE) {
-            ConnectionType::KeepAlive
-        } else if self.flags.contains(Flags::UPGRADE) {
-            ConnectionType::Upgrade
-        } else if self.version < Version::HTTP_11 {
-            ConnectionType::Close
-        } else {
-            ConnectionType::KeepAlive
-        }
+        self.flags.connection_type().unwrap_or_else(|| {
+            if self.version < Version::HTTP_11 {
+                ConnectionType::Close
+            } else {
+                ConnectionType::KeepAlive
+            }
+        })
     }
 
-    /// Connection upgrade status
+    /// Upgrade intent recorded by the HTTP/1 decoder.
+    pub(crate) fn upgrade_intent(&self) -> bool {
+        self.flags.contains(Flags::UPGRADE)
+    }
+
+    /// Whether the request has a Connection upgrade option, independent of persistence.
     pub fn upgrade(&self) -> bool {
-        let mut upgrade = false;
-
-        for conn in self.headers().get_all(header::CONNECTION) {
-            if let Ok(conn) = conn.to_str() {
-                for option in conn.split(',').map(str::trim) {
-                    if option.eq_ignore_ascii_case("close") {
-                        return false;
-                    } else if option.eq_ignore_ascii_case("upgrade") {
-                        upgrade = true;
-                    }
-                }
-            }
-        }
-
-        upgrade
+        self.headers()
+            .get_all(header::CONNECTION)
+            .any(|value| Flags::from_connection_header(value).contains(Flags::UPGRADE))
     }
 
     #[inline]

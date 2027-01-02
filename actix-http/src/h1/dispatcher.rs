@@ -399,7 +399,7 @@ where
     /// If a request payload is active, respect its backpressure. A dropped payload can still be
     /// decoded and discarded.
     fn can_decode(&self, cx: &mut Context<'_>) -> bool {
-        if self.error.is_some() || self.upgrade_pending() {
+        if self.error.is_some() || self.upgrade_pending() || self.codec.http_input_closed() {
             false
         } else if let Some(ref info) = self.payload {
             matches!(
@@ -603,7 +603,9 @@ where
         mut res: Response<()>,
         body: B,
     ) -> Result<(), DispatchError> {
-        let is_upgrade = res.upgrade();
+        let is_upgrade = res.upgrade()
+            && (!self.codec.has_close_upgrade_intent()
+                || res.status() == StatusCode::SWITCHING_PROTOCOLS);
         let (draining, close_for_unread_payload) = {
             let this = self.as_mut().project();
             (
@@ -656,7 +658,9 @@ where
         mut res: Response<()>,
         body: BoxBody,
     ) -> Result<(), DispatchError> {
-        let is_upgrade = res.upgrade();
+        let is_upgrade = res.upgrade()
+            && (!self.codec.has_close_upgrade_intent()
+                || res.status() == StatusCode::SWITCHING_PROTOCOLS);
         let (draining, close_for_unread_payload) = {
             let this = self.as_mut().project();
             (
@@ -745,6 +749,8 @@ where
                 StateProj::NoActiveRequest => match this.messages.pop_front() {
                     // handle request message
                     Some(DispatcherMessage::Item(req)) => {
+                        this.codec.restore_closing_upgrade_context(&req);
+
                         // Handle `EXPECT: 100-Continue` header
                         if req.head().expect() {
                             // set InnerDispatcher state and continue loop to poll it
@@ -1128,6 +1134,7 @@ where
 
         // decode from read buf as many full requests as possible
         loop {
+            let previous_response_context = this.codec.response_context();
             match this.codec.decode(this.read_buf) {
                 Ok(Some(msg)) => {
                     updated = true;
@@ -1150,6 +1157,17 @@ where
                                 // upgraded Request.
                                 MessageType::Stream if this.flow.upgrade.is_some() => {
                                     *this.payload_drainable = false;
+
+                                    // A closing upgrade is the end of the later request's HTTP
+                                    // sequence. Do not use its state to encode earlier responses.
+                                    if this.codec.has_close_upgrade_intent()
+                                        && (!this.state.has_no_active_request()
+                                            || !this.messages.is_empty())
+                                    {
+                                        this.codec
+                                            .restore_response_context(previous_response_context);
+                                    }
+
                                     this.messages.push_back(DispatcherMessage::Upgrade(req));
                                     break;
                                 }
@@ -1185,6 +1203,11 @@ where
 
                                 this = self.as_mut().project();
                             } else {
+                                if this.codec.has_close_upgrade_intent() {
+                                    this.codec
+                                        .restore_response_context(previous_response_context);
+                                }
+
                                 this.messages.push_back(DispatcherMessage::Item(req));
                             }
                         }
@@ -1431,7 +1454,7 @@ where
     fn read_available(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Result<bool, DispatchError> {
         let this = self.project();
 
-        if this.flags.contains(Flags::READ_DISCONNECT) {
+        if this.flags.contains(Flags::READ_DISCONNECT) || this.codec.http_input_closed() {
             return Ok(false);
         };
 
@@ -1517,6 +1540,7 @@ where
     #[cold]
     fn upgrade(self: Pin<&mut Self>, req: Request) -> U::Future {
         let mut this = self.project();
+        this.codec.restore_closing_upgrade_context(&req);
         let mut parts = FramedParts::with_read_buf(
             this.io.take().unwrap(),
             mem::take(this.codec),

@@ -1,8 +1,12 @@
 use std::{cell::RefCell, ops, rc::Rc};
 
 use bitflags::bitflags;
+use http::HeaderValue;
 
-/// Represents various types of connection
+/// Legacy mutually-exclusive view of a connection's options.
+///
+/// A closing request can also have upgrade intent; inspect the request's upgrade status
+/// separately from this type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionType {
     /// Close connection after response.
@@ -24,6 +28,50 @@ bitflags! {
         const EXPECT      = 0b0000_1000;
         const NO_CHUNKING = 0b0001_0000;
         const CAMEL_CASE  = 0b0010_0000;
+
+        const CONNECTION = Self::CLOSE.bits() | Self::KEEP_ALIVE.bits() | Self::UPGRADE.bits();
+    }
+}
+
+impl Flags {
+    pub(crate) fn from_connection_type(ctype: ConnectionType) -> Self {
+        match ctype {
+            ConnectionType::Close => Self::CLOSE,
+            ConnectionType::KeepAlive => Self::KEEP_ALIVE,
+            ConnectionType::Upgrade => Self::UPGRADE,
+        }
+    }
+
+    /// Parse all connection options independently; close does not erase upgrade intent.
+    pub(crate) fn from_connection_header(value: &HeaderValue) -> Self {
+        let mut flags = Self::empty();
+
+        if let Ok(value) = value.to_str() {
+            for option in value.split(',').map(str::trim) {
+                if option.eq_ignore_ascii_case("close") {
+                    flags.insert(Self::CLOSE);
+                } else if option.eq_ignore_ascii_case("keep-alive") {
+                    flags.insert(Self::KEEP_ALIVE);
+                } else if option.eq_ignore_ascii_case("upgrade") {
+                    flags.insert(Self::UPGRADE);
+                }
+            }
+        }
+
+        flags
+    }
+
+    /// Project independent options onto the legacy mutually-exclusive public type.
+    pub(crate) fn connection_type(self) -> Option<ConnectionType> {
+        if self.contains(Self::CLOSE) {
+            Some(ConnectionType::Close)
+        } else if self.contains(Self::UPGRADE) {
+            Some(ConnectionType::Upgrade)
+        } else if self.contains(Self::KEEP_ALIVE) {
+            Some(ConnectionType::KeepAlive)
+        } else {
+            None
+        }
     }
 }
 

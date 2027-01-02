@@ -2,7 +2,7 @@ use std::{fmt, io};
 
 use bitflags::bitflags;
 use bytes::{Bytes, BytesMut};
-use http::{Method, Version};
+use http::{Method, StatusCode, Version};
 use tokio_util::codec::{Decoder, Encoder};
 
 use super::{
@@ -22,6 +22,7 @@ bitflags! {
         const CONNECT            = 0b0000_0010;
         const KEEP_ALIVE_ENABLED = 0b0000_1000;
         const STREAM             = 0b0001_0000;
+        const UPGRADE            = 0b0010_0000;
     }
 }
 
@@ -86,9 +87,9 @@ impl ClientCodec {
         }
     }
 
-    /// Check if request is upgrade
+    /// Whether the request asks to upgrade or the response accepts a protocol switch.
     pub fn upgrade(&self) -> bool {
-        self.inner.conn_type == ConnectionType::Upgrade
+        self.inner.flags.contains(Flags::UPGRADE)
     }
 
     /// Check if last response is keep-alive
@@ -146,6 +147,17 @@ impl Decoder for ClientCodec {
             }
 
             self.inner.flags.remove(Flags::STREAM);
+
+            let switching = req.status == StatusCode::SWITCHING_PROTOCOLS;
+            if switching || !req.status.is_informational() {
+                self.inner.flags.set(
+                    Flags::UPGRADE,
+                    switching && req.upgrade_intent() && matches!(&payload, PayloadType::Stream(_)),
+                );
+            }
+            if switching && self.inner.conn_type == ConnectionType::KeepAlive {
+                self.inner.conn_type = ConnectionType::Close;
+            }
 
             if self.inner.flags.contains(Flags::CONNECT) && req.status.is_success() {
                 // RFC 9112 §6.3: the tunnel starts right after the headers. Its bytes are
@@ -265,6 +277,10 @@ impl Encoder<Message<(RequestHeadType, BodySize)>> for ClientCodec {
                     ConnectionType::Upgrade => ConnectionType::Upgrade,
                     ConnectionType::Close => ConnectionType::Close,
                 };
+
+                inner
+                    .flags
+                    .set(Flags::UPGRADE, inner.conn_type == ConnectionType::Upgrade);
 
                 inner.encoder.encode(
                     dst,
